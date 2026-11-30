@@ -6,6 +6,33 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Require HTTPS switch** (Dashboard → Settings → Server identity): while on,
+  an http issuer cannot be saved and Reset cannot fall back to an http
+  `SIGNET_ISSUER`/default - turning it on needs an https issuer in place
+  first, and toggling it is audited as `settings.https_policy`. Off by
+  default: the built-in default issuer is http on purpose, for local trials.
+- **HSTS is sent whenever the effective issuer is https**
+  (`Strict-Transport-Security: max-age=15552000`), whether or not the switch
+  is on. Signet still does not terminate TLS; the reverse proxy in front of
+  it owns the plain-http redirect.
+
+### Changed
+
+- **The saved issuer is stored in canonical form.** The validator accepted
+  several spellings of one origin (`HTTPS://SSO.EXAMPLE.COM`, `https:example.com`,
+  `https:///example.com`, an explicit default port) and stored the string as
+  typed - so an all-caps `HTTPS://` issuer silently served without Secure
+  cookies, since the cookie decision compares a literal `https://` prefix.
+  The value is now written as the parsed origin: lowercase scheme and host,
+  IDN as punycode, default port dropped, trailing slash trimmed. Existing
+  saved values keep working and are rewritten on their next save.
+- **The issuer field validates as it is typed** (Dashboard → Settings →
+  Server identity): a missing or non-http(s) scheme, credentials, or a
+  path/query/fragment is reported inline and blocks Save, and a plain-http
+  value off loopback shows the same warning the setup guide applies.
+
 ## [0.6.5] - 2026-11-22
 
 Client form completion: the dashboard can now set the back-channel logout URI

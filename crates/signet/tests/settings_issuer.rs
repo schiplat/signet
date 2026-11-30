@@ -291,3 +291,276 @@ async fn the_database_overrides_the_environment_and_reset_falls_back() {
     })
     .await;
 }
+
+/// A GET /health behind only the security middleware, so the HSTS assertion is
+/// about that middleware's issuer-scheme rule and nothing else.
+async fn guarded_health(
+    state: &signet::state::AppState,
+) -> axum::response::Response<axum::body::Body> {
+    let app: axum::Router = axum::Router::new()
+        .route("/health", axum::routing::get(|| async { "ok" }))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            signet::http::headers::security,
+        ))
+        .with_state(state.clone());
+    app.oneshot(
+        Request::builder()
+            .uri("/health")
+            .body(Body::empty())
+            .expect("build request"),
+    )
+    .await
+    .expect("the guarded router answers")
+}
+
+/// Whatever the URL parser accepts, the database holds one canonical origin:
+/// `iss`, discovery and every client config are compared as strings, so
+/// several spellings of the same origin must not be able to reach storage.
+#[tokio::test]
+async fn the_saved_issuer_is_stored_as_its_canonical_origin() {
+    let _guard = ISSUER_LOCK.lock().await;
+    let Some(state) = common::state_with(|cfg| {
+        cfg.issuer_from_env = false;
+        cfg.cookie_secure_forced = false;
+    })
+    .await
+    else {
+        return;
+    };
+    clear_server_rows(&state.pool).await;
+
+    let (admin, cookie) = common::admin_cookie(&state).await;
+    common::with_user(state.clone(), admin, move |state, _| async move {
+        // Repeated saves without unlocking: canonicalization is not an edit.
+        let (status, _) = call(
+            &state,
+            "PATCH",
+            "/admin/settings/server",
+            Some(&cookie),
+            Some(json!({ "allow_repeat_changes": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Each accepted spelling lands as the same canonical origin.
+        for (typed, canonical) in [
+            ("HTTPS://SSO.Example.COM:443/", "https://sso.example.com"),
+            ("https:example.com", "https://example.com"),
+            ("https:///example.org", "https://example.org"),
+            ("http://127.0.0.1:8443/", "http://127.0.0.1:8443"),
+        ] {
+            let (status, body) = call(
+                &state,
+                "PATCH",
+                "/admin/settings/server",
+                Some(&cookie),
+                Some(json!({ "issuer": typed })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{typed}: {body}");
+            assert_eq!(body["issuer"], json!(canonical), "typed {typed:?}");
+            assert_eq!(state.issuer(), canonical, "typed {typed:?}");
+        }
+
+        // An https issuer drives the browser hardening...
+        let (status, _) = call(
+            &state,
+            "PATCH",
+            "/admin/settings/server",
+            Some(&cookie),
+            Some(json!({ "issuer": "https://sso.example.com" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let response = guarded_health(&state).await;
+        assert!(
+            response.headers().contains_key("strict-transport-security"),
+            "HSTS is sent while the issuer is https"
+        );
+
+        // ...and an http one drops it again.
+        let (status, _) = call(
+            &state,
+            "PATCH",
+            "/admin/settings/server",
+            Some(&cookie),
+            Some(json!({ "issuer": "http://intranet.example" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let response = guarded_health(&state).await;
+        assert!(
+            !response.headers().contains_key("strict-transport-security"),
+            "no HSTS while the issuer is http"
+        );
+
+        // Rejected shapes leave the stored issuer alone.
+        for bad in [
+            "sso.example.com",
+            "ftp://sso.example.com",
+            "https://user:pw@sso.example.com",
+            "https://sso.example.com/oauth",
+            "https://sso.example.com?q=1",
+            "https://sso.example.com#f",
+            "https://",
+            "https://exa mple.com",
+        ] {
+            let (status, _) = call(
+                &state,
+                "PATCH",
+                "/admin/settings/server",
+                Some(&cookie),
+                Some(json!({ "issuer": bad })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}");
+        }
+        assert_eq!(state.issuer(), "http://intranet.example");
+
+        clear_server_rows(&state.pool).await;
+    })
+    .await;
+}
+
+/// The Require HTTPS switch: an https issuer is the precondition for turning
+/// it on, an http issuer cannot be saved while it is on, and Reset cannot
+/// quietly fall back to the http `SIGNET_ISSUER`/default. Off, the built-in
+/// local default keeps working - which is the point of leaving http legal at
+/// all.
+#[tokio::test]
+async fn require_https_blocks_http_issuers_and_http_fallbacks() {
+    let _guard = ISSUER_LOCK.lock().await;
+    let Some(state) = common::state_with(|cfg| {
+        cfg.issuer_from_env = false;
+        cfg.cookie_secure_forced = false;
+    })
+    .await
+    else {
+        return;
+    };
+    clear_server_rows(&state.pool).await;
+
+    let (admin, cookie) = common::admin_cookie(&state).await;
+    common::with_user(state.clone(), admin, move |state, _| async move {
+        // 1. Off by default, and the built-in default issuer is http.
+        let (status, body) =
+            call(&state, "GET", "/admin/settings/server", Some(&cookie), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["require_https"], json!(false));
+        assert_eq!(body["issuer"], json!("http://localhost:8443"));
+
+        // 2. Turning it on over an http issuer is refused, and nothing is
+        //    written.
+        let (status, _) = call(
+            &state,
+            "PATCH",
+            "/admin/settings/server",
+            Some(&cookie),
+            Some(json!({ "require_https": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, body) =
+            call(&state, "GET", "/admin/settings/server", Some(&cookie), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["require_https"], json!(false));
+
+        // 3. An https issuer is still saveable; enforcement then switches on.
+        let (status, _) = call(
+            &state,
+            "PATCH",
+            "/admin/settings/server",
+            Some(&cookie),
+            Some(json!({ "issuer": "https://sso.example.com" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(
+            &state,
+            "PATCH",
+            "/admin/settings/server",
+            Some(&cookie),
+            Some(json!({ "allow_repeat_changes": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = call(
+            &state,
+            "PATCH",
+            "/admin/settings/server",
+            Some(&cookie),
+            Some(json!({ "require_https": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["require_https"], json!(true));
+        assert!(state.require_https());
+        assert!(state.issuer_is_https());
+        assert!(state.cookie_secure());
+
+        // 4. While on, an http issuer is refused - even with repeats allowed.
+        let (status, body) = call(
+            &state,
+            "PATCH",
+            "/admin/settings/server",
+            Some(&cookie),
+            Some(json!({ "issuer": "http://127.0.0.1:8443" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(state.issuer(), "https://sso.example.com");
+
+        // 5. Reset cannot quietly fall back to the http default.
+        let (status, _) = call(
+            &state,
+            "DELETE",
+            "/admin/settings/server",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(state.issuer(), "https://sso.example.com");
+        assert!(state.require_https());
+
+        // 6. The switch off is the way out, and it is audited.
+        let (status, _) = call(
+            &state,
+            "PATCH",
+            "/admin/settings/server",
+            Some(&cookie),
+            Some(json!({ "require_https": false })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = call(
+            &state,
+            "PATCH",
+            "/admin/settings/server",
+            Some(&cookie),
+            Some(json!({ "issuer": "http://127.0.0.1:8443" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["issuer"], json!("http://127.0.0.1:8443"));
+        assert!(!state.issuer_is_https());
+        assert!(!state.cookie_secure());
+
+        // 7. Both toggles are on the audit trail.
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_logs \
+             WHERE action = 'settings.https_policy' AND resource_id = 'issuer'",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .expect("count https policy events");
+        assert!(
+            audited >= 2,
+            "expected an on and an off event, found {audited}"
+        );
+
+        clear_server_rows(&state.pool).await;
+    })
+    .await;
+}

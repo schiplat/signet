@@ -6,6 +6,7 @@ use crate::http::ratelimit::RateLimiter;
 use crate::settings::RuntimeSettings;
 use arc_swap::ArcSwap;
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use webauthn_rs::prelude::Webauthn;
 
@@ -22,12 +23,17 @@ pub struct AppState {
     /// (a 30-second interval), so cross-replica propagation is bounded by that
     /// interval rather than "at next restart".
     pub(crate) settings: Arc<RwLock<RuntimeSettings>>,
-    /// The **effective** issuer: `SIGNET_ISSUER` when set (environment always
-    /// wins — it is the recovery path), else `app_settings.server.issuer`, else
-    /// the built-in default. Behind a lock because an administrator can change
-    /// it from the dashboard; read it through [`Self::issuer`], never from
-    /// `config.issuer` (that is only the boot-time fallback).
+    /// The **effective** issuer: the dashboard value when saved (DB wins - it
+    /// is the only editable path), else `SIGNET_ISSUER`, else the built-in
+    /// default. Behind a lock because an administrator can change it from the
+    /// dashboard; read it through [`Self::issuer`], never from `config.issuer`
+    /// (that is only the boot-time fallback).
     pub(crate) issuer: Arc<RwLock<String>>,
+    /// `server.require_https`: while on, the dashboard refuses to save an http
+    /// issuer and Reset cannot fall back to an http one (see
+    /// [`crate::settings`]). Cached like [`Self::issuer`]: a PATCH publishes
+    /// here and to the database, the refresher converges peer replicas.
+    pub(crate) require_https: Arc<AtomicBool>,
     /// Field names the database currently overrides; reported by the admin API
     /// so the UI can mark "inherited from environment" vs "set here".
     pub(crate) runtime_overridden: Arc<RwLock<Vec<&'static str>>>,
@@ -73,11 +79,32 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
     }
 
+    /// The `server.require_https` policy. The saved issuer is canonicalized on
+    /// write, but `SIGNET_ISSUER` is taken verbatim, so reads go through this
+    /// cached snapshot rather than the database.
+    pub fn require_https(&self) -> bool {
+        self.require_https.load(Ordering::Relaxed)
+    }
+
+    pub fn publish_require_https(&self, on: bool) {
+        self.require_https.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the effective issuer is an https origin. The prefix is compared
+    /// case-insensitively: a dashboard save is canonicalized, but the lenient
+    /// `SIGNET_ISSUER` path could still carry `HTTPS://`, and a scheme written
+    /// in upper case must not silently drop Secure cookies.
+    pub fn issuer_is_https(&self) -> bool {
+        self.issuer()
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    }
+
     /// Whether cookies must carry `Secure`: forced by the environment, or the
     /// effective issuer is https. Evaluated per response so a dashboard change
     /// from http to https secures cookies immediately.
     pub fn cookie_secure(&self) -> bool {
-        self.config.cookie_secure_forced || self.issuer().starts_with("https://")
+        self.config.cookie_secure_forced || self.issuer_is_https()
     }
 
     /// The origin used for absolute links (reset links, SSO callbacks, test

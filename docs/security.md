@@ -194,7 +194,13 @@ Session cookie: HttpOnly, SameSite=Lax; forced `Secure` when the **effective
 issuer** (including a dashboard change) is `https://`, so an http→https change
 takes effect immediately (`SIGNET_COOKIE_SECURE` only forces the flag for http
 deployments, where the dashboard refuses to save an http issuer in that
-configuration).
+configuration). The saved issuer is held to one canonical spelling - lowercase
+scheme and host, default port dropped - so an unusual capitalisation cannot
+quietly drop the flag. `Strict-Transport-Security` (180 days) rides every
+response while the issuer is https. Dashboard → Settings → Server identity has
+a **Require HTTPS** switch (off by default): on, an http issuer cannot be saved
+and Reset cannot fall back to one; Signet itself does not terminate TLS, so the
+reverse proxy in front of it owns the plain-http redirect.
 
 ### 3.1 Third-party sign-in passes the same local gates
 Federated sign-in (GitHub / Google / Feishu / WeChat / generic OIDC) proves the

@@ -91,7 +91,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 
 左侧子导航按 General / Access / Operations / Developer 分区，一次显示一个分区（窄屏为横向滚动标签）；当前分区记录在 `?section=`，刷新或分享链接会停留在同一分区：
 
-- **Server identity**：issuer（来源标注 `default` / `environment` / `saved here`）。优先级 **数据库 > `SIGNET_ISSUER` > 默认**：本页保存的值覆盖环境变量并即时生效（对端副本 30s 内收敛），首次保存后锁定，需显式 **Unlock to change**（风险确认 + 审计）才能再次修改；**Reset override** 清除保存值、回退到环境变量/默认（审计 `settings.issuer_reset`）。**每次保存前都会弹确认框**，列出影响（旧 token 失效、客户端与第三方 SSO 回调需同步更新）
+- **Server identity**：issuer（来源标注 `default` / `environment` / `saved here`）。优先级 **数据库 > `SIGNET_ISSUER` > 默认**：本页保存的值覆盖环境变量并即时生效（对端副本 30s 内收敛），首次保存后锁定，需显式 **Unlock to change**（风险确认 + 审计）才能再次修改；**Reset override** 清除保存值、回退到环境变量/默认（审计 `settings.issuer_reset`）。**每次保存前都会弹确认框**，列出影响（旧 token 失效、客户端与第三方 SSO 回调需同步更新）。输入框边输边校验——只接受绝对 http(s) origin，无 path、query、fragment 和凭据，保存值规范化（scheme/host 小写、省略默认端口），`HTTPS://SSO.Example.com` 与 `https://sso.example.com` 落库为同一字符串。允许保存 http issuer 并给出警告；**Require HTTPS**（默认关闭）将其升级为错误，并阻止 Reset 回退到 http 的环境变量/默认值。issuer 为 https 时响应携带 HSTS；Signet 自身不终结 TLS，其前置反向代理应负责重定向明文 http
 - **Branding**：产品名（控制台、标题与邮件）+ **Logo 上传**（PNG/JPEG/WebP，≤256 KB，拒绝 SVG；显示于侧栏与所有登录/重置/初始化/同意页，未设置时回退为名称首字母）。替换后 URL 带版本号，立即生效无需强刷
 - **Security**：全局 **Require MFA for all users**
 - **Email domains**：登录/开户域名白名单；保存前提示是否会锁死当前管理员

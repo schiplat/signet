@@ -223,6 +223,14 @@ pub fn spawn_refresher(state: AppState) {
                     tracing::warn!(error = %e, "issuer refresh failed; keeping the last value")
                 }
             }
+            // The HTTPS policy rides the same convergence loop: stale-but-on
+            // beats an unavailable database, matching the issuer semantics.
+            match effective_require_https(&state.pool).await {
+                Ok(on) => state.publish_require_https(on),
+                Err(e) => {
+                    tracing::warn!(error = %e, "require_https refresh failed; keeping the last value")
+                }
+            }
         }
     });
 }
@@ -506,6 +514,7 @@ async fn patch_runtime(
 
 const ISSUER_KEY: &str = "server.issuer";
 const ISSUER_ALLOW_REPEAT_KEY: &str = "server.issuer_allow_repeat";
+const REQUIRE_HTTPS_KEY: &str = "server.require_https";
 
 #[derive(Debug, Serialize)]
 struct ServerSettings {
@@ -516,6 +525,10 @@ struct ServerSettings {
     /// `SIGNET_ISSUER` is present: it is used only until a value is saved here.
     env_fallback: bool,
     allow_repeat_changes: bool,
+    /// While on, an http issuer cannot be saved and Reset cannot fall back to
+    /// one (see [`reset_server`]); `Strict-Transport-Security` is sent while
+    /// the issuer itself is https.
+    require_https: bool,
     /// A value is stored and repeated changes are not allowed: editing needs
     /// `allow_repeat_changes` turned on first.
     locked: bool,
@@ -528,6 +541,7 @@ struct ServerSettings {
 struct ServerPatch {
     issuer: Option<String>,
     allow_repeat_changes: Option<bool>,
+    require_https: Option<bool>,
 }
 
 async fn stored_issuer(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
@@ -544,6 +558,20 @@ async fn issuer_allow_repeat(pool: &PgPool) -> Result<bool, sqlx::Error> {
             .fetch_optional(pool)
             .await?;
     Ok(stored.unwrap_or(false))
+}
+
+async fn stored_require_https(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    let stored: Option<bool> =
+        sqlx::query_scalar("SELECT (value #>> '{}')::boolean FROM app_settings WHERE key = $1")
+            .bind(REQUIRE_HTTPS_KEY)
+            .fetch_optional(pool)
+            .await?;
+    Ok(stored.unwrap_or(false))
+}
+
+/// The `server.require_https` policy, for boot seeding and the refresher.
+pub async fn effective_require_https(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    stored_require_https(pool).await
 }
 
 /// Precedence: database > environment > built-in default.
@@ -576,6 +604,7 @@ async fn server_settings(state: &AppState) -> AppResult<ServerSettings> {
         source,
         env_fallback,
         allow_repeat_changes: allow_repeat,
+        require_https: stored_require_https(&state.pool).await?,
         locked: stored.is_some() && !allow_repeat,
         public_base_url: state.config.public_base_url.clone(),
     })
@@ -585,7 +614,19 @@ async fn server_settings(state: &AppState) -> AppResult<ServerSettings> {
 /// stays more lenient so existing deployments keep booting; anything typed in
 /// the dashboard is held to this shape because a path here would be glued onto
 /// every OIDC endpoint.
-fn normalize_issuer(raw: &str, cookie_secure_forced: bool) -> AppResult<String> {
+///
+/// The returned value is the **canonical origin**, not the input as typed: the
+/// URL parser accepts several spellings of one origin (`HTTPS://SSO.EXAMPLE.COM`,
+/// `https:example.com`, `https:///example.com`, an explicit default port) and
+/// the raw string is what would travel into `iss`, discovery and every client
+/// config. Rebuilding from the parsed parts lowercases scheme and host, drops
+/// the default port and trims a trailing slash, so one origin can only be
+/// stored one way.
+fn normalize_issuer(
+    raw: &str,
+    cookie_secure_forced: bool,
+    require_https: bool,
+) -> AppResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(AppError::bad_request("issuer is required"));
@@ -594,6 +635,11 @@ fn normalize_issuer(raw: &str, cookie_secure_forced: bool) -> AppResult<String> 
         .map_err(|_| AppError::bad_request("issuer must be an absolute http(s) URL"))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(AppError::bad_request("issuer must use http or https"));
+    }
+    if require_https && url.scheme() != "https" {
+        return Err(AppError::bad_request(
+            "HTTPS is required, so the issuer must be https",
+        ));
     }
     if url.host_str().is_none() {
         return Err(AppError::bad_request("issuer must include a host"));
@@ -611,7 +657,16 @@ fn normalize_issuer(raw: &str, cookie_secure_forced: bool) -> AppResult<String> 
             "SIGNET_COOKIE_SECURE forces Secure cookies, so the issuer must be https",
         ));
     }
-    Ok(trimmed.trim_end_matches('/').to_string())
+    let host = url.host_str().unwrap_or_default();
+    let mut canonical = format!(
+        "{}://{}",
+        url.scheme(),
+        host.strip_suffix('.').unwrap_or(host)
+    );
+    if let Some(port) = url.port() {
+        canonical.push_str(&format!(":{port}"));
+    }
+    Ok(canonical)
 }
 
 async fn upsert_setting(pool: &PgPool, key: &str, value: Value) -> Result<(), sqlx::Error> {
@@ -646,6 +701,10 @@ async fn patch_server(
     let ip = crate::http::extract::audit_ip(audit_ip);
     let before = server_settings(&state).await?;
 
+    // The resulting policy governs this whole PATCH, so a single request may
+    // set an https issuer and turn enforcement on together.
+    let require_https_after = body.require_https.unwrap_or(before.require_https);
+
     let mut issuer_change: Option<(String, String)> = None;
     if let Some(raw) = body.issuer.as_deref() {
         if before.locked {
@@ -653,7 +712,7 @@ async fn patch_server(
                 "issuer is locked; enable allow_repeat_changes first",
             ));
         }
-        let next = normalize_issuer(raw, state.config.cookie_secure_forced)?;
+        let next = normalize_issuer(raw, state.config.cookie_secure_forced, require_https_after)?;
         if next != before.issuer {
             upsert_setting(&state.pool, ISSUER_KEY, json!(next)).await?;
             issuer_change = Some((before.issuer.clone(), next));
@@ -668,16 +727,43 @@ async fn patch_server(
         }
     }
 
-    if issuer_change.is_some() || policy_change {
+    let mut https_change = false;
+    if let Some(on) = body.require_https {
+        if on != before.require_https {
+            // Enforcement is only meaningful over an https issuer. Resolving
+            // through `before.issuer` (stored > env > default) also covers the
+            // case where the *fallback* is http: an operator must not be able
+            // to switch enforcement on and then reach an http issuer via
+            // Reset.
+            let effective = issuer_change
+                .as_ref()
+                .map(|(_, next)| next.clone())
+                .unwrap_or_else(|| before.issuer.clone());
+            if on && !effective.starts_with("https://") {
+                return Err(AppError::bad_request(format!(
+                    "HTTPS is required, so the issuer must be https (it is {effective})"
+                )));
+            }
+            upsert_setting(&state.pool, REQUIRE_HTTPS_KEY, json!(on)).await?;
+            https_change = true;
+        }
+    }
+
+    if issuer_change.is_some() || policy_change || https_change {
         let effective = effective_issuer(&state.pool, &state.config).await?;
         state.publish_issuer(effective.clone());
+        state.publish_require_https(require_https_after);
 
-        let (action, detail) = match &issuer_change {
-            Some((old, new)) => (
+        let (action, detail) = match (&issuer_change, https_change) {
+            (Some((old, new)), _) => (
                 "settings.issuer_update",
-                json!({ "before": old, "after": new, "allow_repeat_changes": before.allow_repeat_changes }),
+                json!({ "before": old, "after": new, "allow_repeat_changes": before.allow_repeat_changes, "require_https": require_https_after }),
             ),
-            None => (
+            (None, true) => (
+                "settings.https_policy",
+                json!({ "enabled": require_https_after }),
+            ),
+            (None, false) => (
                 "settings.issuer_repeat_policy",
                 json!({ "allowed": body.allow_repeat_changes }),
             ),
@@ -721,6 +807,23 @@ async fn reset_server(
 
     if before.source != "database" {
         return Ok(Json(json!(before)));
+    }
+
+    // Enforcement must not be reset around: falling back to `SIGNET_ISSUER`
+    // or the default while Require HTTPS is on would silently downgrade to an
+    // http issuer. The switch itself is the way out, and switching it off is
+    // an audited action.
+    if stored_require_https(&state.pool).await.unwrap_or(false)
+        && !state
+            .config
+            .issuer
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    {
+        return Err(AppError::conflict(format!(
+            "HTTPS is required, so the issuer cannot fall back to {} - turn off Require HTTPS first",
+            state.config.issuer
+        )));
     }
 
     sqlx::query("DELETE FROM app_settings WHERE key IN ($1, $2)")

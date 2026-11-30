@@ -106,7 +106,7 @@
 | 统一登出 | OIDC `end_session`（`/oauth/end_session`），`post_logout_redirect_uri` 走客户端白名单 |
 | 冻结联动 | 用户被冻结/删除时自动清除其会话 |
 
-会话 Cookie：HttpOnly、SameSite=Lax；Secure 在**生效 issuer**（含 Dashboard 中修改后的值）为 `https://` 时自动强制，http→https 的 Web 端修改即时生效（`SIGNET_COOKIE_SECURE` 仅用于强制 http 场景，此时 Dashboard 会拒绝保存 http issuer）。
+会话 Cookie：HttpOnly、SameSite=Lax；Secure 在**生效 issuer**（含 Dashboard 中修改后的值）为 `https://` 时自动强制，http→https 的 Web 端修改即时生效（`SIGNET_COOKIE_SECURE` 仅用于强制 http 场景，此时 Dashboard 会拒绝保存 http issuer）。保存的 issuer 统一为一种规范化写法——scheme 与 host 小写、省略默认端口——因此大小写混用不会悄悄丢失该标志。issuer 为 https 时所有响应携带 `Strict-Transport-Security`（180 天）。Dashboard → Settings → Server identity 提供 **Require HTTPS** 开关（默认关闭）：开启后不能保存 http issuer，Reset 也不得回退到 http；Signet 自身不终结 TLS，明文 http 的重定向由其前置反向代理负责。
 
 ### 3.1 第三方登录走同一套本地闸门
 联邦登录（GitHub/Google/飞书/微信/通用 OIDC）只证明上游身份；本地账户策略在建立会话前仍然生效（`finish_sign_in`）：强制改密（`must_change_password`）、TOTP 挑战、全局/用户级强制 MFA 的注册（enroll）——与密码登录共用同一套 MFA 挑战与续接端点，挑战行记录来源 `via=sso`，`auth.sign_in_blocked` 审计可区分路径。已持有该账户会话的用户（资料页绑定时）不重复挑战。
