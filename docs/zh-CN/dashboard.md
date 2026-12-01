@@ -65,7 +65,7 @@ GitHub「Developer settings」式自助注册：**任何登录用户**都可申�
 Users 与组织树合并为一页（`/directory`），左侧组织、右侧当前节点的用户表：
 
 - **左侧树**：`All users` / `Ungrouped` 两个虚拟节点 + 部门/组树（`kind = department | group`，来源徽章与直接成员数）；顶部 `+` 新建组/部门，支持改名、移动（拒环）、删除（仅 admin，子节点上移）
-- **右侧完整用户表**：沿用原有 Users 能力 —— 搜索、排序、分页、Import JSON / Export CSV（均带当前组过滤）、New User（默认加入当前选中组）、批量 Freeze、行操作 Edit / Freeze·Unfreeze / Revoke sessions / Reset 2FA / Delete；选中本地组时行菜单额外提供 **Remove from this group**
+- **右侧完整用户表**：沿用原有 Users 能力 —— 搜索、排序、分页、Import JSON / Export CSV（均带当前组过滤）、New User（默认加入当前选中组）、批量 Freeze、行操作 Edit / Freeze·Unfreeze / Revoke sessions / Reset 2FA / Delete；选中本地组时行菜单额外提供 **Remove from this group**。每行还有 **Apps** 计数：点击查看该用户可登录的平台（每条授权一行，含平台启用状态、scopes、授权时间），管理员可逐平台 **Revoke**——撤销授权并吊销该平台持有的此用户 refresh token，平台随即无法再代表其行动
 - **过滤**：选中组/部门只显示其直接成员；有子节点时出现 **Include sub-groups** 开关，开启后递归包含后代（仅影响列表，不改变 OIDC claim）
 - **来源归属**：`scim` / `directory` 节点可移动，但名称、成员与删除归来源；选中时提供 **Add members**（仅 local）
 - 用户字段与操作细节：MFA / SSO 列、实时查重、Edit 角色/状态/Require MFA/Groups/Phone/密码等；Phone 仍可新建/编辑并出现在 CSV 导出中，但列表不再单列展示；`/users`、`/groups` 重定向到 `/directory`

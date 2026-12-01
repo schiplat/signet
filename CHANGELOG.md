@@ -17,6 +17,15 @@ semantic versioning.
   (`Strict-Transport-Security: max-age=15552000`), whether or not the switch
   is on. Signet still does not terminate TLS; the reverse proxy in front of
   it owns the plain-http redirect.
+- **Directory shows each user's connected platforms** (Dashboard → Directory):
+  every row carries an **Apps** count; clicking it opens the list of platforms
+  that user can sign into - one entry per granted consent with the platform's
+  enabled state, scopes and grant date. Administrators can **Revoke** a grant
+  from the same dialog (`DELETE /admin/users/{id}/apps/{client_id}`), which
+  withdraws the consent and revokes the platform's outstanding refresh tokens
+  for that user, audited as `oauth.consent_revoke`; the grants also decorate
+  the user list (`apps` on `GET /admin/users`) and are readable per user via
+  `GET /admin/users/{id}/apps` (staff).
 
 ### Changed
 

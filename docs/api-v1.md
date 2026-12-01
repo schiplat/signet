@@ -241,7 +241,7 @@ Staff (admin / manager); deletion and some operations are admin-only.
 
 | Method | Path | Notes |
 |------|------|------|
-| `GET` | `/api/v1/admin/users` | Paged list. Returns `{ users, total, limit, offset }`; rows carry `mfa_required` / `totp_enabled` / `groups` / `phone` / `provisioned_via` / `has_password` / `sso_identities` / `directory_sources` / `scim_managed`. Optional `group_id=<uuid\|ungrouped>` returns that group's members (`ungrouped` = both arrays empty); `include_descendants=true` recurses into child departments/groups |
+| `GET` | `/api/v1/admin/users` | Paged list. Returns `{ users, total, limit, offset }`; rows carry `mfa_required` / `totp_enabled` / `groups` / `phone` / `provisioned_via` / `has_password` / `sso_identities` / `directory_sources` / `apps` / `scim_managed`. `apps` is the user's connected platforms: one entry per granted consent (`client_id` / `client_name` / `enabled`; a disabled platform still lists, sign-in is just refused). Optional `group_id=<uuid\|ungrouped>` returns that group's members (`ungrouped` = both arrays empty); `include_descendants=true` recurses into child departments/groups |
 | `GET` | `/api/v1/admin/users/email-check?email=` | Email uniqueness: `{ "exists": bool }` |
 | `GET` | `/api/v1/admin/users/phone-check?phone=&exclude_id=` | Phone uniqueness: `{ "exists": bool }` (`exclude_id` excludes self when editing) |
 | `POST` | `/api/v1/admin/users` | Create (may include `groups`, `phone`) |
@@ -253,6 +253,8 @@ Staff (admin / manager); deletion and some operations are admin-only.
 | `POST` | `/api/v1/admin/users/import` | **admin** bulk import `{ users: [...], update?: bool, dry_run?: bool }`, ≤1000 rows; per-row validation, row errors do not abort the batch; `update=true` updates existing profiles (**never passwords**); `dry_run=true` validates everything and returns the same classification as a real run (plus `dry_run: true`), **writing nothing and auditing nothing** (response carries `created/updated/skipped/errors`); a real import audits `user.create` per row plus one `user.import` summary |
 | `GET` | `/api/v1/admin/users/export` | **staff** user CSV (email/username/display name/role/status/groups/phone, formula-neutralised); supports the same `group_id` / `include_descendants` filters as the list |
 | `POST` | `/api/v1/admin/users/{id}/sessions/revoke` | Force all of that user's sessions out |
+| `GET` | `/api/v1/admin/users/{id}/apps` | **staff**: the platforms this user can sign into - one row per granted consent (`client_id`, `client_name`, `enabled`, `scopes`, `granted_at`), newest first. A disabled platform still lists (`enabled: false`): the grant exists, sign-in is refused. 404 for an unknown user |
+| `DELETE` | `/api/v1/admin/users/{id}/apps/{client_id}` | **admin**: withdraw that platform's grant for the user and revoke its outstanding refresh tokens for them (the same two effects as the user's own revoke in the account menu), audited `oauth.consent_revoke`; returns the refreshed list. 404 for an unknown user or consent |
 
 In the API, `groups` remains an **array of group names** (writes resolve them to
 internal ids through `signet_group_ids()`; an unknown name creates a `local`

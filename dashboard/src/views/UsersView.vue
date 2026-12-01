@@ -21,14 +21,17 @@ import {
   deleteUser,
   disableUser,
   enableUser,
+  fetchUserApps,
   importUsers,
   listUsers,
   resetUserMfa,
   removeGroupMember,
+  revokeUserApp,
   revokeUserSessions,
   updateUser,
   type AdminUser,
   type AdminUserSortKey,
+  type ConnectedAppDetail,
   type ImportUserRow,
   type PublicUser,
   type UserRole,
@@ -80,7 +83,8 @@ const importError = ref("");
 /*
  * Dialog behaviour (scroll lock, focus in/out, Tab containment) comes from the
  * shared useDialog; Escape closes all three — they are form dialogs, and the
- * backdrop click already discarded them freely.
+ * backdrop click already discarded them freely. The connected-apps dialog is
+ * read-only plus revoke buttons, but it is still a dismissable panel.
  */
 const createPanel = ref<HTMLElement | null>(null);
 const importPanel = ref<HTMLElement | null>(null);
@@ -88,6 +92,63 @@ const editPanel = ref<HTMLElement | null>(null);
 const a11yCreate = useDialog(createPanel, showCreate);
 const a11yImport = useDialog(importPanel, showImport);
 const a11yEdit = useDialog(editPanel, editing);
+
+/* Connected apps: which platforms this user can sign into. The row badge
+ * seeds the list from the page decoration; the dialog then reads the grant
+ * details (scopes, dates) and its revoke buttons update it in place. */
+const appsPanel = ref<HTMLElement | null>(null);
+const appsUser = ref<PublicUser | null>(null);
+const a11yApps = useDialog(appsPanel, appsUser);
+const appsRows = ref<ConnectedAppDetail[]>([]);
+const appsLoading = ref(false);
+const appsError = ref("");
+
+async function openApps(u: AdminUser) {
+  appsError.value = "";
+  appsUser.value = u;
+  // The rows stay empty while loading (the dialog shows Loading… then); the
+  // badge title already names the platforms for an instant read.
+  appsRows.value = [];
+  appsLoading.value = true;
+  try {
+    const res = await fetchUserApps(u.id);
+    appsRows.value = res.apps;
+  } catch (e) {
+    appsError.value = e instanceof Error ? e.message : "Failed to load apps";
+  } finally {
+    appsLoading.value = false;
+  }
+}
+
+async function onRevokeApp(app: ConnectedAppDetail) {
+  const user = appsUser.value;
+  if (!user) return;
+  const name = app.client_name || app.client_id;
+  if (
+    !(await confirm({
+      title: `Revoke ${name}?`,
+      message:
+        `${user.email} will no longer be able to sign in to this platform, and its ` +
+        `refresh tokens for them are revoked. The platform may ask them to sign in again.`,
+      confirmText: "Revoke",
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  appsError.value = "";
+  appsLoading.value = true;
+  try {
+    const res = await revokeUserApp(user.id, app.client_id);
+    appsRows.value = res.apps;
+    const row = pageItems.value.find((item) => item.id === user.id);
+    if (row) row.apps = res.apps;
+  } catch (e) {
+    appsError.value = e instanceof Error ? e.message : "Revoke failed";
+  } finally {
+    appsLoading.value = false;
+  }
+}
 
 /* Stable field ids: the create and edit forms both have an email field, and
  * a label must point at the input in the open dialog, not the other one. */
@@ -855,6 +916,9 @@ async function onBatchDisable() {
                   <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
                     SSO
                   </th>
+                  <th class="px-5 py-2.5 text-center text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                    Apps
+                  </th>
                   <SortableTh
                     label="Status"
                     column="status"
@@ -987,6 +1051,18 @@ async function onBatchDisable() {
                       </span>
                     </div>
                     <span v-else class="text-muted-foreground">—</span>
+                  </td>
+                  <td class="px-5 py-3 text-center">
+                    <button
+                      v-if="u.apps.length"
+                      type="button"
+                      class="inline-flex min-w-7 justify-center rounded-lg bg-muted/40 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-foreground transition-colors hover:bg-muted"
+                      :title="`Connected platforms: ${u.apps.map((a) => a.client_name || a.client_id).join(', ')}. Click for details.`"
+                      @click="openApps(u)"
+                    >
+                      {{ u.apps.length }}
+                    </button>
+                    <span v-else class="text-muted-foreground/70">—</span>
                   </td>
                   <td class="px-5 py-3 text-xs">
                     <div v-if="u.status === 'disabled'" class="flex flex-wrap items-center gap-1">
@@ -1361,6 +1437,76 @@ async function onBatchDisable() {
               </UiButton>
             </div>
           </form>
+        </div>
+      </div>
+    </Teleport>
+    <Teleport to="body">
+      <div
+        v-if="appsUser"
+        class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 sm:items-center"
+      >
+        <div class="absolute inset-0 bg-black/30 backdrop-blur-sm" @click="appsUser = null" />
+        <div
+          ref="appsPanel"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="`Connected apps of ${appsUser.email}`"
+          tabindex="-1"
+          class="surface-card relative z-10 my-auto max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto overscroll-contain p-6 focus:outline-none"
+          @keydown="a11yApps.onKeydown"
+          @keydown.esc="appsUser = null"
+        >
+          <h3 class="text-[15px] font-semibold">Connected apps</h3>
+          <p class="type-meta mb-4 mt-1">{{ appsUser.email }}</p>
+          <p v-if="appsError" class="field-error mb-3">{{ appsError }}</p>
+          <p
+            v-if="appsLoading"
+            class="py-6 text-center text-sm text-muted-foreground"
+          >
+            Loading…
+          </p>
+          <p
+            v-else-if="appsRows.length === 0"
+            class="py-6 text-center text-sm text-muted-foreground"
+          >
+            No connected platforms — this user has not granted any application.
+          </p>
+          <ul v-else class="space-y-2">
+            <li
+              v-for="app in appsRows"
+              :key="app.client_id"
+              class="flex items-center justify-between gap-3 rounded-xl bg-muted/40 px-3 py-2"
+            >
+              <div class="min-w-0">
+                <p class="truncate text-[13px] font-medium">
+                  {{ app.client_name || app.client_id }}
+                  <span
+                    v-if="!app.enabled"
+                    class="chip chip-warning ml-1 align-middle"
+                    title="The platform is disabled - sign-in is refused despite the grant"
+                  >
+                    Platform off
+                  </span>
+                </p>
+                <p class="type-meta truncate text-[11px]">
+                  Granted {{ new Date(app.granted_at).toLocaleDateString() }}
+                  <template v-if="app.scopes.length"> · {{ app.scopes.join(" ") }}</template>
+                </p>
+              </div>
+              <UiButton
+                variant="ghost"
+                size="sm"
+                class="shrink-0 text-destructive hover:bg-destructive/10"
+                :disabled="appsLoading"
+                @click="onRevokeApp(app)"
+              >
+                Revoke
+              </UiButton>
+            </li>
+          </ul>
+          <div class="mt-6 flex justify-end border-t border-border/40 pt-5">
+            <UiButton variant="secondary" size="sm" @click="appsUser = null">Close</UiButton>
+          </div>
         </div>
       </div>
     </Teleport>

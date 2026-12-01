@@ -96,7 +96,11 @@ an OAuth client and becomes its owner, with no administrator approval involved.
 
 Users and the organisation tree on one page (frontend route `/directory`, API
 `/api/v1/admin/users` and `/api/v1/admin/groups`). The directory-sync sources have
-their own page at `/directory-sync`.
+their own page at `/directory-sync`. Each user row carries an **Apps** count: click
+it for the platforms that user can sign into (one entry per granted consent, the
+platform's enabled state, scopes, grant date), with per-platform **Revoke** for
+administrators - revoking withdraws the grant and the platform's refresh tokens
+for that user, so it can no longer act for them.
 
 ### Clients
 

@@ -41,11 +41,26 @@ export type SsoIdentityBrief = {
   provider_type: string;
 };
 
+/** A relying party the user has granted. `enabled: false` means the platform
+ * itself is off, so sign-in is refused despite the grant existing. */
+export type ConnectedApp = {
+  client_id: string;
+  client_name: string;
+  enabled: boolean;
+};
+
+/** A connected app with its grant details, for the Directory dialog. */
+export type ConnectedAppDetail = ConnectedApp & {
+  scopes: string[];
+  granted_at: string;
+};
+
 /** Admin Users list row (includes SSO link summary). */
 export type AdminUser = PublicUser & {
   has_password: boolean;
   sso_identities: SsoIdentityBrief[];
   directory_sources?: string[];
+  apps: ConnectedApp[];
   scim_managed?: boolean;
 };
 
@@ -873,6 +888,25 @@ export async function listUsers(params: {
     credentials: "include",
   });
   return parseJson<AdminUserPage>(res);
+}
+
+/** The platforms a user can sign into: one row per granted consent, newest
+ * first, with scopes and grant dates. */
+export async function fetchUserApps(userId: string) {
+  const res = await fetch(`/api/v1/admin/users/${userId}/apps`, {
+    credentials: "include",
+  });
+  return parseJson<{ apps: ConnectedAppDetail[] }>(res);
+}
+
+/** Withdraws one platform's grant for the user (and revokes its outstanding
+ * refresh tokens for them); answers with the refreshed list. */
+export async function revokeUserApp(userId: string, clientId: string) {
+  const res = await fetch(
+    `/api/v1/admin/users/${userId}/apps/${encodeURIComponent(clientId)}`,
+    { method: "DELETE", credentials: "include" },
+  );
+  return parseJson<{ apps: ConnectedAppDetail[] }>(res);
 }
 
 export async function checkEmail(email: string) {

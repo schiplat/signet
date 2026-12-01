@@ -211,7 +211,7 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `GET` | `/api/v1/admin/users` | 分页列表。返回 `{ users, total, limit, offset }`；行内含 `mfa_required` / `totp_enabled` / `groups` / `phone` / `provisioned_via` / `has_password` / `sso_identities` / `directory_sources` / `scim_managed`。可选 `group_id=<uuid\|ungrouped>` 只返回该组成员（`ungrouped` = 两组均为空）；`include_descendants=true` 递归包含子部门/子组 |
+| `GET` | `/api/v1/admin/users` | 分页列表。返回 `{ users, total, limit, offset }`；行内含 `mfa_required` / `totp_enabled` / `groups` / `phone` / `provisioned_via` / `has_password` / `sso_identities` / `directory_sources` / `apps` / `scim_managed`。`apps` 为该用户可登录的平台：每条授权一行（`client_id` / `client_name` / `enabled`；平台被禁用仍列出，只是登录被拒）。可选 `group_id=<uuid\|ungrouped>` 只返回该组成员（`ungrouped` = 两组均为空）；`include_descendants=true` 递归包含子部门/子组 |
 | `GET` | `/api/v1/admin/users/email-check?email=` | 邮箱查重，返回 `{ "exists": bool }` |
 | `GET` | `/api/v1/admin/users/phone-check?phone=&exclude_id=` | 手机查重，返回 `{ "exists": bool }`（`exclude_id` 可选，编辑时排除自身） |
 | `POST` | `/api/v1/admin/users` | 创建（可带 `groups`、`phone`） |
@@ -223,6 +223,8 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
 | `POST` | `/api/v1/admin/users/import` | **admin** 批量导入 `{ users: [...], update?: bool, dry_run?: bool }`，≤1000 行；逐行校验、行级错误不中断批次；`update=true` 时更新已存在账号的资料（**不改密码**）；`dry_run=true` 时全量校验并返回与真实执行相同的分类结果（响应多一个 `dry_run: true` 字段），**不写任何数据、不写审计**（响应含 `created/updated/skipped/errors`）；真实导入每行写 `user.create` 审计，另写一条 `user.import` 汇总 |
 | `GET` | `/api/v1/admin/users/export` | **staff** 用户 CSV（邮箱/用户名/显示名/角色/状态/组/手机，公式中和）；支持与列表相同的 `group_id` / `include_descendants` 过滤 |
 | `POST` | `/api/v1/admin/users/{id}/sessions/revoke` | 强制下线该用户全部会话 |
+| `GET` | `/api/v1/admin/users/{id}/apps` | **staff**：该用户可登录的平台——每条授权一行（`client_id`、`client_name`、`enabled`、`scopes`、`granted_at`），按授权时间倒序。平台被禁用仍会列出（`enabled: false`）：授权还在，只是登录被拒。未知用户 404 |
+| `DELETE` | `/api/v1/admin/users/{id}/apps/{client_id}` | **admin**：撤销该平台对此用户的授权，并吊销平台持有的该用户 refresh token（与用户自己在账号菜单里撤销的语义一致），审计 `oauth.consent_revoke`；响应返回刷新后的列表。未知用户或授权 404 |
 
 `groups` 在 API 中仍是**组名数组**（写入时经 `signet_group_ids()` 解析成内部 id；未知名字自动创建 `local` 组），读取时由 `signet_group_names()` 还原为名字。它会作为 `groups` claim 下发到 `id_token` 与 `/oauth/userinfo`（仅直接成员，不继承父部门），供业务侧做初始角色映射（不替代业务 ACL）。`phone` 为可选的明文联系电话（`TEXT`，空即不填）。创建/更新邮箱时后端会显式查重，重复返回 `400 "email already exists"`；手机同理（非空时唯一，重复返回 `400 "phone already exists"`，DB 有部分唯一索引 `users_phone_key`）。
 

@@ -16,10 +16,11 @@ use crate::roles::{require_admin_role, require_staff, Role};
 use crate::state::AppState;
 use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::HeaderMap;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use uuid::Uuid;
@@ -40,6 +41,11 @@ pub fn router() -> Router<AppState> {
         .route(
             "/admin/users/{id}/sessions/revoke",
             post(revoke_user_sessions),
+        )
+        .route("/admin/users/{id}/apps", get(list_user_apps))
+        .route(
+            "/admin/users/{id}/apps/{client_id}",
+            delete(revoke_user_app),
         )
         .route("/admin/integrations", get(integrations))
         .route(
@@ -995,18 +1001,57 @@ async fn list_users(
             .push(row.code);
     }
 
+    #[derive(sqlx::FromRow)]
+    struct AppRow {
+        user_id: Uuid,
+        client_id: String,
+        client_name: String,
+        enabled: bool,
+    }
+    // Page-scoped like the two decorations above: the consents join answers
+    // "which platforms can this user sign into" for the whole page in one
+    // query. A disabled platform still lists - the grant exists, the platform
+    // just refuses sign-in.
+    let apps = sqlx::query_as::<_, AppRow>(
+        r#"
+        SELECT o.user_id, c.client_id, c.client_name, c.enabled
+        FROM oauth_consents o
+        JOIN client_apps c ON c.client_id = o.client_id
+        WHERE o.user_id = ANY($1::uuid[])
+        ORDER BY c.client_name ASC, c.client_id ASC
+        "#,
+    )
+    .bind(&ids)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut apps_by_user: std::collections::HashMap<Uuid, Vec<UserAppBrief>> =
+        std::collections::HashMap::new();
+    for row in apps {
+        apps_by_user
+            .entry(row.user_id)
+            .or_default()
+            .push(UserAppBrief {
+                client_id: row.client_id,
+                client_name: row.client_name,
+                enabled: row.enabled,
+            });
+    }
+
     let users = users
         .into_iter()
         .map(|u| {
             let has_password = !u.password_hash.is_empty();
             let sso_identities = by_user.remove(&u.id).unwrap_or_default();
             let directory_sources = managed_by_user.remove(&u.id).unwrap_or_default();
+            let apps = apps_by_user.remove(&u.id).unwrap_or_default();
             let scim_managed = u.scim_managed;
             AdminUserListItem {
                 user: PublicUser::from(u),
                 has_password,
                 sso_identities,
                 directory_sources,
+                apps,
                 scim_managed,
             }
         })
@@ -1026,6 +1071,17 @@ struct SsoIdentityBrief {
     provider_type: String,
 }
 
+/// One granted platform in the Directory row: the id is the stable key, the
+/// name may be empty for clients that predate self-service registration (the
+/// dashboard falls back to the id for display), and `enabled` distinguishes
+/// "granted but the platform is off" from a live grant.
+#[derive(Debug, serde::Serialize)]
+struct UserAppBrief {
+    client_id: String,
+    client_name: String,
+    enabled: bool,
+}
+
 #[derive(Debug, serde::Serialize)]
 struct AdminUserListItem {
     #[serde(flatten)]
@@ -1035,6 +1091,9 @@ struct AdminUserListItem {
     /// Directory sources owning this user's managed attributes, highest
     /// precedence first. Empty = not directory-managed, i.e. locally editable.
     directory_sources: Vec<String>,
+    /// The platforms this user can sign into: one entry per granted consent.
+    /// A disabled platform still lists - the grant exists, sign-in is refused.
+    apps: Vec<UserAppBrief>,
     /// True when the SCIM client owns this user's managed attributes. A separate
     /// field from `directory_sources` rather than another entry in it, because a
     /// source code is operator-chosen and `"scim"` is a valid code — one list
@@ -1755,6 +1814,117 @@ async fn batch_disable_users(
     crate::audit::record_many(&state, events).await;
 
     Ok(Json(serde_json::json!({ "disabled": count })))
+}
+
+/// The platforms this user can sign into: one row per granted consent, joined
+/// with the client so a disabled platform stays visible (the grant exists, the
+/// platform just refuses sign-in). Backs the Directory row's count badge and
+/// its detail dialog.
+async fn list_user_apps(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    require_staff_user(&state, &headers).await?;
+    user_by_id(&state.pool, id).await?;
+    Ok(Json(
+        json!({ "apps": user_app_rows(&state.pool, id).await? }),
+    ))
+}
+
+/// One user's consents joined with their client, newest grant first, shaped
+/// for the dashboard dialog.
+async fn user_app_rows(pool: &PgPool, user_id: Uuid) -> AppResult<Vec<serde_json::Value>> {
+    let rows: Vec<(String, String, bool, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        r#"
+        SELECT c.client_id, c.client_name, c.enabled, o.scopes, o.granted_at
+        FROM oauth_consents o
+        JOIN client_apps c ON c.client_id = o.client_id
+        WHERE o.user_id = $1
+        ORDER BY o.granted_at DESC, c.client_id ASC
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(client_id, client_name, enabled, scopes, granted_at)| {
+            json!({
+                "client_id": client_id,
+                "client_name": client_name,
+                "enabled": enabled,
+                "scopes": scopes.split_whitespace().collect::<Vec<_>>(),
+                "granted_at": granted_at,
+            })
+        })
+        .collect())
+}
+
+/// Withdraws one platform's grant on an administrator's judgement: the consent
+/// goes, and the platform's outstanding refresh tokens for this user are
+/// revoked, so a withdrawn app cannot keep acting for them. The same two
+/// effects the self-service revoke applies - driven from the Directory for a
+/// leaver or an abused grant the user cannot see.
+async fn revoke_user_app(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    audit_ip: Option<Extension<AuditIp>>,
+    Path((id, client_id)): Path<(Uuid, String)>,
+) -> AppResult<Json<serde_json::Value>> {
+    let actor = require_admin_user(&state, &headers).await?;
+    let ip = crate::http::extract::audit_ip(audit_ip);
+    user_by_id(&state.pool, id).await?;
+    let client_name: String =
+        sqlx::query_scalar("SELECT client_name FROM client_apps WHERE client_id = $1")
+            .bind(&client_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .unwrap_or_default();
+
+    let mut tx = state.pool.begin().await?;
+    let deleted = sqlx::query("DELETE FROM oauth_consents WHERE user_id = $1 AND client_id = $2")
+        .bind(id)
+        .bind(&client_id)
+        .execute(&mut *tx)
+        .await?;
+    if deleted.rows_affected() == 0 {
+        return Err(AppError::NotFound("consent not found".into()));
+    }
+    sqlx::query(
+        "UPDATE refresh_tokens SET revoked_at = NOW() \
+         WHERE user_id = $1 AND client_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .bind(&client_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    record(
+        &state,
+        AuditEvent {
+            actor: Some(actor),
+            action: "oauth.consent_revoke",
+            resource_type: "user",
+            resource_id: Some(id.to_string()),
+            detail: json!({
+                "client_id": client_id,
+                "client_name": client_name,
+                "via": "admin",
+            }),
+            ip,
+            user_agent: crate::http::extract::user_agent(&headers),
+            client_id: Some(client_id.clone()),
+        },
+    )
+    .await;
+
+    // The refreshed list is the response, so the dialog updates in one round
+    // trip and a stale row cannot be revoked twice against a closed consent.
+    Ok(Json(
+        json!({ "apps": user_app_rows(&state.pool, id).await? }),
+    ))
 }
 
 async fn revoke_user_sessions(
