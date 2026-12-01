@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
+import { X } from "@lucide/vue";
 import { useRoute, useRouter } from "vue-router";
 import BrandLogo from "@/components/ui/BrandLogo.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
@@ -196,6 +197,21 @@ const serverDirty = computed(
     server.value !== null &&
     normalizedServerIssuer.value !== "" &&
     normalizedServerIssuer.value !== server.value.issuer,
+);
+
+/**
+ * The change-impact note is only relevant while a change is pending, and both
+ * save dialogs restate it at the moment it matters - so it is not a permanent
+ * fixture of the section. It shows while the field is dirty, can be dismissed,
+ * and the dismissal resets once the field goes back to clean so the next edit
+ * sees it again.
+ */
+const issuerImpactDismissed = ref(false);
+watch(serverDirty, (dirty) => {
+  if (!dirty) issuerImpactDismissed.value = false;
+});
+const showIssuerImpact = computed(
+  () => serverDirty.value && !issuerImpactDismissed.value,
 );
 
 async function refreshServer() {
@@ -1269,11 +1285,22 @@ function scrollSettingsTop() {
           <span v-if="serverSaved" class="text-xs text-muted-foreground">Saved</span>
         </div>
 
-        <p class="notice notice-danger text-[11px] leading-relaxed">
+        <div
+          v-if="showIssuerImpact"
+          class="notice notice-warning relative pr-9 text-[11px] leading-relaxed"
+        >
           Impact: outstanding access / ID / refresh tokens stop validating; clients configured
           with a different issuer lose discovery and sign-in; third-party SSO callback URLs
           registered against this issuer must be updated.
-        </p>
+          <button
+            type="button"
+            class="absolute right-1.5 top-1.5 rounded-lg p-1 text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+            aria-label="Dismiss the impact note"
+            @click="issuerImpactDismissed = true"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        </div>
       </section>
 
       <section v-if="section === 'security'" class="surface-card space-y-5 p-6">
