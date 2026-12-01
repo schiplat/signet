@@ -6,6 +6,12 @@ semantic versioning.
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-01
+
+Issuer hardening and Directory platform visibility: an optional Require HTTPS
+policy with HSTS, one canonical spelling per issuer, and a per-user view of the
+platforms an account can sign into, with administrative revoke.
+
 ### Added
 
 - **Require HTTPS switch** (Dashboard → Settings → Server identity): while on,
