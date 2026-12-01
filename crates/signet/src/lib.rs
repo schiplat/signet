@@ -156,7 +156,10 @@ pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
         ))
         .layer(axum::middleware::from_fn(metrics::track))
         .layer(axum::middleware::from_fn(http::access_log::track))
-        .layer(axum::middleware::from_fn(http::headers::security))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            http::headers::security,
+        ))
         .layer(axum::middleware::from_fn(http::request_id::track))
         .with_state(state);
 
@@ -185,6 +188,9 @@ pub async fn build_state(cfg: Config) -> anyhow::Result<AppState> {
     let issuer = settings::effective_issuer(&pool, &cfg)
         .await
         .context("load the effective issuer")?;
+    let require_https = settings::effective_require_https(&pool)
+        .await
+        .context("load the HTTPS policy")?;
     let rate_limit_per_minute = runtime.rate_limit_per_minute;
 
     // Audit pruning deliberately does NOT run at boot any more: it was a
@@ -239,6 +245,7 @@ pub async fn build_state(cfg: Config) -> anyhow::Result<AppState> {
         config: Arc::new(cfg),
         settings: Arc::new(std::sync::RwLock::new(runtime)),
         issuer: Arc::new(std::sync::RwLock::new(issuer.clone())),
+        require_https: Arc::new(std::sync::atomic::AtomicBool::new(require_https)),
         runtime_overridden: Arc::new(std::sync::RwLock::new(overridden)),
         keys: Arc::new(arc_swap::ArcSwap::from_pointee(keys)),
         encryptor: Arc::new(encryptor),

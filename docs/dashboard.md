@@ -96,7 +96,11 @@ an OAuth client and becomes its owner, with no administrator approval involved.
 
 Users and the organisation tree on one page (frontend route `/directory`, API
 `/api/v1/admin/users` and `/api/v1/admin/groups`). The directory-sync sources have
-their own page at `/directory-sync`.
+their own page at `/directory-sync`. Each user row carries an **Apps** count: click
+it for the platforms that user can sign into (one entry per granted consent, the
+platform's enabled state, scopes, grant date), with per-platform **Revoke** for
+administrators - revoking withdraws the grant and the platform's refresh tokens
+for that user, so it can no longer act for them.
 
 ### Clients
 
@@ -139,7 +143,15 @@ same pane:
   the saved value and falls back to the environment/default. **Every save asks for
   confirmation first**, listing
   the impact (outstanding tokens stop validating, clients and third-party SSO
-  callbacks need updating)
+  callbacks need updating). The field validates as it is typed — an absolute
+  http(s) origin, no path, query, fragment or credentials — and the value is
+  saved in canonical form (lowercase scheme and host, default port dropped), so
+  `HTTPS://SSO.Example.com` and `https://sso.example.com` land as the same
+  string. A plain-http issuer is allowed and warned about; **Require HTTPS**
+  (off by default) makes it an error instead, also blocking Reset from falling
+  back to an http environment/default. HSTS is sent whenever the issuer is
+  https; Signet does not terminate TLS, so the reverse proxy in front of it
+  should redirect plain http
 - **Branding**: the product name (the console, the title and mail) and the **logo
   upload** (PNG/JPEG/WebP ≤256 KB, SVG refused; served from the sidebar and every
   sign-in / reset / setup / consent page; without one, the product name's initials). A replaced logo gets a fresh versioned URL, so it applies without a hard

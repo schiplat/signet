@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
+import { X } from "@lucide/vue";
 import { useRoute, useRouter } from "vue-router";
 import BrandLogo from "@/components/ui/BrandLogo.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
@@ -138,6 +139,59 @@ const serverSaving = ref(false);
 const serverSaved = ref(false);
 let serverSavedTimer: ReturnType<typeof setTimeout> | null = null;
 const normalizedServerIssuer = computed(() => serverIssuer.value.trim().replace(/\/+$/, ""));
+
+/** `http://localhost`, `127.0.0.1` and `::1` are a legitimate local trial;
+ * the same rule the setup guide applies to the saved issuer. */
+function isLoopbackHost(hostname: string) {
+  const host = hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+  return host === "localhost" || host === "::1" || host.startsWith("127.");
+}
+
+/**
+ * The shape the API accepts, checked as it is typed so the reason sits next to
+ * the field instead of after a confirm dialog: an absolute http(s) origin, no
+ * path/query/fragment, no credentials. The server re-checks and canonicalizes
+ * what it stores, so this is guidance, not the authority.
+ */
+const serverIssuerProblem = computed(() => {
+  const value = normalizedServerIssuer.value;
+  if (!value) return "";
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return "Enter an absolute URL, for example https://sso.example.com";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return "The issuer must start with http:// or https://";
+  }
+  if (!parsed.hostname) return "The issuer must include a host";
+  if (parsed.username || parsed.password) {
+    return "The issuer must not contain credentials";
+  }
+  if (parsed.pathname !== "/" || parsed.search || parsed.hash) {
+    return "The issuer is an origin only - no path, query or fragment";
+  }
+  if (server.value?.require_https && parsed.protocol !== "https:") {
+    return "HTTPS is required, so the issuer must be https";
+  }
+  return "";
+});
+
+/** Plain http is allowed; the warning keeps the trade-off visible where the
+ * value is typed, matching the setup guide's read of the saved issuer. */
+const serverIssuerPlainHttp = computed(() => {
+  const value = normalizedServerIssuer.value;
+  if (!value || serverIssuerProblem.value) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  return parsed.protocol === "http:" && !isLoopbackHost(parsed.hostname);
+});
+
 const serverDirty = computed(
   () =>
     server.value !== null &&
@@ -145,10 +199,26 @@ const serverDirty = computed(
     normalizedServerIssuer.value !== server.value.issuer,
 );
 
+/**
+ * The change-impact note is only relevant while a change is pending, and both
+ * save dialogs restate it at the moment it matters - so it is not a permanent
+ * fixture of the section. It shows while the field is dirty, can be dismissed,
+ * and the dismissal resets once the field goes back to clean so the next edit
+ * sees it again.
+ */
+const issuerImpactDismissed = ref(false);
+watch(serverDirty, (dirty) => {
+  if (!dirty) issuerImpactDismissed.value = false;
+});
+const showIssuerImpact = computed(
+  () => serverDirty.value && !issuerImpactDismissed.value,
+);
+
 async function refreshServer() {
   const res = await fetchServerSettings();
   server.value = res;
   serverIssuer.value = res.issuer;
+  requireHttpsDraft.value = res.require_https;
 }
 
 function markServerSaved() {
@@ -188,6 +258,40 @@ async function onSaveServerIssuer() {
   } catch (e) {
     error.value = e instanceof Error ? e.message : "Issuer save failed";
     serverIssuer.value = server.value.issuer;
+  } finally {
+    serverSaving.value = false;
+  }
+}
+
+/** The checkbox mirrors the saved policy until its own change lands. */
+const requireHttpsDraft = ref(false);
+
+async function onToggleRequireHttps() {
+  if (!server.value) return;
+  const next = requireHttpsDraft.value;
+  if (next === server.value.require_https) return;
+  const ok = await confirm({
+    title: next ? "Require HTTPS?" : "Allow plain HTTP?",
+    message: next
+      ? "An http issuer can no longer be saved, and Reset cannot fall back to one. An https issuer must be in place first."
+      : "An http issuer becomes saveable again.",
+    confirmText: next ? "Require HTTPS" : "Allow HTTP",
+    danger: next,
+  });
+  if (!ok) {
+    requireHttpsDraft.value = server.value.require_https;
+    return;
+  }
+  error.value = "";
+  serverSaving.value = true;
+  try {
+    const res = await updateServerSettings({ require_https: next });
+    server.value = res;
+    requireHttpsDraft.value = res.require_https;
+    markServerSaved();
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "Update failed";
+    requireHttpsDraft.value = server.value.require_https;
   } finally {
     serverSaving.value = false;
   }
@@ -1075,8 +1179,18 @@ function scrollSettingsTop() {
             v-model="serverIssuer"
             class="field-input font-mono text-[12px]"
             :disabled="server.locked"
+            :aria-invalid="serverIssuerProblem ? true : undefined"
+            :aria-describedby="serverIssuerProblem ? 'issuer-problem' : undefined"
+            spellcheck="false"
             placeholder="https://sso.example.com"
           />
+          <p
+            v-if="serverIssuerProblem"
+            id="issuer-problem"
+            class="type-meta mt-1.5 text-[11px] text-destructive"
+          >
+            {{ serverIssuerProblem }}
+          </p>
           <p class="type-meta mt-1.5 text-[11px] leading-relaxed">
             <span class="mr-2 inline-flex rounded-lg bg-muted/40 px-1.5 py-0.5 font-medium">
               {{
@@ -1103,16 +1217,40 @@ function scrollSettingsTop() {
               Built-in default; saving a value here overrides it.
             </template>
           </p>
+          <p
+            v-if="serverIssuerPlainHttp"
+            class="notice notice-warning mt-2 text-[11px] leading-relaxed"
+          >
+            Plain http: sign-in traffic and cookies travel unencrypted. Fine for a local trial or a
+            trusted intranet; use https outside local development.
+          </p>
           <p v-if="server.public_base_url" class="type-meta mt-1 text-[11px]">
             Absolute links keep using <code>SIGNET_PUBLIC_BASE_URL</code> =
             {{ server.public_base_url }}.
           </p>
         </div>
 
+        <label class="flex items-start gap-3 rounded-xl border border-border px-4 py-3">
+          <input
+            v-model="requireHttpsDraft"
+            type="checkbox"
+            class="mt-0.5 rounded"
+            :disabled="serverSaving"
+            @change="onToggleRequireHttps"
+          />
+          <span>
+            <span class="block text-[12px] font-medium">Require HTTPS</span>
+            <span class="type-meta">
+              Off by default. While on, an http issuer cannot be saved and Reset cannot fall back
+              to one - save an https issuer first.
+            </span>
+          </span>
+        </label>
+
         <div class="flex flex-wrap items-center gap-3">
           <UiButton
             size="sm"
-            :disabled="serverSaving || server.locked || !serverDirty"
+            :disabled="serverSaving || server.locked || !serverDirty || !!serverIssuerProblem"
             @click="onSaveServerIssuer"
           >
             {{ serverSaving ? "Saving…" : "Save" }}
@@ -1147,11 +1285,22 @@ function scrollSettingsTop() {
           <span v-if="serverSaved" class="text-xs text-muted-foreground">Saved</span>
         </div>
 
-        <p class="notice notice-danger text-[11px] leading-relaxed">
+        <div
+          v-if="showIssuerImpact"
+          class="notice notice-warning relative pr-9 text-[11px] leading-relaxed"
+        >
           Impact: outstanding access / ID / refresh tokens stop validating; clients configured
           with a different issuer lose discovery and sign-in; third-party SSO callback URLs
           registered against this issuer must be updated.
-        </p>
+          <button
+            type="button"
+            class="absolute right-1.5 top-1.5 rounded-lg p-1 text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+            aria-label="Dismiss the impact note"
+            @click="issuerImpactDismissed = true"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        </div>
       </section>
 
       <section v-if="section === 'security'" class="surface-card space-y-5 p-6">

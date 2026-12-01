@@ -65,7 +65,7 @@ GitHub「Developer settings」式自助注册：**任何登录用户**都可申�
 Users 与组织树合并为一页（`/directory`），左侧组织、右侧当前节点的用户表：
 
 - **左侧树**：`All users` / `Ungrouped` 两个虚拟节点 + 部门/组树（`kind = department | group`，来源徽章与直接成员数）；顶部 `+` 新建组/部门，支持改名、移动（拒环）、删除（仅 admin，子节点上移）
-- **右侧完整用户表**：沿用原有 Users 能力 —— 搜索、排序、分页、Import JSON / Export CSV（均带当前组过滤）、New User（默认加入当前选中组）、批量 Freeze、行操作 Edit / Freeze·Unfreeze / Revoke sessions / Reset 2FA / Delete；选中本地组时行菜单额外提供 **Remove from this group**
+- **右侧完整用户表**：沿用原有 Users 能力 —— 搜索、排序、分页、Import JSON / Export CSV（均带当前组过滤）、New User（默认加入当前选中组）、批量 Freeze、行操作 Edit / Freeze·Unfreeze / Revoke sessions / Reset 2FA / Delete；选中本地组时行菜单额外提供 **Remove from this group**。每行还有 **Apps** 计数：点击查看该用户可登录的平台（每条授权一行，含平台启用状态、scopes、授权时间），管理员可逐平台 **Revoke**——撤销授权并吊销该平台持有的此用户 refresh token，平台随即无法再代表其行动
 - **过滤**：选中组/部门只显示其直接成员；有子节点时出现 **Include sub-groups** 开关，开启后递归包含后代（仅影响列表，不改变 OIDC claim）
 - **来源归属**：`scim` / `directory` 节点可移动，但名称、成员与删除归来源；选中时提供 **Add members**（仅 local）
 - 用户字段与操作细节：MFA / SSO 列、实时查重、Edit 角色/状态/Require MFA/Groups/Phone/密码等；Phone 仍可新建/编辑并出现在 CSV 导出中，但列表不再单列展示；`/users`、`/groups` 重定向到 `/directory`
@@ -91,7 +91,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 
 左侧子导航按 General / Access / Operations / Developer 分区，一次显示一个分区（窄屏为横向滚动标签）；当前分区记录在 `?section=`，刷新或分享链接会停留在同一分区：
 
-- **Server identity**：issuer（来源标注 `default` / `environment` / `saved here`）。优先级 **数据库 > `SIGNET_ISSUER` > 默认**：本页保存的值覆盖环境变量并即时生效（对端副本 30s 内收敛），首次保存后锁定，需显式 **Unlock to change**（风险确认 + 审计）才能再次修改；**Reset override** 清除保存值、回退到环境变量/默认（审计 `settings.issuer_reset`）。**每次保存前都会弹确认框**，列出影响（旧 token 失效、客户端与第三方 SSO 回调需同步更新）
+- **Server identity**：issuer（来源标注 `default` / `environment` / `saved here`）。优先级 **数据库 > `SIGNET_ISSUER` > 默认**：本页保存的值覆盖环境变量并即时生效（对端副本 30s 内收敛），首次保存后锁定，需显式 **Unlock to change**（风险确认 + 审计）才能再次修改；**Reset override** 清除保存值、回退到环境变量/默认（审计 `settings.issuer_reset`）。**每次保存前都会弹确认框**，列出影响（旧 token 失效、客户端与第三方 SSO 回调需同步更新）。输入框边输边校验——只接受绝对 http(s) origin，无 path、query、fragment 和凭据，保存值规范化（scheme/host 小写、省略默认端口），`HTTPS://SSO.Example.com` 与 `https://sso.example.com` 落库为同一字符串。允许保存 http issuer 并给出警告；**Require HTTPS**（默认关闭）将其升级为错误，并阻止 Reset 回退到 http 的环境变量/默认值。issuer 为 https 时响应携带 HSTS；Signet 自身不终结 TLS，其前置反向代理应负责重定向明文 http
 - **Branding**：产品名（控制台、标题与邮件）+ **Logo 上传**（PNG/JPEG/WebP，≤256 KB，拒绝 SVG；显示于侧栏与所有登录/重置/初始化/同意页，未设置时回退为名称首字母）。替换后 URL 带版本号，立即生效无需强刷
 - **Security**：全局 **Require MFA for all users**
 - **Email domains**：登录/开户域名白名单；保存前提示是否会锁死当前管理员
