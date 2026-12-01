@@ -42,6 +42,13 @@ semantic versioning.
   path/query/fragment is reported inline and blocks Save, and a plain-http
   value off loopback shows the same warning the setup guide applies.
 
+### Security
+
+- **`cookie` 0.18.2 → 0.18.3** (RUSTSEC-2026-0594, private-cookie nonce reuse
+  after fork): lockfile-only, and Signet is not exposed - it sets plain
+  cookies (`Cookie::build`, no private/signed cookies, no KeyRing); the
+  bumped crate arrives through `axum-extra`.
+
 ## [0.6.5] - 2026-11-22
 
 Client form completion: the dashboard can now set the back-channel logout URI
