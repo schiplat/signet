@@ -77,6 +77,16 @@ async fn the_membership_predicate_uses_the_gin_index() {
         .await
         .expect("seed the group members");
     }
+    // Fresh statistics are what makes the plan deterministic: on a database the
+    // suite just created, `users` has never been analysed, the planner estimates
+    // the containment predicate at ~1 row, and it satisfies the ORDER BY from
+    // `users_email_key` with the containment as a filter — reporting failure for
+    // an index that works fine with real statistics. ANALYZE gives it the true
+    // distribution (all 60 seeded rows match), and the GIN bitmap wins.
+    sqlx::query("ANALYZE users")
+        .execute(&state.pool)
+        .await
+        .expect("refresh the planner statistics");
 
     for sql in [
         // group_members(): "who is in this group?" — the exact read path, sort
