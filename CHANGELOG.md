@@ -46,11 +46,30 @@ Security fixes on the token, sign-in and directory surfaces.
 
 ### Fixed
 
+- **A brand-new group name resolved to an empty list in create/update
+  responses.** Creating or updating a user with a group name this instance had
+  never seen stored the membership correctly but reported no groups: the write
+  resolved the names in the same statement that created the group rows, and a
+  statement's RETURNING evaluates against the statement-start snapshot. The
+  write and the read are separate statements now. Found by CI's first
+  full-suite run - until then every test had reused names that already existed
+  in the database.
 - `scope` on `/oauth/authorize`, `/oauth/consent` and the token endpoint is
   capped at 1024 bytes and de-duplicated in linear time. It was quadratic and
   ran before any other check, on an endpoint that needs no session.
+- **`.dockerignore` covers nested files now.** The old rules matched the repo
+  root only, so a local key directory (`data-local/` keys, `.env*` backups)
+  would ride into the build context of a local image build; the published
+  image was never affected, since nothing copies them.
 
 ### Added
+
+- **Release assets carry a `SHA256SUMS` file.** Every release publishes the
+  SHA-256 checksums of its binaries alongside them, so a downloaded artifact
+  can be verified before it is run.
+- **CI runs the test suite.** The `Rust (tests)` job runs the full suite
+  against a PostgreSQL 16 service container on every push and pull request;
+  until now the suite ran only on the release-day machine.
 
 - **Directory sync conflicts are decidable in the dashboard.** A collision
   between a directory entry and a local account used to surface only as a
@@ -77,6 +96,20 @@ Security fixes on the token, sign-in and directory surfaces.
 
 ### Changed
 
+- **Release builds are `--locked`.** The shipped binaries and the image build
+  from exactly the dependency set the audit scanned, not whatever crates.io
+  resolves on release day.
+- **Every GitHub Action is pinned to a commit SHA** - the newest release
+  within the major version it was already using, so no behaviour change - and
+  a renamed or compromised tag can no longer alter the release pipeline.
+- **Re-packaging an older release no longer moves `latest`.** The Docker image
+  workflow pushes `latest` only when the version it is building is the highest
+  existing tag; a manual re-package of an older release now updates only that
+  version's tag.
+- **The production compose drops all Linux capabilities and sets
+  `no-new-privileges`.** The runtime image binds an unprivileged port as a
+  non-root user and needs no capabilities; a container compromise can no
+  longer escalate via setuid binaries.
 - While an account is locked, `/api/v1/login` verifies nothing and answers
   with the remaining wait, whatever the password.
 

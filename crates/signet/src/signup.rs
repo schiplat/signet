@@ -452,7 +452,7 @@ async fn confirm(
     // The address was proven by the link, so the account starts verified (the
     // `users.email_verified` default), local, ungrouped and a plain member.
     new_user.provisioned_via = Some("signup");
-    let user = crate::models::insert_user(&state.pool, &new_user)
+    crate::models::insert_user(&state.pool, &new_user)
         .await
         .map_err(|e| match e {
             sqlx::Error::Database(db)
@@ -465,6 +465,7 @@ async fn confirm(
             }
             other => AppError::from(other),
         })?;
+    let user = crate::models::user_by_id(&state.pool, id).await?;
 
     // History is what later blocks reuse of a temporary password; recording it
     // after the insert matches the admin/reset paths.
