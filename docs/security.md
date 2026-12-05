@@ -220,6 +220,18 @@ application layer** rather than stored in plaintext:
 - **Every CLI operation is audited** with the `cli` identity:
   `admin.create`, `keys.rotate`, `keys.prune`, and directory sync runs (which
   used to record NULL actors).
+- **The first-password rule.** Apart from the `/setup` founder (who sets their
+  own password during setup), every account's first password has exactly two
+  legitimate sources: **owner-set** through a one-time link — nothing is
+  forced afterwards — or **someone else's temporary password**, which the
+  account must change at first login. Applied everywhere: admin creation
+  defaults to the link (a supplied password is temporary and forces the
+  change, and the request cannot opt out); an administrator writing a
+  member's password via `PUT` forces the change; imported passwords are
+  temporary; `signet admin create` and the triggered reset take the link
+  route. **SCIM passwords are the exception by delegation**: the upstream IdP
+  owns that credential (`scim_managed`), so it is neither owner-set nor
+  temporary — no change is forced.
 - The sign-in allowlist save refuses a list that would exclude **any active
   administrator** (previously only the acting one) — the one save nothing
   inside the product could undo.

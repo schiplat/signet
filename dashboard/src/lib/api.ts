@@ -938,13 +938,16 @@ export async function checkPhone(phone: string, excludeId?: string) {
 
 export async function createUser(body: {
   email: string;
-  password: string;
+  /// The first-password rule: omitted (the default) creates a passwordless
+  /// account and the response carries a one-time `password_setup_link`;
+  /// supplied, it is a temporary credential the user must change at first
+  /// login (always enforced, the flag is not honoured).
+  password?: string;
   username?: string;
   display_name?: string;
   role?: UserRole;
   groups?: string[];
   phone?: string;
-  must_change_password?: boolean;
 }) {
   const res = await fetch("/api/v1/admin/users", {
     method: "POST",
@@ -952,7 +955,13 @@ export async function createUser(body: {
     credentials: "include",
     body: JSON.stringify(body),
   });
-  return parseJson<PublicUser>(res);
+  return parseJson<{
+    user: PublicUser;
+    /// Present only when no password was supplied and no SMTP relay is
+    /// configured — the acting administrator is the delivery channel.
+    password_setup_link?: string;
+    setup_link_notified: boolean;
+  }>(res);
 }
 
 export async function updateUser(

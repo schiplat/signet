@@ -1230,13 +1230,17 @@ pub(crate) fn normalize_phone(raw: Option<String>) -> AppResult<Option<String>> 
 #[derive(Debug, Deserialize)]
 struct CreateUserBody {
     email: String,
-    password: String,
+    /// The first-password rule: a password supplied here is set by SOMEONE
+    /// ELSE, so it is a temporary credential — the account is forced to change
+    /// it at first login regardless of `must_change_password`. Omitted (the
+    /// default) creates a passwordless account and mints a one-time link the
+    /// member sets their own password through; nothing is forced afterwards.
+    password: Option<String>,
     username: Option<String>,
     display_name: Option<String>,
     role: Option<String>,
     groups: Option<Vec<String>>,
     phone: Option<String>,
-    must_change_password: Option<bool>,
 }
 
 async fn create_user(
@@ -1244,7 +1248,7 @@ async fn create_user(
     headers: HeaderMap,
     audit_ip: Option<Extension<AuditIp>>,
     Json(body): Json<CreateUserBody>,
-) -> AppResult<Json<PublicUser>> {
+) -> AppResult<Json<serde_json::Value>> {
     let actor = require_staff_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
 
@@ -1283,8 +1287,12 @@ async fn create_user(
             return Err(AppError::bad_request("username already exists"));
         }
     }
-    validate_password_strength(&body.password, state.rt().password_min_length)
-        .map_err(|e| AppError::bad_request(e.to_string()))?;
+    // The first-password rule (validated when present; absence is the
+    // link-provisioned default — see the password assembly below).
+    if let Some(password) = body.password.as_deref().filter(|p| !p.is_empty()) {
+        validate_password_strength(password, state.rt().password_min_length)
+            .map_err(|e| AppError::bad_request(e.to_string()))?;
+    }
 
     let role = Role::parse(body.role.as_deref().unwrap_or("member"))?;
     if !actor.can_assign_role(role) {
@@ -1297,7 +1305,17 @@ async fn create_user(
         .unwrap_or_else(|| email.split('@').next().unwrap_or("user").to_string());
     let id = Uuid::new_v4();
     let sub = id.to_string();
-    let password_hash = hash_password_offloaded(&body.password).await?;
+    // The first-password rule. A password the caller supplied is someone
+    // else's credential: temporary by definition, so the forced change is not
+    // an option the body can turn off. No password: a passwordless account
+    // whose first password comes from a one-time link — owner-set, so nothing
+    // is forced afterwards (and `must_change_password` on a passwordless
+    // account would be a trap: it cannot sign in to change anything).
+    let supplied_password = body.password.as_deref().filter(|p| !p.is_empty());
+    let password_hash = match supplied_password {
+        Some(p) => hash_password_offloaded(p).await?,
+        None => String::new(),
+    };
     let groups = body.groups.unwrap_or_default();
     let phone = normalize_phone(body.phone)?;
     if let Some(p) = &phone {
@@ -1311,7 +1329,7 @@ async fn create_user(
     new_user.username = username.as_deref();
     new_user.groups = &groups;
     new_user.phone = phone.as_deref();
-    new_user.must_change_password = body.must_change_password.unwrap_or(false);
+    new_user.must_change_password = supplied_password.is_some();
 
     insert_user(&state.pool, &new_user)
         .await
@@ -1330,7 +1348,56 @@ async fn create_user(
     // a first-ever name while the row is correct.
     let user = user_by_id(&state.pool, id).await?;
 
-    record_password_history(&state.pool, user.id, &user.password_hash).await?;
+    if supplied_password.is_some() {
+        record_password_history(&state.pool, user.id, &user.password_hash).await?;
+    }
+
+    // The passwordless arm mints the member's setup link, exactly like the CLI
+    // recovery path: mailed when the relay is configured, carried in the
+    // response for the acting administrator when it is not. The token is never
+    // logged or audited.
+    let mut password_setup_link = None;
+    let mut setup_link_notified = false;
+    if supplied_password.is_none() {
+        let token = random_token(32);
+        sqlx::query("DELETE FROM password_reset_tokens WHERE user_id = $1")
+            .bind(id)
+            .execute(&state.pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at) \
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(id)
+        .bind(sha256_hex(&token))
+        .bind(chrono::Utc::now() + chrono::Duration::minutes(30))
+        .execute(&state.pool)
+        .await?;
+        let link = format!("{}/reset-password?token={token}", state.public_base());
+        let configured = crate::email::configured(&state).await;
+        if configured {
+            crate::outbox::enqueue_email(
+                &state,
+                &user.email,
+                "Set your Signet password",
+                &format!(
+                    "An account was created for you at {base}.\n\n\
+                     Use this link to set your password:\n\n{link}\n\n\
+                     The link expires in 30 minutes and can be used once.",
+                    base = state.public_base()
+                ),
+                state.config.dev_log_links,
+            )
+            .await
+            .map_err(|_| {
+                AppError::upstream("the setup email could not be queued; try again later")
+            })?;
+            setup_link_notified = true;
+        } else {
+            password_setup_link = Some(link);
+        }
+    }
 
     record(
         &state,
@@ -1339,7 +1406,11 @@ async fn create_user(
             action: "user.create",
             resource_type: "user",
             resource_id: Some(user.id.to_string()),
-            detail: json!({ "email": user.email, "role": user.role }),
+            detail: json!({
+                "email": user.email,
+                "role": user.role,
+                "password": if supplied_password.is_some() { "temporary, forced change" } else { "one-time link" },
+            }),
             ip,
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
@@ -1347,7 +1418,11 @@ async fn create_user(
     )
     .await;
 
-    Ok(Json(PublicUser::from(user)))
+    Ok(Json(serde_json::json!({
+        "user": PublicUser::from(user),
+        "password_setup_link": password_setup_link,
+        "setup_link_notified": setup_link_notified,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1585,9 +1660,16 @@ async fn update_user(
     }
 
     let mfa_required = body.mfa_required.unwrap_or(target.mfa_required);
-    let must_change_password = body
-        .must_change_password
-        .unwrap_or(target.must_change_password);
+    // The first-password rule on updates, too: a password an administrator
+    // writes for a member is someone else's credential — the member changes it
+    // at first login, whatever the body asks for. (Administrator targets never
+    // reach this point with a password at all: refused above.)
+    let must_change_password = if body.password.as_deref().is_some_and(|p| !p.is_empty()) {
+        true
+    } else {
+        body.must_change_password
+            .unwrap_or(target.must_change_password)
+    };
     let groups = body.groups.clone().unwrap_or_else(|| target.groups.clone());
     let phone = if body.phone.is_some() {
         normalize_phone(body.phone)?
@@ -2660,6 +2742,11 @@ async fn import_users(
         new_user.username = username.as_deref();
         new_user.phone = phone.as_deref();
         new_user.groups = &groups;
+        // The first-password rule: a password the import carries was written by
+        // whoever prepared the file, so the member changes it at first login.
+        // A passwordless row starts like a link-provisioned account — nothing
+        // to change until a credential exists.
+        new_user.must_change_password = !password_hash.is_empty();
         if body.dry_run {
             created.push(email);
             continue;

@@ -214,14 +214,14 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
 | `GET` | `/api/v1/admin/users` | 分页列表。返回 `{ users, total, limit, offset }`；行内含 `mfa_required` / `totp_enabled` / `groups` / `phone` / `provisioned_via` / `has_password` / `sso_identities` / `directory_sources` / `apps` / `scim_managed`。`apps` 为该用户可登录的平台：每条授权一行（`client_id` / `client_name` / `enabled`；平台被禁用仍列出，只是登录被拒）。可选 `group_id=<uuid\|ungrouped>` 只返回该组成员（`ungrouped` = 两组均为空）；`include_descendants=true` 递归包含子部门/子组 |
 | `GET` | `/api/v1/admin/users/email-check?email=` | 邮箱查重，返回 `{ "exists": bool }` |
 | `GET` | `/api/v1/admin/users/phone-check?phone=&exclude_id=` | 手机查重，返回 `{ "exists": bool }`（`exclude_id` 可选，编辑时排除自身） |
-| `POST` | `/api/v1/admin/users` | 创建（可带 `groups`、`phone`） |
+| `POST` | `/api/v1/admin/users` | 创建（可带 `groups`、`phone`）。**首个密码规则**：`password` 省略（默认）创建无密码账号，响应携带一次性 `password_setup_link`（配置了 SMTP 则发信，`setup_link_notified: true`）；提供的密码是**临时**的——账号首次登录强制改密，请求中的 `must_change_password` 不生效 |
 | `PUT` | `/api/v1/admin/users/{id}` | 更新（含 `mfa_required`、status、role、`groups`、`phone`…）。**管理员目标拒绝 `password`、`email`、`username`**——凭据走下方触发的重置链接，登录身份归账号本人；**元老**账号拒绝降级 |
 | `DELETE` | `/api/v1/admin/users/{id}` | **admin** 删除。**元老**账号拒绝删除（请改为停用） |
 | `POST` | `/api/v1/admin/users/{id}/disable` | 冻结 |
 | `POST` | `/api/v1/admin/users/{id}/enable` | 解冻 |
 | `POST` | `/api/v1/admin/users/{id}/password-reset` | **admin** 触发一次性重置链接（30 分钟、单次使用；重复调用使旧链接作废）。已配置 SMTP 时发信并返回 `{ "ok": true, "notified": true }`；未配置时响应携带 `link` 交给操作的管理员。托管账号拒绝。审计为 `user.password_reset_triggered` |
 | `POST` | `/api/v1/admin/users/batch-disable` | 批量冻结 `{ "ids": [] }` |
-| `POST` | `/api/v1/admin/users/import` | **admin** 批量导入 `{ users: [...], update?: bool, dry_run?: bool }`，≤1000 行；逐行校验、行级错误不中断批次；`update=true` 时更新已存在账号的资料（**不改密码**）；会降级最后一个活跃管理员的那一行作为该行的错误返回，试跑（dry run）时同样如此；`dry_run=true` 时全量校验并返回与真实执行相同的分类结果（响应多一个 `dry_run: true` 字段），**不写任何数据、不写审计**（响应含 `created/updated/skipped/errors`）；真实导入每行写 `user.create` 审计，另写一条 `user.import` 汇总 |
+| `POST` | `/api/v1/admin/users/import` | **admin** 批量导入 `{ users: [...], update?: bool, dry_run?: bool }`，≤1000 行；逐行校验、行级错误不中断批次；`update=true` 时更新已存在账号的资料（**不改密码**）；会降级最后一个活跃管理员的那一行作为该行的错误返回，试跑（dry run）时同样如此；导入携带的密码按首个密码规则视为临时凭据（强制首次改密）；`dry_run=true` 时全量校验并返回与真实执行相同的分类结果（响应多一个 `dry_run: true` 字段），**不写任何数据、不写审计**（响应含 `created/updated/skipped/errors`）；真实导入每行写 `user.create` 审计，另写一条 `user.import` 汇总 |
 | `GET` | `/api/v1/admin/users/export` | **staff** 用户 CSV（邮箱/用户名/显示名/角色/状态/组/手机，公式中和）；支持与列表相同的 `group_id` / `include_descendants` 过滤 |
 | `POST` | `/api/v1/admin/users/{id}/sessions/revoke` | 强制下线该用户全部会话 |
 | `GET` | `/api/v1/admin/users/{id}/apps` | **staff**：该用户可登录的平台——每条授权一行（`client_id`、`client_name`、`enabled`、`scopes`、`granted_at`），按授权时间倒序。平台被禁用仍会列出（`enabled: false`）：授权还在，只是登录被拒。未知用户 404 |
