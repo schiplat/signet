@@ -137,7 +137,7 @@ async fn setup_admin(
     let mut new_user = NewUser::new(id, &sub, &email, &display_name, &password_hash);
     // The bootstrap admin is the one account created with the admin role.
     new_user.role = "admin";
-    let user = insert_user(&mut *tx, &new_user)
+    insert_user(&mut *tx, &new_user)
         .await
         .map_err(|e| match e {
             sqlx::Error::Database(db) if db.constraint() == Some("users_email_key") => {
@@ -145,6 +145,13 @@ async fn setup_admin(
             }
             other => AppError::from(other),
         })?;
+    // Read back inside the transaction: the insert's own RETURNING could not
+    // resolve brand-new group names against its statement snapshot (this
+    // account has none, but the read-back is the one shape every creator
+    // shares — see models::insert_user).
+    let user = crate::models::user_by_id_on(&mut *tx, id)
+        .await
+        .map_err(AppError::from)?;
 
     tx.commit().await?;
 

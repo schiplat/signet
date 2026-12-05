@@ -226,6 +226,21 @@ pub async fn user_by_id(pool: &sqlx::PgPool, id: Uuid) -> crate::error::AppResul
         .ok_or_else(|| crate::error::AppError::not_found("user not found"))
 }
 
+/// [`user_by_id`] over any executor, so a write-then-read pair can stay inside
+/// the transaction its write ran on — a pool read would not see the
+/// transaction's uncommitted row. The id is expected to exist (the callers
+/// write it in the statement just before); a missing row is a
+/// [`sqlx::Error::RowNotFound`].
+pub async fn user_by_id_on<'c, E>(executor: E, id: Uuid) -> Result<User, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'c>,
+{
+    sqlx::query_as::<_, User>(&format!("SELECT {USER_COLS} FROM users WHERE id = $1"))
+        .bind(id)
+        .fetch_one(executor)
+        .await
+}
+
 /// Loads a user by id, requiring `status = 'active'`.
 ///
 /// Deliberately a second function rather than a flag on [`user_by_id`]. The
@@ -348,21 +363,27 @@ impl<'a> NewUser<'a> {
 /// they genuinely share — the column list and the defaults.
 ///
 /// Generic over the executor so the bootstrap path can pass its transaction
-/// (`&mut *tx`) exactly as it passes a pool.
-pub async fn insert_user<'e, E>(executor: E, new: &NewUser<'_>) -> Result<User, sqlx::Error>
+/// (`&mut *tx`) exactly as it passes a pool. The executor is consumed by the
+/// INSERT, so the caller reads the row back with [`user_by_id`] /
+/// [`user_by_id_on`] on the same executor — deliberately NOT via this
+/// statement's RETURNING: `signet_group_ids` creates rows for names it has
+/// never seen, and a RETURNING clause evaluates against the statement-start
+/// snapshot, so a brand-new group name would resolve to nothing there (the
+/// row stores the ids correctly; only the same-statement read is blind).
+/// Regression test: `tests/user_insert.rs`, the round-trip with unique names.
+pub async fn insert_user<'e, E>(executor: E, new: &NewUser<'_>) -> Result<(), sqlx::Error>
 where
     E: sqlx::PgExecutor<'e>,
 {
-    sqlx::query_as::<_, User>(&format!(
+    sqlx::query(
         r#"
         INSERT INTO users (id, sub, email, username, display_name, password_hash, status, role,
                            groups, phone, external_id, must_change_password, scim_disabled,
                            scim_managed, provisioned_via, created_at, updated_at)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, signet_group_ids($9), $10, $11, $12, $13, $14,
                 $15, NOW(), NOW())
-        RETURNING {USER_COLS}
-        "#
-    ))
+        "#,
+    )
     .bind(new.id)
     .bind(new.sub)
     .bind(new.email)
@@ -381,8 +402,9 @@ where
     .bind(new.scim_disabled)
     .bind(new.scim_managed)
     .bind(new.provisioned_via)
-    .fetch_one(executor)
+    .execute(executor)
     .await
+    .map(|_| ())
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

@@ -402,7 +402,7 @@ async fn create_user(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let user = insert_user(&state.pool, &new_user)
+    insert_user(&state.pool, &new_user)
         .await
         .map_err(|e| match e {
             sqlx::Error::Database(db) if db.constraint() == Some("users_email_key") => {
@@ -416,6 +416,7 @@ async fn create_user(
             }
             other => AppError::from(other),
         })?;
+    let user = crate::models::user_by_id(&state.pool, new_user.id).await?;
     let row = ScimUserRow::from(&user);
 
     record_password_history(&state.pool, row.id, &password_hash).await?;

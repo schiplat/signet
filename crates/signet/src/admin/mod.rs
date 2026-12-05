@@ -1309,7 +1309,7 @@ async fn create_user(
     new_user.phone = phone.as_deref();
     new_user.must_change_password = body.must_change_password.unwrap_or(false);
 
-    let user = insert_user(&state.pool, &new_user)
+    insert_user(&state.pool, &new_user)
         .await
         .map_err(|e| match e {
             sqlx::Error::Database(db) if db.constraint() == Some("users_email_key") => {
@@ -1320,6 +1320,11 @@ async fn create_user(
             }
             other => AppError::from(other),
         })?;
+    // Read back separately: the INSERT's RETURNING evaluates against its
+    // statement-start snapshot and cannot resolve brand-new group names that
+    // signet_group_ids just created — the response would show empty groups for
+    // a first-ever name while the row is correct.
+    let user = user_by_id(&state.pool, id).await?;
 
     record_password_history(&state.pool, user.id, &user.password_hash).await?;
 
@@ -1572,9 +1577,13 @@ async fn update_user(
     let password_reset = body.password.as_deref().is_some_and(|p| !p.is_empty());
 
     // Built as a query first so the one statement can run on either executor:
-    // the plain pool, or the last-admin guard's transaction.
-    let update_sql = format!(
-        r#"
+    // the plain pool, or the last-admin guard's transaction. The UPDATE must
+    // NOT read the row back in its own RETURNING: `signet_group_ids` creates
+    // group rows for names it has never seen, and a statement's RETURNING
+    // evaluates against the statement-start snapshot, so brand-new names would
+    // resolve to nothing there (stored correctly, reported as empty). The read
+    // happens in the statement below, whose snapshot sees the write.
+    let update_sql = r#"
         UPDATE users
         SET email = $2, display_name = $3, role = $4,
             mfa_required = $5, must_change_password = $6, groups = signet_group_ids($7), phone = $8,
@@ -1583,10 +1592,8 @@ async fn update_user(
                           THEN 'disabled' ELSE 'active' END,
             updated_at = NOW()
         WHERE id = $1
-        RETURNING {USER_COLS}
-        "#
-    );
-    let query = sqlx::query_as::<_, User>(&update_sql)
+        "#;
+    let query = sqlx::query(update_sql)
         .bind(id)
         .bind(&email)
         .bind(&display_name)
@@ -1597,9 +1604,9 @@ async fn update_user(
         .bind(phone)
         .bind(&username)
         .bind(local_disabled);
-    let user = match admin_guard.as_mut() {
-        Some(tx) => query.fetch_one(&mut **tx).await,
-        None => query.fetch_one(&state.pool).await,
+    let rows = match admin_guard.as_mut() {
+        Some(tx) => query.execute(&mut **tx).await,
+        None => query.execute(&state.pool).await,
     }
     .map_err(|e| match e {
         sqlx::Error::Database(db) if db.constraint() == Some("users_email_key") => {
@@ -1613,6 +1620,16 @@ async fn update_user(
         }
         other => AppError::from(other),
     })?;
+    if rows.rows_affected() == 0 {
+        return Err(AppError::not_found("user not found"));
+    }
+    // Read the row back on the same executor the write ran on: until the
+    // guard's transaction commits, the pool cannot see the new row at all.
+    let user = match admin_guard.as_mut() {
+        Some(tx) => crate::models::user_by_id_on(&mut **tx, id).await,
+        None => crate::models::user_by_id_on(&state.pool, id).await,
+    }
+    .map_err(AppError::from)?;
     if let Some(tx) = admin_guard {
         tx.commit().await?;
     }
@@ -2482,12 +2499,12 @@ async fn import_users(
             // Per-row user.create events: the aggregate import event records
             // the batch, but the audit trail's promise is one traceable event
             // per account.
-            Ok(created_user) => {
+            Ok(()) => {
                 per_row_events.push(crate::audit::AuditEvent {
                     actor: Some(actor.clone()),
                     action: "user.create",
                     resource_type: "user",
-                    resource_id: Some(created_user.id.to_string()),
+                    resource_id: Some(new_user.id.to_string()),
                     detail: json!({ "via": "import", "email": email }),
                     ip: ip.clone(),
                     user_agent: crate::http::extract::user_agent(&headers),
