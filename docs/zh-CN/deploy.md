@@ -141,9 +141,25 @@ curl -s https://<issuer>/.well-known/jwks.json | jq '.keys[].kid'   # 应看到�
 signet keys prune --keep 3   # 只保留最近 3 把退役公钥
 ```
 
+两条命令都会写审计行（`keys.rotate` / `keys.prune`，actor `cli`）——命令行操作与其他操作一样留痕。
+
 ---
 
-## 4.6 支持的部署拓扑：单活动实例
+## 4.6 找回丢失的管理员
+
+`/setup` 每个实例只开放一次；当所有管理员都不在了（被停用，或元老账号丢失），恢复方式是在主机上创建一个新账号：
+
+```bash
+# 容器内执行（需要数据库连接，且登录白名单放行该地址）
+docker compose -f deploy/docker-compose.yml exec -T signet \
+  signet admin create --email admin@<domain>
+```
+
+命令会打印一次性链接，用于设置新管理员的首个密码（30 分钟、单次使用；未使用的链接再次调用会重发）。链接使用之前该账号没有可用密码。创建写入审计（`admin.create`，actor `cli`）。已初始化的实例无法重跑 `/setup`——模型见 [security.md §2.10](./security.md)。
+
+---
+
+## 4.7 支持的部署拓扑：单活动实例
 
 Signet 当前按**单活动实例**设计与验证：三块进程内状态——限流桶、passkey 挑战存储、
 运行时设置快照（后两者中挑战已落库的除外）——不做跨副本共享。多副本负载均衡下

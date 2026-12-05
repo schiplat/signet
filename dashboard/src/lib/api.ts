@@ -1428,6 +1428,18 @@ export async function requestPasswordReset(email: string, captchaToken?: string)
   return parseJson<{ ok: boolean }>(res);
 }
 
+/// Admin-triggered one-time reset link (the credential path for administrator
+/// targets, whose password `PUT /admin/users/{id}` refuses to set). With SMTP
+/// configured the link is mailed and `notified` is true; without it, `link`
+/// carries the one-time URL for the acting administrator to hand over.
+export async function sendPasswordReset(id: string) {
+  const res = await fetch(`/api/v1/admin/users/${id}/password-reset`, {
+    method: "POST",
+    credentials: "include",
+  });
+  return parseJson<{ ok: boolean; notified: boolean; link?: string }>(res);
+}
+
 export async function confirmPasswordReset(token: string, new_password: string) {
   const res = await fetch("/api/v1/password-reset/confirm", {
     method: "POST",

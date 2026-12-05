@@ -39,6 +39,29 @@ pub enum Command {
         #[command(subcommand)]
         command: KeysCommand,
     },
+    /// Administrator lifecycle (recovery without re-running /setup).
+    Admin {
+        #[command(subcommand)]
+        command: AdminCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AdminCommand {
+    /// Create a new administrator account and print its one-time setup link.
+    ///
+    /// For a deployment that has lost every administrator: `/setup` opens
+    /// exactly once per instance and never again, so recovery is a NEW
+    /// account, created here. The link is the credential — the named
+    /// administrator sets their own password through it within 30 minutes;
+    /// the account has no usable password before that. The command is
+    /// audited (`admin.create`, actor `cli`).
+    Create {
+        /// The new administrator's email address (must be inside the
+        /// sign-in allowlist).
+        #[arg(long)]
+        email: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -106,6 +129,9 @@ pub async fn run(command: SyncCommand, state: &AppState) -> anyhow::Result<()> {
             limit,
         } => {
             let opts = SyncOptions { dry_run, limit };
+            // The run's audit rows name the terminal, not nobody: execute()
+            // falls back to the CLI identity when no signing-in user matches,
+            // so CLI runs no longer carry NULL actor columns.
             let report = engine::run_source(state, &source, Trigger::Cli, None, &opts).await?;
             print_report(&report, json)?;
             Ok(())

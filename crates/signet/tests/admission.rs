@@ -14,7 +14,7 @@ mod common;
 
 use signet::admission::{
     allowed_domains, allows, domain_matches, domain_of, origin, set_allowed_domains,
-    validate_domains, Origin, AUDIT_SETTING_UPDATE, SETTING_KEY,
+    validate_domains, Origin, SETTING_KEY,
 };
 
 fn list(entries: &[&str]) -> Vec<String> {
@@ -338,7 +338,7 @@ mod route {
                 "the one save nothing could undo: got {body}"
             );
             assert!(
-                body.contains("your own email domain"),
+                body.contains("active administrator"),
                 "the refusal has to name the reason: {body}"
             );
 
@@ -397,16 +397,18 @@ mod route {
     }
 
     #[tokio::test]
-    async fn a_save_that_strands_another_admin_names_them_in_the_audit() {
+    async fn a_save_that_would_strand_another_admin_is_refused() {
         let Some(state) = common::state().await else {
             return;
         };
         common::with_allowed_domains(state, None, |state| async move {
             let (_, cookie) = common::admin_cookie(&state).await;
+            let router = common::admission_router(&state);
 
-            // A second admin outside the list about to be saved. The guard only
-            // covers the acting admin, so this one is allowed through — which is
-            // exactly why the audit has to record who it strands.
+            // A second admin outside the list about to be saved. The guard
+            // covers every active administrator, so the save is refused rather
+            // than silently recorded: an admin locked out this way cannot
+            // report it themselves.
             let other = common::create_user(&state.pool, "").await;
             let stranded = format!("stranded-{}@elsewhere.example", Uuid::new_v4().simple());
             sqlx::query("UPDATE users SET role = 'admin', email = $2 WHERE id = $1")
@@ -422,25 +424,18 @@ mod route {
                 serde_json::json!([ADMIN_DOMAIN]),
             )
             .await;
-            assert_eq!(status, StatusCode::OK, "got {body}");
-
-            let detail: serde_json::Value = sqlx::query_scalar(
-                "SELECT detail FROM audit_logs WHERE action = $1 ORDER BY created_at DESC LIMIT 1",
-            )
-            .bind(AUDIT_SETTING_UPDATE)
-            .fetch_one(&state.pool)
-            .await
-            .expect("the save is recorded");
-            // Contained, not equal: the database is shared, so other admins
-            // (a real `admin@example.com` among them) are outside the test's
-            // list too — which is exactly the situation being recorded.
-            let excluded = detail["excluded_admins"]
-                .as_array()
-                .expect("a list of emails");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "got {body}");
             assert!(
-                excluded.iter().any(|e| e == &serde_json::json!(stranded)),
-                "an admin locked out this way cannot report it themselves: {detail}"
+                body.contains(&stranded),
+                "the refusal names the admin it would strand: {body}"
             );
+
+            // Nothing was written, so the second admin still signs in under the
+            // list in force (none).
+            let (status, body) = get(&router, &cookie).await;
+            assert_eq!(status, StatusCode::OK);
+            let json: serde_json::Value = serde_json::from_str(&body).expect("json body");
+            assert_eq!(json["origin"], "unrestricted");
 
             sqlx::query("DELETE FROM users WHERE id = $1")
                 .bind(other)

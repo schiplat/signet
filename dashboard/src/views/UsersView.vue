@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AtSign, Check, Copy, Download, Link2Off, LogOut, Power, PowerOff, ShieldCheck, Trash2, Upload, UserRound, UserRoundX } from "@lucide/vue";
+import { AtSign, Check, Copy, Download, KeyRound, Link2Off, LogOut, Power, PowerOff, ShieldCheck, Trash2, Upload, UserRound, UserRoundX } from "@lucide/vue";
 import { computed, onMounted, ref, useId, watch } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import UsersToolbar from "@/components/directory/UsersToolbar.vue";
@@ -29,6 +29,7 @@ import {
   resumeDirectoryUsername,
   revokeUserApp,
   revokeUserSessions,
+  sendPasswordReset,
   unlinkDirectoryAccount,
   updateUser,
   type AdminUser,
@@ -744,6 +745,17 @@ function rowActions(u: PublicUser): RowActionItem[] {
   if (auth.isAdmin && u.totp_enabled) {
     items.push({ key: "reset-mfa", label: "Reset 2FA", icon: ShieldCheck });
   }
+  // The credential path for an administrator target: `PUT` refuses to set an
+  // admin's password (a directly set password is impersonation), so the menu
+  // offers the one-time link instead.
+  if (auth.isAdmin && u.role === "admin" && u.id !== auth.user?.id && u.status === "active") {
+    items.push({
+      key: "send-reset",
+      label: "Send password reset link",
+      icon: KeyRound,
+      title: "The administrator sets their own password through the link",
+    });
+  }
   // Directory links live in the menu: unlinking hands the account back to
   // local administration, and the username exception is undone the same way.
   if (auth.isAdmin && admin.directory_sources?.length) {
@@ -793,11 +805,46 @@ function onRowAction(u: PublicUser, key: string) {
   else if (key === "enable") void onEnable(u);
   else if (key === "revoke") void onRevokeSessions(u);
   else if (key === "reset-mfa") void onResetMfa(u);
+  else if (key === "send-reset") void onSendPasswordReset(u);
   else if (key === "delete") void onDelete(u);
   else if (key === "remove-group") void onRemoveFromGroup(u);
   else if (key.startsWith("unlink-")) void onUnlink(u, key.slice("unlink-".length));
   else if (key.startsWith("resume-username-"))
     void onResumeUsername(u, key.slice("resume-username-".length));
+}
+
+/// The credential path for an administrator target: a one-time link the admin
+/// sets their own password through. With SMTP the link is mailed; without it
+/// this dialog is the delivery channel, so the text has to be copyable.
+async function onSendPasswordReset(u: PublicUser) {
+  if (
+    !(await confirm({
+      title: "Send password reset link?",
+      message: `A one-time link that sets a new password for "${u.email}" will be generated. It expires in 30 minutes; generating a new one retires the old link.`,
+      confirmText: "Send",
+    }))
+  ) {
+    return;
+  }
+  error.value = "";
+  try {
+    const res = await sendPasswordReset(u.id);
+    if (res.notified) {
+      void confirm({
+        title: "Reset link sent",
+        message: `A one-time link was emailed to ${u.email}. It expires in 30 minutes.`,
+        confirmText: "Done",
+      });
+    } else if (res.link) {
+      void confirm({
+        title: "Copy this one-time link",
+        message: `No SMTP relay is configured, so the link is shown here. Pass it to ${u.email} over a channel you trust — it sets the account's password and expires in 30 minutes.\n\n${res.link}`,
+        confirmText: "Done",
+      });
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "Sending the reset link failed";
+  }
 }
 
 async function onUnlink(u: PublicUser, code: string) {
@@ -1483,7 +1530,7 @@ async function onBatchDisable() {
                 class="field-input"
               />
             </div>
-            <div>
+            <div v-if="editing.role !== 'admin'">
               <label :for="`${eu}-password`" class="mb-1 block text-[12px] font-medium">New password</label>
               <input
                 :id="`${eu}-password`"
@@ -1494,6 +1541,10 @@ async function onBatchDisable() {
                 title="10+ characters with upper, lower case and a digit"
                 class="field-input"
               />
+            </div>
+            <div v-else class="notice-warning px-3 py-2 text-xs">
+              Administrators set their own password through a one-time reset link
+              (row menu: <span class="font-medium">Send password reset link</span>).
             </div>
             <div class="mt-6 flex justify-end gap-3 border-t border-border/40 pt-5">
               <UiButton type="button" variant="ghost" size="sm" @click="editing = null">Cancel</UiButton>

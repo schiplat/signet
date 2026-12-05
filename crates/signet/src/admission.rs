@@ -360,35 +360,32 @@ async fn patch_sign_in_settings(
         None => None,
     };
 
-    // The lockout guard. Saving a list that excludes the acting admin's own
-    // domain is refused, because it is the one mistake this setting can make that
-    // nothing inside the product can undo: every path back into the dashboard
-    // goes through a sign-in the new list would refuse. The environment variable
-    // can still do it — that is the operator's own foot-gun, and startup warns
-    // about it — but "the admin typed it into a form and locked everyone out"
-    // must not be reachable.
+    // The lockout guard, covering EVERY active administrator rather than just
+    // the actor: saving a list that excludes any admin's domain locks that
+    // admin out with nothing inside the product able to undo it — every path
+    // back into the dashboard goes through a sign-in the new list refuses.
+    // The environment variable can still do it — that is the operator's own
+    // foot-gun, and startup warns about it — but "an admin typed it into a
+    // form and locked a colleague out" must not be reachable.
     if let Some(domains) = &normalized {
-        if !allows(domains, &actor.email) {
-            return Err(AppError::bad_request(
-                "refusing to save: your own email domain would no longer be allowed, \
-                 and no one could sign in to undo it. Add it to the list, or change \
-                 your email first.",
-            ));
+        let admins: Vec<(String,)> =
+            sqlx::query_as("SELECT email FROM users WHERE role = 'admin' AND status = 'active'")
+                .fetch_all(&state.pool)
+                .await?;
+        if let Some(email) = admins.iter().map(|(e,)| e).find(|e| !allows(domains, e)) {
+            return Err(AppError::bad_request(format!(
+                "refusing to save: {email} is an active administrator whose domain would no \
+                 longer be allowed, and they could never sign in again. Add their domain to \
+                 the list, or change their address first."
+            )));
         }
     }
 
     set_allowed_domains(&state.pool, normalized.as_deref()).await?;
     let effective = state_json(&state).await?;
 
-    // Who this leaves out, recorded rather than merely returned: the guard above
-    // covers the acting admin, but an admin who excludes *another* admin has to
-    // be able to find that out later, and the account in question cannot tell
-    // anyone why it stopped working.
-    let excluded_admins = match &normalized {
-        Some(_) => excluded_admins(&state.pool).await?,
-        None => Vec::new(),
-    };
-
+    // Every active administrator is covered by the guard above, so nothing can
+    // be left out any more — the detail records only the saved list.
     record(
         &state,
         AuditEvent {
@@ -399,7 +396,6 @@ async fn patch_sign_in_settings(
             detail: json!({
                 "allowed_email_domains": effective["allowed_email_domains"],
                 "origin": effective["origin"],
-                "excluded_admins": excluded_admins,
             }),
             ip,
             user_agent: user_agent(&headers),
@@ -480,21 +476,4 @@ pub async fn warn_if_all_admins_excluded(pool: &PgPool, env_default: &[String]) 
              SIGNET_ALLOWED_EMAIL_DOMAINS or the settings row"
         );
     }
-}
-
-/// Admins who would no longer be able to sign in under the list in force.
-///
-/// Active admins only: an already-frozen account cannot sign in either way, so
-/// listing it would bury the accounts that actually changed state.
-async fn excluded_admins(pool: &PgPool) -> AppResult<Vec<String>> {
-    let domains = allowed_domains(pool, &[]).await?;
-    let admins: Vec<(String,)> =
-        sqlx::query_as("SELECT email FROM users WHERE role = 'admin' AND status = 'active'")
-            .fetch_all(pool)
-            .await?;
-    Ok(admins
-        .into_iter()
-        .map(|(email,)| email)
-        .filter(|email| !allows(&domains, email))
-        .collect())
 }

@@ -9,12 +9,11 @@ use serde_json::json;
 use std::net::SocketAddr;
 use uuid::Uuid;
 
-use crate::audit::{record, AuditEvent};
+use crate::audit::{record_in_tx, AuditEvent};
 use crate::auth::password::{
     hash_password_offloaded, record_password_history, validate_password_strength,
 };
 use crate::auth::session::{create_session, session_cookie};
-use crate::bootstrap::admin_exists;
 use crate::error::{AppError, AppResult};
 use crate::http::extract::{client_ip, user_agent};
 use crate::models::{insert_user, NewUser, PublicUser};
@@ -93,11 +92,28 @@ struct SetupBody {
 
 /// Public probe: whether the instance still needs a first admin.
 async fn setup_status(State(state): State<AppState>) -> AppResult<Json<serde_json::Value>> {
-    let needs_setup = !admin_exists(&state.pool).await?;
+    let needs_setup = !initialised(&state.pool).await?;
     Ok(Json(json!({ "needs_setup": needs_setup })))
 }
 
-/// Creates the first admin and signs them in. Rejects once an admin exists.
+/// Whether the instance has been initialised - `/setup` has run, once.
+///
+/// Backed by the `instance_setup` marker (migration `046`), not by the admin
+/// count: "the last administrator disappeared" is a recovery problem
+/// (`signet admin create`), never a re-run of setup. A database with no marker
+/// row is treated as uninitialised, which only exists before the first boot.
+pub(crate) async fn initialised<'c, E>(executor: E) -> AppResult<bool>
+where
+    E: sqlx::PgExecutor<'c>,
+{
+    let row: Option<(bool,)> =
+        sqlx::query_as("SELECT initialised FROM instance_setup WHERE id = TRUE")
+            .fetch_optional(executor)
+            .await?;
+    Ok(row.map(|(flag,)| flag).unwrap_or(false))
+}
+
+/// Creates the first admin and signs them in. Opens exactly once per instance.
 async fn setup_admin(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -126,12 +142,18 @@ async fn setup_admin(
     let password_hash = hash_password_offloaded(&body.password).await?;
 
     // Serialize concurrent setups and re-check inside the lock so only one
-    // admin can be created even under a race.
+    // admin can be created even under a race. The gate is the instance
+    // marker, not the admin count: `/setup` opens exactly once per instance,
+    // and a deployment that later loses every administrator recovers through
+    // `signet admin create`, never by re-running setup.
     let mut tx = state.pool.begin().await?;
     lock_setup(&mut *tx).await?;
 
-    if admin_exists(&mut *tx).await? {
-        return Err(AppError::conflict("already configured"));
+    if initialised(&mut *tx).await? {
+        return Err(AppError::conflict(
+            "this instance is already initialised; /setup opens exactly once. \
+             To recover a lost administrator, use `signet admin create`.",
+        ));
     }
 
     let mut new_user = NewUser::new(id, &sub, &email, &display_name, &password_hash);
@@ -153,6 +175,39 @@ async fn setup_admin(
         .await
         .map_err(AppError::from)?;
 
+    // The founder pin, the marker, and the setup audit row all land in the
+    // SAME transaction as the account: a crash between "account exists" and
+    // "instance is marked" must not leave either half. The audit row is the
+    // founder's identification of record (the migration's backfill keys off
+    // it), so it is written transactionally here, not best-effort after the
+    // commit like the ordinary audit path.
+    sqlx::query("UPDATE users SET is_founder = TRUE WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE instance_setup \
+         SET initialised = TRUE, founder_user_id = $1, initialised_at = NOW() \
+         WHERE id = TRUE",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    record_in_tx(
+        &mut tx,
+        AuditEvent {
+            actor: Some(user.clone()),
+            action: "setup.complete",
+            resource_type: "user",
+            resource_id: Some(user.id.to_string()),
+            detail: json!({ "email": user.email, "founder": true }),
+            ip: ip.clone(),
+            user_agent: user_agent.clone(),
+            client_id: None,
+        },
+    )
+    .await?;
+
     tx.commit().await?;
 
     record_password_history(&state.pool, user.id, &user.password_hash).await?;
@@ -171,22 +226,7 @@ async fn setup_admin(
         state.rt().session_ttl_hours,
     ));
 
-    record(
-        &state,
-        AuditEvent {
-            actor: Some(user.clone()),
-            action: "setup.complete",
-            resource_type: "user",
-            resource_id: Some(user.id.to_string()),
-            detail: json!({ "email": user.email }),
-            ip,
-            user_agent,
-            client_id: None,
-        },
-    )
-    .await;
-
-    tracing::info!(email = %user.email, "first-run admin created via setup");
+    tracing::info!(email = %user.email, "first-run admin created via setup; instance initialised");
     Ok((
         jar,
         Json(json!({ "status": "ok", "user": PublicUser::from(user) })),

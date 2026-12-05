@@ -151,6 +151,16 @@ async fn main() -> anyhow::Result<()> {
                     let removed =
                         signet::crypto::keys::prune_retired(&cfg.jwt_retired_key_dir, keep)?;
                     println!("removed {removed} retired key(s); kept the newest {keep}");
+                    // Every operation is audited, command-line ones included:
+                    // a key pruning changes which historical tokens still
+                    // verify, and that belongs on the trail.
+                    let pool = signet::db::connect(&cfg.database_url, 1).await?;
+                    signet::recovery::audit_cli(
+                        &pool,
+                        "keys.prune",
+                        serde_json::json!({ "removed": removed, "kept": keep }),
+                    )
+                    .await?;
                     tracing::info!(removed, keep, "pruned retired signing keys");
                 }
                 signet::directory::cli::KeysCommand::Rotate => {
@@ -166,7 +176,32 @@ async fn main() -> anyhow::Result<()> {
                         cfg.jwt_retired_key_dir.display()
                     );
                     println!("restart signet to sign with the new key");
+                    let pool = signet::db::connect(&cfg.database_url, 1).await?;
+                    signet::recovery::audit_cli(
+                        &pool,
+                        "keys.rotate",
+                        serde_json::json!({ "kid": kid }),
+                    )
+                    .await?;
                     tracing::info!(%kid, "signing key rotated");
+                }
+            }
+            Ok(())
+        }
+        Some(SignetCommand::Admin { command }) => {
+            match command {
+                signet::directory::cli::AdminCommand::Create { email } => {
+                    let pool =
+                        signet::db::connect(&cfg.database_url, cfg.db_max_connections).await?;
+                    let link = signet::recovery::admin_create(&cfg, &pool, &email).await?;
+                    println!("administrator account for {email} created.");
+                    println!();
+                    println!("One-time setup link (expires in 30 minutes, single use):");
+                    println!("{link}");
+                    println!();
+                    println!("The account has no password until the link is used.");
+                    println!("Pass the link to the administrator over a channel you trust —");
+                    println!("anyone who holds it can set the account's first password.");
                 }
             }
             Ok(())

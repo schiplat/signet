@@ -23,6 +23,7 @@ pub mod oidc;
 pub mod otel;
 pub mod outbound;
 pub mod outbox;
+pub mod recovery;
 pub mod roles;
 pub mod scim;
 pub mod settings;

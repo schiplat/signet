@@ -190,6 +190,40 @@ application layer** rather than stored in plaintext:
   `settings.signup_update`. Neither the password nor the link token is ever
   written to an audit row or a log line.
 
+### 2.10 Administrator recovery, the founder, and peer rules
+
+- **`/setup` opens exactly once per instance.** The gate is a persistent
+  marker (`instance_setup.initialised`, written in the same transaction as
+  the first administrator and its `setup.complete` audit row), not the admin
+  count: deleting every administrator never re-opens setup. There is no
+  re-initialisation path inside the product; a fresh start is a new, empty
+  database. Backfill: a database with any account is initialised.
+- **The founder** is the account `/setup` created. It carries no extra
+  powers, cannot be demoted or deleted, and CAN be disabled — the
+  last-administrator guard still requires another active administrator.
+- **Administrators cannot take each other's credentials.** `PUT
+  /api/v1/admin/users/{id}` refuses `password`, `email` and `username` for an
+  administrator target: a directly set password is impersonation, and a moved
+  login identity is silent. The credential path is
+  `POST /api/v1/admin/users/{id}/password-reset`, which mints a one-time link
+  (30 minutes, single-use, stored hashed; a repeat call invalidates the
+  previous one). With SMTP configured the link is mailed to the account;
+  without it the response carries the link for the acting administrator.
+  Managed accounts are refused — their credential belongs upstream.
+- **`signet admin create <email>`** recovers a deployment whose
+  administrators are all gone. It requires an initialised instance (a fresh
+  one runs `/setup`), an address inside the sign-in allowlist, and prints a
+  one-time link that sets the account's first password; the account has no
+  usable password before that, and an unused link re-issues on a repeat call.
+  The creation is audited in the same transaction (`admin.create`, actor
+  `cli`).
+- **Every CLI operation is audited** with the `cli` identity:
+  `admin.create`, `keys.rotate`, `keys.prune`, and directory sync runs (which
+  used to record NULL actors).
+- The sign-in allowlist save refuses a list that would exclude **any active
+  administrator** (previously only the acting one) — the one save nothing
+  inside the product could undo.
+
 ---
 
 ## 3. Session management

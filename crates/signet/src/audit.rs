@@ -79,8 +79,15 @@ struct Prepared {
 }
 
 fn prepare(event: AuditEvent) -> Prepared {
+    // The CLI identity carries the nil UUID as its id: there is no account
+    // behind it, and `actor_user_id` is a foreign key to `users` — so nil maps
+    // to NULL (see `recovery::cli_actor`). Any real account has a non-nil id.
     let (actor_id, actor_email, actor_role) = match &event.actor {
-        Some(u) => (Some(u.id), Some(u.email.clone()), Some(u.role.clone())),
+        Some(u) => (
+            (u.id != Uuid::nil()).then_some(u.id),
+            Some(u.email.clone()),
+            Some(u.role.clone()),
+        ),
         None => (None, None, None),
     };
     let (browser, os) = match event.user_agent.as_deref() {
@@ -113,6 +120,51 @@ fn prepare(event: AuditEvent) -> Prepared {
         client_id,
         now: Utc::now(),
     }
+}
+
+/// Writes one audit row inside a caller-owned transaction, as part of that
+/// transaction rather than best-effort after it.
+///
+/// The ordinary [`write`] path is best-effort by design — a mutation commits
+/// and a failed audit insert only warns. That is wrong for the events whose
+/// existence is load-bearing: the setup row identifies the founder (the
+/// migration backfill and `is_founder` both key off it), so `/setup` writes it
+/// in the same transaction as the account itself, and a failure rolls the
+/// whole setup back. No webhook fan-out: nothing is configured to listen at
+/// setup time, and the transaction should not grow a delivery attempt.
+///
+/// Column order mirrors the batch INSERT in [`write`]; keep them in step.
+pub async fn record_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: AuditEvent,
+) -> AppResult<()> {
+    let p = prepare(event);
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (
+            id, actor_user_id, actor_email, actor_role,
+            action, resource_type, resource_id, detail, ip,
+            user_agent, browser, os, client_id
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13)
+        "#,
+    )
+    .bind(p.id)
+    .bind(p.actor_id)
+    .bind(p.actor_email)
+    .bind(p.actor_role)
+    .bind(p.action)
+    .bind(p.resource_type)
+    .bind(p.resource_id)
+    .bind(p.detail.to_string())
+    .bind(p.ip)
+    .bind(p.user_agent)
+    .bind(p.browser)
+    .bind(p.os)
+    .bind(p.client_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 async fn write(state: &AppState, events: Vec<AuditEvent>) {
