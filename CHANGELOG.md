@@ -7,7 +7,30 @@ semantic versioning.
 ## [Unreleased]
 
 The administrator lifecycle: setup opens once, recovery lives in the CLI, and
-administrators cannot take each other's credentials.
+administrators cannot take each other's credentials. The first-password rule
+applies to members, too.
+
+### Breaking
+
+- **`/setup` opens exactly once per instance.** The gate is a persistent
+  initialisation marker (migration `046`, written with the first
+  administrator), not the admin count: deleting every administrator never
+  re-opens it. Existing databases are backfilled as initialised. Recovery for
+  a lost administrator is `signet admin create` on the host — there is no
+  re-initialisation path inside the product.
+- **Administrators cannot set another administrator's password, email or
+  username** via `PUT /api/v1/admin/users/{id}`: a directly set password is
+  impersonation, and a moved login identity is silent. The credential path is
+  the new `POST /api/v1/admin/users/{id}/password-reset` (a one-time link the
+  owner sets their own password through).
+- **The first-password rule applies to members.** Creating a user without a
+  `password` (now optional — the default) makes a passwordless account and
+  returns a one-time `password_setup_link`; a supplied password is temporary
+  and the account is forced to change it at first login — `must_change_password`
+  in the request is not honoured, `PUT`-written passwords and imported
+  passwords are forced the same way, and the create response is now
+  `{ user, password_setup_link, setup_link_notified }` instead of a bare user.
+  SCIM-pushed passwords are exempt: that credential belongs to the upstream.
 
 ### Breaking
 
@@ -25,6 +48,14 @@ administrators cannot take each other's credentials.
 
 ### Added
 
+- **The first-password rule** (decided with the admin model): an account's
+  first password is either owner-set through a one-time link — nothing forced
+  afterwards — or someone else's temporary password, changed at first login.
+  Member creation defaults to the link route (the New User dialog's password
+  field is optional; without SMTP the response shows the link to hand over),
+  a supplied password always forces the change, `PUT`-written and imported
+  passwords are temporary the same way, and SCIM-pushed passwords are exempt
+  by delegation to the upstream.
 - **`signet admin create <email>`** — the recovery command for a deployment
   whose administrators are all gone. Requires an initialised instance and an
   allowlisted address; prints a one-time link that sets the new

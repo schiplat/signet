@@ -478,16 +478,25 @@ async function onCreate() {
   error.value = "";
   creating.value = true;
   try {
-    await createUser({
+    // The first-password rule: a typed password is temporary and the backend
+    // forces the first-login change; blank sends a one-time setup link instead
+    // (mailed with SMTP, shown here to hand over without).
+    const res = await createUser({
       email: formEmail.value,
-      password: formPassword.value,
+      password: formPassword.value || undefined,
       username: formUsername.value.trim() || undefined,
       display_name: formDisplayName.value || undefined,
       role: formRole.value,
       groups: splitGroups(formGroups.value),
       phone: formPhone.value.trim() || undefined,
-      must_change_password: formMustChangePassword.value,
     });
+    if (res.password_setup_link) {
+      void confirm({
+        title: "Copy this one-time setup link",
+        message: `No SMTP relay is configured, so the link is shown here. Pass it to ${formEmail.value} over a channel you trust — it sets the account's password and expires in 30 minutes.\n\n${res.password_setup_link}`,
+        confirmText: "Done",
+      });
+    }
     showCreate.value = false;
     await refresh();
   } catch (e) {
@@ -1293,22 +1302,29 @@ async function onBatchDisable() {
               </p>
             </div>
             <div>
-              <label :for="`${nu}-password`" class="mb-1 block text-[12px] font-medium">Password <span class="text-red-500">*</span></label>
+              <label :for="`${nu}-password`" class="mb-1 block text-[12px] font-medium">Password</label>
               <input
                 :id="`${nu}-password`"
                 v-model="formPassword"
                 type="password"
-                required
                 minlength="10"
+                placeholder="Leave blank to send a one-time setup link"
                 title="10+ characters with upper, lower case and a digit"
                 class="field-input"
               />
+              <p class="type-meta mt-1">
+                {{
+                  formPassword
+                    ? "Temporary: the user must change it at first login."
+                    : "Recommended — the user sets their own password through a one-time link."
+                }}
+              </p>
             </div>
-            <label class="flex items-start gap-2 text-sm">
-              <input v-model="formMustChangePassword" type="checkbox" class="mt-0.5 rounded" />
+            <label v-if="formPassword" class="flex items-start gap-2 text-sm opacity-70">
+              <input v-model="formMustChangePassword" type="checkbox" class="mt-0.5 rounded" disabled />
               <span>
                 <span class="block text-[12px] font-medium">Require password change</span>
-                <span class="type-meta">Force this user to set a new password on first login</span>
+                <span class="type-meta">Always on for a password you set — it is temporary.</span>
               </span>
             </label>
             <div>
