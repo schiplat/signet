@@ -6,7 +6,11 @@ semantic versioning.
 
 ## [Unreleased]
 
-Security fixes on the token, sign-in and directory surfaces.
+## [0.6.7] - 2026-12-05
+
+Account-takeover fixes across the token, sign-in and directory surfaces, a
+dashboard for deciding directory-sync conflicts, and integrity anchors on the
+release pipeline itself.
 
 ### Security
 
