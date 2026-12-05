@@ -2,7 +2,7 @@ name: Release Signet Binary
 
 # Tag (or manual dispatch) builds multi-arch binaries with the dashboard
 # embedded and publishes them to a GitHub Release. Build Signet Image waits
-# for this workflow to succeed via workflow_run — it does not compile again.
+# for this workflow to succeed via workflow_run - it does not compile again.
 on:
   push:
     tags:
@@ -31,7 +31,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Resolve version
         id: ver
@@ -65,15 +65,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@a15d269cd4658e1107c09f1fabf4cbd7bd1f308a # v4.4.0
         with:
           version: 10
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: pnpm
@@ -88,13 +88,18 @@ jobs:
           pnpm build
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.96
+        uses: dtolnay/rust-toolchain@083fe80ad9eef062785971a2d47135b1f499d5e1 # 1.96
+        with:
+          toolchain: "1.96"
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
 
+      # --locked: the shipped binaries must be built from exactly the
+      # dependency set the audit scanned, not whatever crates.io resolves on
+      # release day.
       - name: Build binary
-        run: cargo build --release -p signet
+        run: cargo build --locked --release -p signet
 
       - name: Stage binary
         id: stage
@@ -107,7 +112,7 @@ jobs:
           echo "name=${name}" >> "$GITHUB_OUTPUT"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.name }}
           path: ${{ steps.stage.outputs.name }}
@@ -119,18 +124,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
+
+      - name: Generate checksums
+        shell: bash
+        run: (cd dist && sha256sum signet-* > SHA256SUMS)
 
       - name: List artifacts
         run: ls -la dist
 
       - name: Upload binaries to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          files: dist/signet-*
+          files: |
+            dist/signet-*
+            dist/SHA256SUMS
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', needs.meta.outputs.version) }}
           generate_release_notes: true
         env:

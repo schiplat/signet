@@ -9,3 +9,10 @@ dashboard/node_modules/
 dashboard/dist/
 *.md
 .DS_Store
+# Nested secrets: the root-level rules above only match the repo root, so a
+# local key directory such as data-local/ would otherwise ride into the build
+# context of a local image build.
+**/*.pem
+**/*.key
+**/.env*
+data-local/

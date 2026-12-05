@@ -57,6 +57,13 @@ services:
       # Persists the JWT signing key and the encryption key. Do NOT lose this
       # volume: rotating keys invalidates issued tokens and stored TOTP secrets.
       - signet_data:/app/data
+    # The runtime image needs no privileges: signet binds an unprivileged port
+    # as uid 10001, and the healthcheck is plain bash. No new privileges keeps
+    # a container compromise from escalating via setuid binaries.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     healthcheck:
       # /health answers 503 when the database is unreachable, so orchestration
       # restarts a container that is up but cannot serve. Bash's /dev/tcp keeps

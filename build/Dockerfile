@@ -21,7 +21,9 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY migrations ./migrations
 COPY --from=frontend /src/dashboard/dist ./dashboard/dist
-RUN cargo build --release -p signet
+# --locked: the image must be built from exactly the dependency set the audit
+# scanned, not whatever crates.io resolves on build day.
+RUN cargo build --locked --release -p signet
 
 # --- Stage 3: minimal runtime ---------------------------------------------
 FROM debian:bookworm-slim AS runtime
