@@ -21,7 +21,7 @@ use axum_extra::extract::cookie::CookieJar;
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::{FromRow, Row};
+use sqlx::FromRow;
 use std::net::SocketAddr;
 use uuid::Uuid;
 
@@ -91,18 +91,9 @@ async fn login(
     // costs nothing.
     let ip = client_ip(&headers, Some(addr));
     crate::captcha::require(&state, body.captcha_token.as_deref(), ip.as_deref()).await?;
-    // The lockout stamp rides along on the same row. It used to be a second
-    // query for the same row, which is one extra round trip on every login — the
-    // busiest write path there is. The failure counter itself is only meaningful
-    // as an atomic increment (below), so it is not read here at all.
-    // One message for every credential-stage failure. The unknown-address text
-    // used to differ from the wrong-password text ("email/username" versus
-    // "email"), which alone answered "does this account exist?".
-    const LOGIN_FAILED: &str = "invalid email or password";
 
     let row = sqlx::query(&format!(
-        "SELECT {USER_COLS}, locked_until \
-         FROM users WHERE email = $1 OR username = $1"
+        "SELECT {USER_COLS} FROM users WHERE email = $1 OR username = $1"
     ))
     .bind(&email)
     .fetch_optional(&state.pool)
@@ -114,12 +105,12 @@ async fn login(
         return Err(AppError::unauthorized(LOGIN_FAILED));
     };
     let user = User::from_row(&row)?;
-    let locked_until: Option<DateTime<Utc>> = row.try_get("locked_until")?;
 
     // Account state is *not* checked here. "disabled" and "locked" before the
     // credential check answered existence and status to anyone who typed an
-    // address; both gates now speak only after a correct password (see the
-    // success path below). A wrong password on a disabled or locked account
+    // address; the status gate speaks only after a correct password (see the
+    // success path below), and the lock only refuses — it never reveals
+    // whether the password was right. A wrong password on a disabled account
     // takes the ordinary failure branch.
 
     // ── Credential check: local (argon2) or bind-through (LDAP) ─────────
@@ -128,7 +119,52 @@ async fn login(
     // `password_hash` and so have no local password — they must sign in through
     // their upstream provider. Handing "" to the hash parser would surface a 500
     // instead of a 401, so the local branch checks for it explicitly.
-    let credential = match directory::auth::resolve(&state, user.id).await? {
+    let path = directory::auth::resolve(&state, user.id).await?;
+    // A rejected password is charged to the local counter only when Signet
+    // verified it (§8.4); a directory bind respects the lock but never counts.
+    let counts_locally = matches!(path, directory::auth::LoginPath::Local);
+
+    // ── Attempt budget: claimed before the password is checked ───────────
+    //
+    // Verifying first and counting afterwards let every request of a burst
+    // read "not locked", queue at the hashing gate and have its guess verified:
+    // the account locked at the fifth failure, and the rest of the burst was
+    // still checked — the per-IP limit, not the policy, decided how many
+    // passwords an attacker tried against one account. The claim is one
+    // conditional UPDATE, so a request reaches the hash comparison only while
+    // the account is unlocked and under its budget: at most
+    // `max_login_attempts` passwords are verified per lockout window, however
+    // many requests arrive and from however many addresses.
+    let max_attempts = state.rt().max_login_attempts;
+    let attempt: Option<i32> = sqlx::query_scalar(
+        "UPDATE users \
+         SET failed_login_attempts = failed_login_attempts + CASE WHEN $2 THEN 1 ELSE 0 END \
+         WHERE id = $1 AND (locked_until IS NULL OR locked_until <= NOW()) \
+         RETURNING failed_login_attempts",
+    )
+    .bind(user.id)
+    .bind(counts_locally)
+    .fetch_optional(&state.pool)
+    .await?;
+    let attempt = match attempt {
+        Some(n) if !counts_locally || n as i64 <= max_attempts => n,
+        // The lock turned the request away: nothing was checked.
+        None => {
+            return Err(AppError::unauthorized(
+                refused_message(&state.pool, user.id).await?,
+            ))
+        }
+        // Budget spent with no lock on the row — a threshold lowered while a
+        // count was in progress. Lock now rather than strand the account.
+        Some(_) => {
+            lock_account(&state.pool, user.id, state.rt().lockout_minutes).await?;
+            return Err(AppError::unauthorized(
+                refused_message(&state.pool, user.id).await?,
+            ));
+        }
+    };
+
+    let credential = match path {
         directory::auth::LoginPath::Local => {
             let ok = !user.password_hash.is_empty()
                 && verify_password_offloaded(&body.password, &user.password_hash).await?;
@@ -196,46 +232,34 @@ async fn login(
             return Err(AppError::unauthorized(LOGIN_FAILED));
         }
 
-        // One atomic increment decides both the counter and the lockout. The
-        // read-modify-write it replaced computed `read + 1` per request, so N
-        // concurrent guesses all wrote the same small number and the counter
-        // never reached the threshold however many guesses landed.
-        let attempts: i32 = sqlx::query_scalar(
-            "UPDATE users SET failed_login_attempts = failed_login_attempts + 1, \
-             updated_at = NOW() WHERE id = $1 RETURNING failed_login_attempts",
-        )
-        .bind(user.id)
-        .fetch_one(&state.pool)
-        .await?;
-        if attempts as i64 >= state.rt().max_login_attempts {
-            let until = Utc::now() + Duration::minutes(state.rt().lockout_minutes);
-            sqlx::query(
-                "UPDATE users SET failed_login_attempts = 0, locked_until = $2, updated_at = NOW() WHERE id = $1",
-            )
-            .bind(user.id)
-            .bind(until)
-            .execute(&state.pool)
-            .await?;
+        // The attempt was claimed before the password was checked, so the
+        // counter already includes it; this only decides whether it was the
+        // one that filled the budget.
+        if attempt as i64 >= max_attempts {
+            lock_account(&state.pool, user.id, state.rt().lockout_minutes).await?;
             return Err(AppError::unauthorized(
                 "too many failed attempts, account locked",
             ));
         }
+        // The stamp used to move with the increment. Keep it moving on a
+        // failure only, so that a successful sign-in does not read as an edit.
+        sqlx::query("UPDATE users SET updated_at = NOW() WHERE id = $1")
+            .bind(user.id)
+            .execute(&state.pool)
+            .await?;
         return Err(AppError::unauthorized(LOGIN_FAILED));
     }
 
-    // The credential is correct, so the account-state gates can speak without
+    // The credential is correct, so the account-state gate can speak without
     // answering questions for someone who has not proved they own the account.
     if user.status != "active" {
         return Err(AppError::unauthorized("account disabled"));
     }
-    if let Some(until) = locked_until.filter(|t| *t > Utc::now()) {
-        let secs = (until - Utc::now()).num_seconds().max(1);
-        let mins = (secs as f64 / 60.0).ceil() as i64;
-        return Err(AppError::unauthorized(format!(
-            "account locked, try again in ~{mins} minute(s)"
-        )));
-    }
 
+    // The claim above admitted this attempt only because the account was
+    // unlocked, so the lock needs no second look here. A lock set by a
+    // *concurrent* failure in between is cleared with the counter: the password
+    // was right and the attempt was inside the budget.
     sqlx::query("UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = $1")
         .bind(user.id)
         .execute(&state.pool)
@@ -251,6 +275,45 @@ async fn login(
         crate::admission::via::PASSWORD,
     )
     .await
+}
+
+/// One message for every credential-stage failure. The unknown-address text
+/// used to differ from the wrong-password text ("email/username" versus
+/// "email"), which alone answered "does this account exist?".
+const LOGIN_FAILED: &str = "invalid email or password";
+
+/// Sets the lockout that ends a run of failures, and restarts the counter.
+async fn lock_account(pool: &sqlx::PgPool, user_id: Uuid, minutes: i64) -> AppResult<()> {
+    let until = Utc::now() + Duration::minutes(minutes);
+    sqlx::query(
+        "UPDATE users SET failed_login_attempts = 0, locked_until = $2, updated_at = NOW() WHERE id = $1",
+    )
+    .bind(user_id)
+    .bind(until)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The answer to a request the lock turned away: the wait, rounded up, as it
+/// was always reported after a correct password. Nothing was checked, so a row
+/// that is no longer locked by the time of this read gets the ordinary failure.
+async fn refused_message(pool: &sqlx::PgPool, user_id: Uuid) -> AppResult<String> {
+    let locked_until = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+        "SELECT locked_until FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    Ok(match locked_until.filter(|t| *t > Utc::now()) {
+        Some(until) => {
+            let secs = (until - Utc::now()).num_seconds().max(1);
+            let mins = (secs as f64 / 60.0).ceil() as i64;
+            format!("account locked, try again in ~{mins} minute(s)")
+        }
+        None => LOGIN_FAILED.to_string(),
+    })
 }
 
 async fn record_login_failure(

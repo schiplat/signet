@@ -140,12 +140,55 @@ pub fn resolve_claim_value(
     Some(serde_json::Value::String(resolved))
 }
 
+/// Claim names a client's `extra_claims` can never set.
+///
+/// Every token states things the issuer alone decides: who it is for (`sub`,
+/// `aud`), how long it lives (`exp`, `iat`, `auth_time`), what kind of
+/// credential it is (`token_use`), what it grants (`scope`) and — through the
+/// standard OIDC identity claims — who the user is (`email`, `groups`, …).
+/// Extra claims merge in *after* those are computed, so a same-named entry used
+/// to replace the issuer's value: an account that can edit clients could mint
+/// a correctly signed token for any subject or any audience, one that never
+/// expires, or one that publishes identity data the user never consented to.
+/// A client-defined claim may add to a token, never restate it.
+pub const RESERVED_CLAIM_NAMES: &[&str] = &[
+    "iss",
+    "sub",
+    "aud",
+    "azp",
+    "exp",
+    "iat",
+    "nbf",
+    "auth_time",
+    "nonce",
+    "at_hash",
+    "c_hash",
+    "jti",
+    "sid",
+    "token_use",
+    "scope",
+    "email",
+    "email_verified",
+    "name",
+    "preferred_username",
+    "groups",
+    "phone_number",
+    "phone_number_verified",
+];
+
+/// True when the issuer sets `name` itself — see [`RESERVED_CLAIM_NAMES`].
+pub fn is_reserved_claim(name: &str) -> bool {
+    RESERVED_CLAIM_NAMES.contains(&name)
+}
+
 /// Merges a client's `extra_claims` into a token's claim object.
 ///
 /// For user tokens every `$field` resolves against that user; for
 /// client-credentials tokens (no user) only literal values survive. A claim
 /// whose placeholder cannot be resolved aborts the mint — see
-/// [`resolve_claim_value`].
+/// [`resolve_claim_value`]. Reserved names are skipped rather than merged:
+/// saving a client refuses them, and this second line keeps a value stored
+/// before that rule existed from ever reaching a token.
 pub fn merge_extra_claims(
     claims: &mut serde_json::Map<String, serde_json::Value>,
     extra: Option<&serde_json::Value>,
@@ -155,6 +198,9 @@ pub fn merge_extra_claims(
         return Ok(());
     };
     for (name, raw) in extra {
+        if is_reserved_claim(name) {
+            continue;
+        }
         match resolve_claim_value(raw, user) {
             Some(value) => {
                 claims.insert(name.clone(), value);

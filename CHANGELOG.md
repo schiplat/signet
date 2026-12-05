@@ -6,6 +6,80 @@ semantic versioning.
 
 ## [Unreleased]
 
+Security fixes on the token, sign-in and directory surfaces.
+
+### Security
+
+- **A client's extra claims can no longer replace what the issuer states.**
+  `extra_claims` had no reserved-name filter and merged after the issuer's own
+  claims, on routes every staff role could write: a manager could register a
+  client with `{"sub": "<someone else>"}`, `{"exp": <the far future>}` or
+  `{"aud": "<another RP>"}` and receive a correctly signed token for an
+  identity that was not theirs. The names Signet sets itself are now refused
+  when a client is saved and skipped at mint time, and adding or changing a
+  client's extra claims is an administrator action (a manager may still save
+  the stored value unchanged). The `client.create` / `client.update` audit
+  details record `extra_claims`, `grant_types` and `backchannel_logout_uri`.
+- **The sign-in lockout bounds how many passwords are verified.** The failure
+  counter was incremented after a password was rejected and the lock was
+  consulted only on the success path, so every request of a concurrent burst
+  had its guess checked: the per-IP limit, not the policy, decided how many
+  passwords an attacker tried against one account. The attempt is now claimed,
+  with one conditional update, before the password is checked.
+- **SCIM cannot take over a staff account.** `PUT /scim/v2/Users/{id}` rewrote
+  the login address of any account it named — administrators included — and a
+  password reset followed the address, which took the bearer token from
+  "pushes users" to "signs in as the administrator". SCIM writes to an
+  administrator or manager it did not provision are refused (403), and a reset
+  is skipped for every account SCIM manages, as it already was for
+  directory-managed ones.
+- **The last-administrator guard covers every road to the row.** It protected
+  four admin-API writes only; SCIM, the directory sync and the import's update
+  mode could each disable or demote the only active administrator, which
+  re-opens `/setup` to whoever asks next. SCIM writes now run under the same
+  guard and lock, an import reports the row as an error, and a sync holds the
+  last administrator back (audited as `directory.user.disable_held`) while
+  disabling the rest of the batch.
+- `id_token_hint` is redacted in the access log and the trace span: GET logout
+  requires it, so every RP-initiated logout wrote a complete ID token —
+  `sub`, email, groups, phone — into the INFO log.
+
+### Fixed
+
+- `scope` on `/oauth/authorize`, `/oauth/consent` and the token endpoint is
+  capped at 1024 bytes and de-duplicated in linear time. It was quadratic and
+  ran before any other check, on an endpoint that needs no session.
+
+### Added
+
+- **Directory sync conflicts are decidable in the dashboard.** A collision
+  between a directory entry and a local account used to surface only as a
+  per-run audit row and an amber count, with no way to act on it in-product.
+  It is now an open problem with a state: opened once when the collision
+  appears, resolved once when it ends (audit `directory.conflict.opened` /
+  `.resolved`), listed under **Directory sync → Needs attention** with the
+  Overview carrying a notice while anything is open. Four admin decisions
+  close one — **Link accounts**, **Create separate account** (username
+  collisions: the account is created without a username and the link carries a
+  username exception the sync honours on every later run), **Keep current
+  username** (a linked account keeps its name when the directory's new one is
+  taken), and **Ignore entry** — none of them writes account data; the next
+  scheduled or manual run applies the decision under the ordinary rules, and
+  each can be undone until then. Unlinking later (and ending a username
+  exception) lives in the account menu on the Users page. Staff accounts are
+  never linkable. New endpoints under `/admin/directory/conflicts`, audit
+  actions `directory.link` / `.unlink` / `.separate_account` /
+  `.username_unmanaged` / `.username_managed` / `.ignore` / `.unignore`, and
+  the `signet_directory_conflicts_open` gauge for alerting. Existing
+  instances need nothing: migration 045 adds the two tables and the link
+  flag, and the former per-run `directory.conflict` audit action is replaced
+  by the open/resolve pair.
+
+### Changed
+
+- While an account is locked, `/api/v1/login` verifies nothing and answers
+  with the remaining wait, whatever the password.
+
 ## [0.6.6] - 2026-12-01
 
 Issuer hardening and Directory platform visibility: an optional Require HTTPS

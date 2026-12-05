@@ -464,6 +464,144 @@ async fn find_user(state: &AppState, id: &str) -> AppResult<ScimUserRow> {
     .ok_or_else(|| AppError::NotFound("user not found".into()))
 }
 
+/// The account SCIM is about to write, once it has proved it may.
+///
+/// A push may adopt an existing local account — that is how an IdP takes over
+/// accounts it starts managing — but not a staff one. An administrator or
+/// manager that Signet created is outside the upstream's authority: the bearer
+/// token provisions users, it does not confer Signet administration. Without
+/// this the chain was three requests: `PUT` the administrator's `emails` to an
+/// address the token holder reads, request a password reset for that address,
+/// sign in as the administrator. An account SCIM provisioned itself, or adopted
+/// before it was promoted, stays writable so the upstream can still offboard it.
+async fn require_writable(state: &AppState, id: Uuid) -> AppResult<crate::models::User> {
+    let account = crate::models::user_by_id(&state.pool, id).await?;
+    if account.role != "member" && !account.scim_managed {
+        return Err(AppError::forbidden(
+            "SCIM cannot modify a staff account it did not provision",
+        ));
+    }
+    Ok(account)
+}
+
+/// A transaction holding the last-administrator guard, when `disabling` would
+/// take down an active administrator.
+///
+/// `/setup` re-arms the moment no active administrator is left, so a push that
+/// would disable the last one must refuse exactly as the admin API does — and
+/// hold the same lock while it writes. `None` when the write needs no guard;
+/// the caller then writes on the pool as before.
+async fn guard_last_admin<'a>(
+    state: &'a AppState,
+    account: &crate::models::User,
+    disabling: bool,
+) -> AppResult<Option<sqlx::Transaction<'a, sqlx::Postgres>>> {
+    if !disabling || account.role != "admin" || account.status != "active" {
+        return Ok(None);
+    }
+    crate::admin::guard_last_admin(&state.pool, &[account.id])
+        .await
+        .map(Some)
+}
+
+/// The `PUT` write, on whichever executor the guard dictates.
+#[allow(clippy::too_many_arguments)]
+async fn apply_put<'c, E>(
+    executor: E,
+    id: Uuid,
+    email: Option<&str>,
+    username: Option<&str>,
+    display_name: Option<&str>,
+    scim_disabled: Option<bool>,
+    external_id: Option<&str>,
+) -> Result<ScimUserRow, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'c>,
+{
+    sqlx::query_as::<_, ScimUserRow>(&format!(
+        r#"
+        UPDATE users SET
+            email = COALESCE($2, email),
+            username = COALESCE($3, username),
+            display_name = COALESCE($4, display_name),
+            scim_disabled = COALESCE($5, scim_disabled),
+            -- A write is a claim of ownership: an IdP that starts pushing an
+            -- existing local account takes over the attributes it manages.
+            scim_managed = TRUE,
+            -- SCIM records only its own intent; `status` is the answer from all
+            -- three flags. The new `scim_disabled` is substituted rather than
+            -- referenced, because `SET` expressions read the old row.
+            status = CASE
+                WHEN local_disabled OR directory_disabled OR COALESCE($5, scim_disabled)
+                THEN 'disabled' ELSE 'active' END,
+            external_id = $6,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING {USER_SELECT}
+        "#
+    ))
+    .bind(id)
+    .bind(email)
+    .bind(username)
+    .bind(display_name)
+    .bind(scim_disabled)
+    .bind(external_id)
+    .fetch_one(executor)
+    .await
+}
+
+/// The `PATCH` write, on whichever executor the guard dictates.
+async fn apply_patch<'c, E>(
+    executor: E,
+    id: Uuid,
+    scim_disabled: Option<bool>,
+    display_name: &str,
+) -> Result<ScimUserRow, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'c>,
+{
+    sqlx::query_as::<_, ScimUserRow>(&format!(
+        r#"
+        UPDATE users SET
+            display_name = $3,
+            scim_disabled = COALESCE($2, scim_disabled),
+            -- See `put_user`: any SCIM write claims ownership.
+            scim_managed = TRUE,
+            status = CASE
+                WHEN local_disabled OR directory_disabled OR COALESCE($2, scim_disabled)
+                THEN 'disabled' ELSE 'active' END,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING {USER_SELECT}
+        "#
+    ))
+    .bind(id)
+    .bind(scim_disabled)
+    .bind(display_name)
+    .fetch_one(executor)
+    .await
+}
+
+/// The upstream delete, which only ever disables (D3).
+async fn apply_scim_delete<'c, E>(executor: E, id: Uuid) -> Result<Option<Uuid>, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'c>,
+{
+    sqlx::query_scalar(
+        r#"
+        UPDATE users
+        SET scim_disabled = TRUE,
+            status = 'disabled',
+            updated_at = NOW()
+        WHERE id = $1 AND NOT scim_disabled
+        RETURNING id
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(executor)
+    .await
+}
+
 #[derive(Debug, Deserialize)]
 struct PutUserBody {
     #[serde(rename = "userName", default)]
@@ -538,41 +676,40 @@ async fn put_user(
         }
     }
 
-    let row = sqlx::query_as::<_, ScimUserRow>(&format!(
-        r#"
-        UPDATE users SET
-            email = COALESCE($2, email),
-            username = COALESCE($3, username),
-            display_name = COALESCE($4, display_name),
-            scim_disabled = COALESCE($5, scim_disabled),
-            -- A write is a claim of ownership: an IdP that starts pushing an
-            -- existing local account takes over the attributes it manages.
-            scim_managed = TRUE,
-            -- SCIM records only its own intent; `status` is the answer from all
-            -- three flags. The new `scim_disabled` is substituted rather than
-            -- referenced, because `SET` expressions read the old row.
-            status = CASE
-                WHEN local_disabled OR directory_disabled OR COALESCE($5, scim_disabled)
-                THEN 'disabled' ELSE 'active' END,
-            external_id = $6,
-            updated_at = NOW()
-        WHERE id = $1
-        RETURNING {USER_SELECT}
-        "#
-    ))
-    .bind(existing.id)
-    .bind(email.as_deref())
-    .bind(username.as_deref())
-    .bind(display_name.as_deref())
-    .bind(scim_disabled)
-    .bind(
-        body.external_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-    )
-    .fetch_one(&state.pool)
-    .await
+    let account = require_writable(&state, existing.id).await?;
+    let mut guard = guard_last_admin(&state, &account, scim_disabled == Some(true)).await?;
+
+    let external_id = body
+        .external_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let row = match guard.as_mut() {
+        Some(tx) => {
+            apply_put(
+                &mut **tx,
+                existing.id,
+                email.as_deref(),
+                username.as_deref(),
+                display_name.as_deref(),
+                scim_disabled,
+                external_id,
+            )
+            .await
+        }
+        None => {
+            apply_put(
+                &state.pool,
+                existing.id,
+                email.as_deref(),
+                username.as_deref(),
+                display_name.as_deref(),
+                scim_disabled,
+                external_id,
+            )
+            .await
+        }
+    }
     .map_err(|e| match e {
         sqlx::Error::Database(db) if db.constraint() == Some("users_email_key") => {
             AppError::bad_request("email already exists")
@@ -585,6 +722,9 @@ async fn put_user(
         }
         other => AppError::from(other),
     })?;
+    if let Some(tx) = guard {
+        tx.commit().await?;
+    }
 
     record_user_write(&state, &headers, "put", &existing, &row).await;
 
@@ -910,26 +1050,16 @@ async fn patch_user(
         .display_name
         .unwrap_or_else(|| existing.display_name.clone());
 
-    let row = sqlx::query_as::<_, ScimUserRow>(&format!(
-        r#"
-        UPDATE users SET
-            display_name = $3,
-            scim_disabled = COALESCE($2, scim_disabled),
-            -- See `put_user`: any SCIM write claims ownership.
-            scim_managed = TRUE,
-            status = CASE
-                WHEN local_disabled OR directory_disabled OR COALESCE($2, scim_disabled)
-                THEN 'disabled' ELSE 'active' END,
-            updated_at = NOW()
-        WHERE id = $1
-        RETURNING {USER_SELECT}
-        "#
-    ))
-    .bind(existing.id)
-    .bind(scim_disabled)
-    .bind(&display_name)
-    .fetch_one(&state.pool)
-    .await?;
+    let account = require_writable(&state, existing.id).await?;
+    let mut guard = guard_last_admin(&state, &account, scim_disabled == Some(true)).await?;
+
+    let row = match guard.as_mut() {
+        Some(tx) => apply_patch(&mut **tx, existing.id, scim_disabled, &display_name).await,
+        None => apply_patch(&state.pool, existing.id, scim_disabled, &display_name).await,
+    }?;
+    if let Some(tx) = guard {
+        tx.commit().await?;
+    }
 
     // PATCH only interprets `active` and `displayName`, so `changed` is normally
     // empty or `["display_name"]` — a `remove active` that only flips the flag
@@ -973,19 +1103,15 @@ async fn delete_user(
     // `status` is written as a literal because the flag being set guarantees the
     // derived answer is 'disabled' (migration `026`'s CHECK). Re-deriving from
     // `scim_disabled` would read the *old* row and store the wrong value.
-    let changed = sqlx::query(
-        r#"
-        UPDATE users
-        SET scim_disabled = TRUE,
-            status = 'disabled',
-            updated_at = NOW()
-        WHERE id = $1 AND NOT scim_disabled
-        RETURNING id
-        "#,
-    )
-    .bind(existing.id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let account = require_writable(&state, existing.id).await?;
+    let mut guard = guard_last_admin(&state, &account, true).await?;
+    let changed = match guard.as_mut() {
+        Some(tx) => apply_scim_delete(&mut **tx, existing.id).await,
+        None => apply_scim_delete(&state.pool, existing.id).await,
+    }?;
+    if let Some(tx) = guard {
+        tx.commit().await?;
+    }
 
     if changed.is_some() {
         crate::auth::session::revoke_all_sessions_notifying(&state, existing.id).await?;

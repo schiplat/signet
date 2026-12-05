@@ -962,13 +962,14 @@ async fn list_users(
     struct ManagedRow {
         user_id: Uuid,
         code: String,
+        skip_username: bool,
     }
 
     // Same precedence order as `directory::managing_source`, batched for the
     // whole page rather than one query per row.
     let managed = sqlx::query_as::<_, ManagedRow>(
         r#"
-        SELECT e.user_id, s.code
+        SELECT e.user_id, s.code, e.skip_username
         FROM directory_entries e
         JOIN directory_sources s ON s.id = e.source_id
         WHERE e.user_id = ANY($1::uuid[])
@@ -994,11 +995,18 @@ async fn list_users(
 
     let mut managed_by_user: std::collections::HashMap<Uuid, Vec<String>> =
         std::collections::HashMap::new();
+    // Decided by the first row seen for a user, which the ordering above makes
+    // the highest-precedence link — the one that owns the attributes.
+    let mut username_unmanaged: std::collections::HashMap<Uuid, bool> =
+        std::collections::HashMap::new();
     for row in managed {
         managed_by_user
             .entry(row.user_id)
             .or_default()
             .push(row.code);
+        username_unmanaged
+            .entry(row.user_id)
+            .or_insert(row.skip_username);
     }
 
     #[derive(sqlx::FromRow)]
@@ -1044,6 +1052,7 @@ async fn list_users(
             let has_password = !u.password_hash.is_empty();
             let sso_identities = by_user.remove(&u.id).unwrap_or_default();
             let directory_sources = managed_by_user.remove(&u.id).unwrap_or_default();
+            let directory_username_unmanaged = username_unmanaged.remove(&u.id).unwrap_or(false);
             let apps = apps_by_user.remove(&u.id).unwrap_or_default();
             let scim_managed = u.scim_managed;
             AdminUserListItem {
@@ -1051,6 +1060,7 @@ async fn list_users(
                 has_password,
                 sso_identities,
                 directory_sources,
+                directory_username_unmanaged,
                 apps,
                 scim_managed,
             }
@@ -1091,6 +1101,9 @@ struct AdminUserListItem {
     /// Directory sources owning this user's managed attributes, highest
     /// precedence first. Empty = not directory-managed, i.e. locally editable.
     directory_sources: Vec<String>,
+    /// True when the owning link carries the username exception: the directory
+    /// manages the account, but the username is the local admin's to set.
+    directory_username_unmanaged: bool,
     /// The platforms this user can sign into: one entry per granted consent.
     /// A disabled platform still lists - the grant exists, sign-in is refused.
     apps: Vec<UserAppBrief>,
@@ -1385,6 +1398,13 @@ async fn update_user(
         ];
         for (field, changed) in attempts {
             if !changed {
+                continue;
+            }
+            // The username exception on the owning link leaves the username to
+            // the local admin — that is what it is for.
+            if field == "username"
+                && crate::authority::username_locally_owned(&state.pool, id).await?
+            {
                 continue;
             }
             if let Some(msg) = authority.write_error(field) {
@@ -1973,7 +1993,11 @@ async fn revoke_user_sessions(
 /// Returns the transaction the caller must run its write on and commit.
 /// Dropping it on an error path releases the lock and rolls the transaction
 /// back, which is what every refusal wants.
-async fn guard_last_admin<'a>(
+///
+/// `pub(crate)` because the guard is not the admin API's alone: SCIM writes
+/// disable accounts too, and a push that took down the last administrator
+/// would open `/setup` exactly as an admin-API demotion would.
+pub(crate) async fn guard_last_admin<'a>(
     pool: &'a sqlx::PgPool,
     leaving: &[Uuid],
 ) -> AppResult<sqlx::Transaction<'a, sqlx::Postgres>> {
@@ -2203,6 +2227,34 @@ struct ImportUsersBody {
     dry_run: bool,
 }
 
+/// One import row's update, on whichever executor its guard dictates.
+async fn apply_import_update<'c, E>(
+    executor: E,
+    id: Uuid,
+    display_name: &str,
+    role: &str,
+    groups: &[String],
+    phone: Option<&str>,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'c>,
+{
+    sqlx::query(
+        r#"
+        UPDATE users SET display_name = $2, role = $3, groups = signet_group_ids($4), phone = $5,
+            updated_at = NOW()
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .bind(display_name)
+    .bind(role)
+    .bind(groups)
+    .bind(phone)
+    .execute(executor)
+    .await
+}
+
 /// Bulk-creates (and optionally updates) users from a JSON array.
 ///
 /// Per-row errors do not abort the batch — a 300-row import should not die on
@@ -2267,16 +2319,16 @@ async fn import_users(
         // "already present" exactly as the real run's SELECT would find it.
         // The placeholder id is never bound — dry_run skips every write.
         let already_touched = body.dry_run && !seen_emails.insert(email.clone());
-        let existing: Option<(Uuid,)> = if already_touched {
-            Some((Uuid::nil(),))
+        let existing: Option<(Uuid, String)> = if already_touched {
+            Some((Uuid::nil(), String::new()))
         } else {
-            sqlx::query_as("SELECT id FROM users WHERE email = $1 OR username = $1")
+            sqlx::query_as("SELECT id, role FROM users WHERE email = $1 OR username = $1")
                 .bind(&email)
                 .fetch_optional(&state.pool)
                 .await?
         };
 
-        if let Some((id,)) = existing {
+        if let Some((id, existing_role)) = existing {
             if !body.update {
                 skipped.push(email);
                 continue;
@@ -2285,28 +2337,56 @@ async fn import_users(
             let display_name = row.display_name.clone().unwrap_or_default();
             let groups = row.groups.clone().unwrap_or_default();
             let phone = normalize_phone(row.phone.clone())?;
+            // `/setup` re-arms when the last active administrator goes, so a
+            // row that would demote the only one is refused — the same answer
+            // the admin API gives, reported as this row's error. A dry run
+            // answers too: the guard's transaction is only ever rolled back.
+            let demotes_admin = existing_role == "admin" && role.as_str() != "admin";
+            let guard = if demotes_admin {
+                match guard_last_admin(&state.pool, &[id]).await {
+                    Ok(tx) => Some(tx),
+                    Err(e) => {
+                        errors.push(json!({ "row": idx, "email": email, "error": e.to_string() }));
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             if body.dry_run {
                 updated.push(email);
                 continue;
             }
-            let res = sqlx::query(
-                r#"
-                UPDATE users SET display_name = $2, role = $3, groups = signet_group_ids($4), phone = $5,
-                    updated_at = NOW()
-                WHERE id = $1
-                "#,
-            )
-            .bind(id)
-            .bind(&display_name)
-            .bind(role.as_str())
-            .bind(&groups)
-            .bind(&phone)
-            .execute(&state.pool)
-            .await;
-            match res {
-                Ok(_) => updated.push(email),
-                Err(e) => {
-                    errors.push(json!({ "row": idx, "email": email, "error": e.to_string() }));
+            let result = match guard {
+                Some(mut tx) => match apply_import_update(
+                    &mut *tx,
+                    id,
+                    &display_name,
+                    role.as_str(),
+                    &groups,
+                    phone.as_deref(),
+                )
+                .await
+                {
+                    Ok(_) => tx.commit().await.map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                },
+                None => apply_import_update(
+                    &state.pool,
+                    id,
+                    &display_name,
+                    role.as_str(),
+                    &groups,
+                    phone.as_deref(),
+                )
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            };
+            match result {
+                Ok(()) => updated.push(email),
+                Err(error) => {
+                    errors.push(json!({ "row": idx, "email": email, "error": error }));
                 }
             }
             continue;

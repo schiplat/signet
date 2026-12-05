@@ -15,6 +15,7 @@ use crate::state::AppState;
 use axum::routing::{get, post};
 use axum::Router;
 use serde_json::json;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Returns true when `scope` (space-separated) contains `wanted`.
@@ -30,18 +31,38 @@ pub(crate) fn scope_contains(scope: &str, wanted: &str) -> bool {
 pub use token::revoke_refresh_family;
 pub use token::revoke_refresh_tokens_for_user;
 
+/// Longest `scope` value accepted on a request, in bytes. The value is echoed
+/// into the redirect, stored on the code row and kept in consent grants, and
+/// it reaches `normalize_scope` before anything else on `/oauth/authorize` —
+/// with no session — so the bound belongs at the edge like `state` and `nonce`.
+pub(crate) const MAX_SCOPE_LEN: usize = 1024;
+
+/// Validates a raw `scope` and returns it de-duplicated. `raw` absent yields
+/// `default`.
+pub(crate) fn request_scope(raw: Option<&str>, default: &str) -> AppResult<String> {
+    let raw = raw.unwrap_or(default);
+    validate_param_len("scope", raw, MAX_SCOPE_LEN)?;
+    Ok(normalize_scope(raw))
+}
+
 /// De-duplicates a space-separated scope list, preserving first-seen order.
 /// OIDC scopes form a set, so duplicates (e.g. a client that sends
 /// `openid openid profile`) carry no extra meaning and only cause repeated
 /// entries on the consent page and in stored grants.
+///
+/// Linear in the input: the membership test is a hash set. It used to be a
+/// scan of the already-seen list, which made a scope of N distinct tokens cost
+/// N²/2 comparisons — pre-authentication work an unauthenticated caller chose
+/// the size of.
 pub(crate) fn normalize_scope(scope: &str) -> String {
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut out: Vec<&str> = Vec::new();
     for s in scope.split_whitespace() {
-        if !seen.contains(&s) {
-            seen.push(s);
+        if seen.insert(s) {
+            out.push(s);
         }
     }
-    seen.join(" ")
+    out.join(" ")
 }
 
 /// Returns true when every requested scope is present in `granted`.

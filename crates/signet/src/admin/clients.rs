@@ -169,6 +169,7 @@ async fn create_client(
         body.grant_types.as_ref(),
         &["authorization_code", "refresh_token"],
     )?;
+    require_admin_for_claims(&actor, body.extra_claims.as_ref(), None)?;
     let extra_claims = normalize_extra_claims(body.extra_claims.as_ref())?;
 
     let ip_allowlist_enabled = body.ip_allowlist_enabled.unwrap_or(true);
@@ -242,6 +243,8 @@ async fn create_client(
             resource_id: Some(client.client_id.clone()),
             detail: json!({
                 "redirect_uris": client.redirect_uris,
+                "grant_types": client.grant_types,
+                "extra_claims": client.extra_claims,
                 "ip_allowlist_enabled": client.ip_allowlist_enabled,
                 "allowed_cidrs": client.allowed_cidrs,
             }),
@@ -324,6 +327,11 @@ async fn update_client(
         body.grant_types.as_ref().or(Some(&existing.grant_types)),
         &[],
     )?;
+    require_admin_for_claims(
+        &actor,
+        body.extra_claims.as_ref(),
+        existing.extra_claims.as_ref(),
+    )?;
     let extra_claims = normalize_extra_claims(
         body.extra_claims
             .as_ref()
@@ -373,11 +381,16 @@ async fn update_client(
             // On an IdP, the redirect URIs are the takeover surface: an update
             // that points a client at an attacker-controlled callback is the
             // step before every code-interception scheme, so the change is
-            // recorded as before → after, not just the resulting state.
+            // recorded as before → after, not just the resulting state. The
+            // same goes for what the client's tokens carry (claims, grants)
+            // and where its logout notifications are sent.
             detail: json!({
                 "redirect_uris": { "before": existing.redirect_uris, "after": client.redirect_uris },
                 "post_logout_redirect_uris": { "before": existing.post_logout_redirect_uris, "after": client.post_logout_redirect_uris },
                 "scopes": { "before": existing.scopes, "after": client.scopes },
+                "grant_types": { "before": existing.grant_types, "after": client.grant_types },
+                "extra_claims": { "before": existing.extra_claims, "after": client.extra_claims },
+                "backchannel_logout_uri": { "before": existing.backchannel_logout_uri, "after": client.backchannel_logout_uri },
                 "ip_allowlist_enabled": client.ip_allowlist_enabled,
                 "allowed_cidrs": client.allowed_cidrs,
             }),
@@ -651,13 +664,44 @@ fn normalize_extra_claims(raw: Option<&serde_json::Value>) -> AppResult<Option<s
         ));
     }
     for (name, value) in obj {
+        // The issuer's own claims are not a client's to restate: a `sub` or
+        // `exp` here used to replace the computed value in every token.
+        if crate::models::is_reserved_claim(name) {
+            return Err(AppError::bad_request(format!(
+                "extra claim `{name}` is set by the issuer and cannot be overridden"
+            )));
+        }
         if !(value.is_string() || value.is_boolean() || value.is_number()) {
             return Err(AppError::bad_request(format!(
-                "extra claim `{name}` must be a string, number or boolean (string values                  starting with `$` resolve per user: $sub, $email, $username, $display_name,                  $phone)"
+                "extra claim `{name}` must be a string, number or boolean (string values starting with `$` resolve per user: $sub, $email, $username, $display_name, $phone)"
             )));
         }
     }
     Ok(Some(raw.clone()))
+}
+
+/// Extra claims ride into every token this client is ever issued, so writing
+/// them is an administrator action — the same side of the manager boundary as
+/// deleting a client. A manager's form still carries the stored value (the
+/// dashboard submits the whole client), so only a *change* is refused.
+fn require_admin_for_claims(
+    actor: &crate::models::User,
+    requested: Option<&serde_json::Value>,
+    stored: Option<&serde_json::Value>,
+) -> AppResult<()> {
+    if actor.is_admin_role() {
+        return Ok(());
+    }
+    let requested = match requested {
+        Some(raw) => normalize_extra_claims(Some(raw))?,
+        None => return Ok(()),
+    };
+    if requested.as_ref() != stored {
+        return Err(AppError::forbidden(
+            "extra_claims can only be changed by an administrator",
+        ));
+    }
+    Ok(())
 }
 
 fn normalize_client_id(raw: &str) -> AppResult<String> {

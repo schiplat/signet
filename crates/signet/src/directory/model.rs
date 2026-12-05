@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 pub const RUN_COLS: &str = "id, source_id, trigger, status, started_at, finished_at, scanned, \
@@ -43,20 +43,53 @@ pub struct RunRow {
 
 /// Links this source owns.
 pub async fn load_links(pool: &PgPool, source_id: Uuid) -> AppResult<Vec<LinkSnapshot>> {
-    let rows = sqlx::query_as::<_, (String, Uuid, Option<String>)>(
-        "SELECT external_id, user_id, source_hash FROM directory_entries WHERE source_id = $1",
+    let rows = sqlx::query_as::<_, (String, Uuid, Option<String>, bool)>(
+        "SELECT external_id, user_id, source_hash, skip_username FROM directory_entries \
+         WHERE source_id = $1",
     )
     .bind(source_id)
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(external_id, user_id, source_hash)| LinkSnapshot {
-            external_id,
-            user_id,
-            source_hash,
-        })
+        .map(
+            |(external_id, user_id, source_hash, skip_username)| LinkSnapshot {
+                external_id,
+                user_id,
+                source_hash,
+                skip_username,
+            },
+        )
         .collect())
+}
+
+/// External ids of this source an admin ignored, and the ones an admin decided
+/// to create as separate accounts without the directory's username.
+///
+/// Both are decisions about entries the run is about to look at, so they are
+/// part of the same snapshot as the links: a run must not see half of a
+/// decision.
+async fn load_decisions(
+    pool: &PgPool,
+    source_id: Uuid,
+) -> AppResult<(HashSet<String>, HashSet<String>)> {
+    let ignored: Vec<String> = sqlx::query_scalar(
+        "SELECT external_id FROM directory_ignored_entries WHERE source_id = $1",
+    )
+    .bind(source_id)
+    .fetch_all(pool)
+    .await?;
+    let separate: Vec<String> = sqlx::query_scalar(
+        "SELECT external_id FROM directory_conflicts \
+         WHERE source_id = $1 AND status = 'pending' AND action = 'separate'",
+    )
+    .bind(source_id)
+    .fetch_all(pool)
+    .await?;
+    Ok((
+        ignored.into_iter().collect(),
+        separate.into_iter().collect(),
+    ))
 }
 
 /// Managed attributes of the linked users, needed to diff against the directory.
@@ -164,7 +197,12 @@ pub async fn load_local_state(
     // identity read is the largest query in the engine — there is no reason for
     // it to wait behind the link read, or for the two queries that need the
     // links to wait for each other.
-    let (links, index) = tokio::try_join!(load_links(pool, source_id), load_user_index(pool))?;
+    let (links, index, decisions) = tokio::try_join!(
+        load_links(pool, source_id),
+        load_user_index(pool),
+        load_decisions(pool, source_id)
+    )?;
+    let (ignored, separate) = decisions;
     let (linked_users, managing) =
         tokio::try_join!(load_linked_users(pool, &links), load_managing_sources(pool),)?;
     Ok(LocalState {
@@ -173,6 +211,8 @@ pub async fn load_local_state(
         linked_users,
         index,
         managing,
+        ignored,
+        separate,
     })
 }
 

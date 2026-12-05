@@ -270,9 +270,11 @@ Dashboard 侧（`UsersView.vue`）：状态列按 `disabled_by` 逐项显示"谁
 ├─ 命中 link
 │   ├─ 计算托管字段指纹，与 source_hash 相同 → 仅更新 last_seen_at（计 skipped）
 │   └─ 不同 → UPDATE 托管字段 + source_hash + last_seen_at（计 updated）
+│             （link 带“用户名例外”时 username 不写，见 6.4）
 └─ 未命中 link
+    ├─ 管理员已忽略（6.4）→ skip，永不上报
     ├─ 按 email / username 匹配本地用户
-    │   ├─ 命中 → 冲突：skip + 计 conflict + 审计 directory.conflict（见 6.4）
+    │   ├─ 命中 → 冲突：skip + 一条冲突记录（见 6.4）
     │   └─ 未命中 → INSERT 新用户（role='member'、password_hash=''、
     │                  provisioned_via=<kind>、local_disabled=FALSE）
     │               + 写 link（计 created）
@@ -306,16 +308,50 @@ WHERE id IN (SELECT user_id FROM directory_entries
 - 上游重新出现时，同步**清掉自己那一位** `directory_disabled`（其余权威的位仍生效，见 §4.2），并记一条 `directory.user.enabled` —— 但**仅当账号真的活过来**：若本地或 SCIM 仍然按着，运维看到的状态没有变化，记一条"已启用"只会让人去找一个仍然登录不了的账号；
 - 上面这条"复现即释放"是必需的：计划器在为"属性没变、但 `directory_disabled` 仍为真"的用户产出 `Unchanged` 之外必须产出 `Update`，否则复现的人永远停留在 disabled；
 - link 保留使"消失—复现"不会误建重复账号。
+- **最后一个活跃管理员会被扣下。** 没有活跃管理员时 `/setup` 会重新开放，所以一次运行若发现所有管理员都在上游消失，会扣下最早创建的那一个（保持 active），并为它记一条 `directory.user.disable_held`（`detail.held = last_administrator`）。批次里的其余人照常禁用：不能因为一个受保护的账号而卡住整个离职流程。
 
 ### 6.4 冲突处理
 
+冲突表示同步拒绝猜测两条记录是否同一个人。它永远不会被自动解决，而是成为
+一个**未决问题** —— `directory_conflicts` 里的一行 —— 直到某次运行不再看到
+它，或管理员做出决定。后台在 **目录同步 → Needs attention** 展示未决问题，
+Overview 在存在未决问题时显示一行提示。
+
 | 冲突 | 处理 |
 |---|---|
-| 上游 email/username 撞已有本地用户，且该用户无 link | **skip + 报冲突**，不自动接管。审计 `directory.conflict`，由管理员显式确认后手动建立链接 |
+| 上游 email/username 撞已有本地用户，且该用户无 link | **skip + 一条冲突记录**（`new_entry`），不自动接管，由管理员决定（见下） |
 | 上游 email/username 撞的用户**已被另一个源 link** | **skip，不计冲突**。按 `priority` 判定归属（§4.1），高优先级源继续拥有该用户的属性；`reason` 里点名是哪个源（见下方说明） |
-| 上游同一 email 出现多条 | 取第一条，其余 skip + 告警 |
-| 上游 email 变更后撞另一用户 | UPDATE 失败 → 该条 skip + 冲突，其余条目继续，run 置 `partial` |
+| 同一次运行里两条条目 email/username 相同 | 第一条正常处理，其余得到冲突记录（`duplicate_in_run`）—— 需要在目录侧修数据 |
+| 已 link 条目的新 email/username 撞另一账号 | **skip + 一条冲突记录**（`linked_change`），账号保留当前值 |
 | 上游删除了某条但本地已 link | 走 6.3 disable |
+
+**决定**（全部仅管理员，各有一条审计，都不直接写账号数据 —— 下一次定时或
+手动同步按既有规则执行决定）：
+
+| 决定 | 接口 | 下一次同步的行为 |
+|---|---|---|
+| **关联账号**（同一个人） | `POST /admin/directory/conflicts/{id}/link` | 条目按已 link 处理：托管字段与组跟随目录；LDAP 源的账号此后用目录密码登录。管理员/经理账号拒绝关联 —— 目录不能接管不是它创建的账号 |
+| **新建独立账号**（不同的人，仅用户名冲突） | `POST /admin/directory/conflicts/{id}/separate` | 新建账号不带用户名（用邮箱登录）。link 带**用户名例外**：同步永不写这条 link 的 `users.username`。两个账号不能共用邮箱，所以邮箱冲突不提供此项 |
+| **保留当前用户名**（仅 `linked_change` 且撞的是 username） | `POST /admin/directory/conflicts/{id}/keep-username` | 照常更新账号但不写用户名；同样设置用户名例外，用户名转为本地可编辑 |
+| **忽略条目** | `POST /admin/directory/conflicts/{id}/ignore` | 完全跳过该条 —— 不建、不改、不禁用、不上报。在同步页列出，可"Stop ignoring"撤销 |
+| **撤销**（确认运行的同步之前） | `POST /admin/directory/conflicts/{id}/undo` | 撤回待确认的决定；尚未生效的关联被移除 |
+
+决定之后冲突显示为 *pending*，直到下一次同步确认它（问题不再出现）或否定
+它（该行带着新事实回到 `open`）。之后的解除关联在用户页账号菜单
+（**Unlink from {source}**），结束用户名例外用 **Use the directory username**；
+两者都有审计（`directory.unlink`、`directory.username_managed`）。
+
+生命周期事件，取代原先每次运行一条的冲突审计：
+
+| 事件 | 时机 |
+|---|---|
+| `directory.conflict.opened` | 第一次看到该冲突的运行 |
+| `directory.conflict.resolved` | 第一个不再看到它的完整运行（`detail.resolution` = 决定，或 `gone`） |
+| `directory.link` / `.unlink` / `.separate_account` / `.username_unmanaged` / `.username_managed` / `.ignore` / `.unignore` | 每次管理员决定 |
+
+**已忽略**条目与待确认决定不计入运行的冲突数；运行的 `stats` 带忽略条数。
+Prometheus 指标 `signet_directory_conflicts_open` 统计所有源中等待决定的问题
+数 —— 告警应盯它，因为"发现过"计数器在一个问题未解决时会一直上涨。
 
 > **多源重叠的判定**：同一个用户在两个目录里都存在时，两个源会各自 link 到他（`external_id` 是 per-source 的）。计划阶段先看 `managing_source`——若该用户的归属源不是本次运行的源，则**既不写属性、也不在"上游消失"时 disable**，记为 skip 并把归属源写进 `reason`。
 >
@@ -667,8 +703,10 @@ GET  /api/v1/admin/directory/sources/{code}/runs/{id}       # 单次详情
 | `directory.user.created` | **逐条** |
 | `directory.user.disabled` | **逐条**（`detail.reason = absent_upstream` / `out_of_scope`） |
 | `directory.user.enabled` | **逐条**，且**仅在账号真的恢复 active 时**（§6.3） |
+| `directory.user.disable_held` | **逐条**：上游已消失，但因为它是最后一个管理员而保持 active（§6.3） |
 | `directory.user.updated` | **仅汇总**（计数），不逐条 |
-| `directory.conflict` | **逐条** |
+| `directory.conflict.opened` / `.resolved` | 每个未决问题一条，与运行无关（§6.4） |
+| `directory.link` / `.unlink` / `.separate_account` / `.username_unmanaged` / `.username_managed` / `.ignore` / `.unignore` / `.conflict.decision_undone` | 每次管理员决定（§6.4） |
 | `directory.managed_write_blocked` | 每次被拒的本地写入（`detail = { source, field }`） |
 
 SCIM push 侧（§14）另有一组，粒度是**每个请求一条**，而不是每个受影响的行一条 —— IdP 替换一个 500 人的组是**一个**动作，500 条事件只会把它埋掉：

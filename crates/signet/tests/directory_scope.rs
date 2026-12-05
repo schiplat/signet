@@ -234,6 +234,7 @@ fn linked_local(external_id: &str, id: Uuid, email: &str) -> LocalState {
             external_id: external_id.into(),
             user_id: id,
             source_hash: None,
+            skip_username: false,
         }],
         linked_users: vec![UserSnapshot {
             id,
@@ -250,6 +251,8 @@ fn linked_local(external_id: &str, id: Uuid, email: &str) -> LocalState {
             username: Some(external_id.into()),
         }],
         managing: HashMap::from([(id, SOURCE.to_string())]),
+        ignored: Default::default(),
+        separate: Default::default(),
     }
 }
 
@@ -323,11 +326,13 @@ fn a_transfer_is_distinguishable_from_a_departure_in_the_same_run() {
                 external_id: "u-transfer".into(),
                 user_id: transfer_id,
                 source_hash: None,
+                skip_username: false,
             },
             LinkSnapshot {
                 external_id: "u-gone".into(),
                 user_id: gone_id,
                 source_hash: None,
+                skip_username: false,
             },
         ],
         linked_users: vec![
@@ -366,6 +371,8 @@ fn a_transfer_is_distinguishable_from_a_departure_in_the_same_run() {
             (transfer_id, SOURCE.to_string()),
             (gone_id, SOURCE.to_string()),
         ]),
+        ignored: Default::default(),
+        separate: Default::default(),
     };
 
     // `u-transfer` is still listed, now in Sales. `u-gone` is not listed at all.

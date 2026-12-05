@@ -46,8 +46,10 @@
 
 ### 2.1 登录防爆破
 - 连续密码错误达 `SIGNET_MAX_LOGIN_ATTEMPTS`（默认 5）后锁定账号 `SIGNET_LOCKOUT_MINUTES`（默认 15）分钟。
+- **先预支尝试次数，再校验密码。** 一条带条件的 UPDATE 只在账号未锁定、且预算未用完时放行，因此每个锁定窗口内最多校验 `SIGNET_MAX_LOGIN_ATTEMPTS` 个密码 —— 无论同时到达多少请求、来自多少个地址。先校验后计数会让一波并发猜解全部被验证。
+- 锁定期间不校验任何密码：正确密码也只返回剩余等待时间，错误密码不会延长锁定。
 - 字段：`users.failed_login_attempts`、`users.locked_until`。
-- 失败写审计 `auth.login_failed`；锁定期间返回明确提示。
+- 失败写审计 `auth.login_failed`；用完预算的那次尝试返回明确的"账号已锁定"提示。
 - 登录成功即清零计数。
 
 ### 2.2 密码策略
@@ -71,6 +73,7 @@
 ### 2.5 密码重置
 - `POST /api/v1/password-reset/request` 生成 30 分钟有效、单次使用的重置 token（SHA-256 哈希落库）。
 - 链接经 SMTP 真实投递；未配置 SMTP 时请求返回 503（开发态用 `SIGNET_DEV_LOG_LINKS` 把链接打到日志）。邮箱不存在仍返回成功，防枚举。
+- **目录托管与 SCIM 托管的账号会被静默跳过。** 它们的登录邮箱归上游所有、上游可以改，重置链接会落到上游指向的任何人手里；凭据同样归上游管（由上游重新推送，或由管理员设置）。
 - `POST /api/v1/password-reset/confirm` 校验 token、应用密码策略、消费 token 并吊销全部会话。
 
 ### 2.6 WebAuthn / Passkey

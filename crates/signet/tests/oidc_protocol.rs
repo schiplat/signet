@@ -370,3 +370,30 @@ async fn the_id_token_carries_auth_time_from_the_code() {
 
     common::delete_user(&state.pool, user).await;
 }
+
+/// `scope` is de-duplicated before any other check on an endpoint that needs
+/// no session, so it carries the same edge bound as `state` and `nonce`. A
+/// value past it is refused before the client is even looked up.
+#[tokio::test]
+async fn an_oversized_scope_is_refused_before_any_other_work() {
+    let Some(state) = common::state().await else {
+        return;
+    };
+    let (client_id, _) = create_client(&state, &["authorization_code"]).await;
+    let base = format!(
+        "/oauth/authorize?response_type=code&client_id={client_id}\
+         &redirect_uri={}&state=s&code_challenge_method=S256&code_challenge={}",
+        urlencoding::encode(REDIRECT_URI),
+        "a".repeat(43)
+    );
+
+    // Within the bound the request gets past the scope.
+    let (status, location) = get(&state, &format!("{base}&scope=openid"), None).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{location:?}");
+
+    // Past it: refused outright, even though the scope itself is valid — the
+    // same token, repeated, de-duplicates to exactly the in-bound value.
+    let oversized = "openid%20".repeat(300);
+    let (status, _) = get(&state, &format!("{base}&scope={oversized}"), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

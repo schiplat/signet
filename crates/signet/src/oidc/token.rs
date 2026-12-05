@@ -290,7 +290,10 @@ async fn issue_client_credentials(
     client: &ClientApp,
     form: &TokenForm,
 ) -> AppResult<serde_json::Value> {
-    let scope = crate::oidc::normalize_scope(form.scope.as_deref().unwrap_or(""));
+    // Same edge bound as authorize: an oversized scope is rejected before it is
+    // split, echoed or stored. The token endpoint speaks RFC 6749 errors.
+    let scope = crate::oidc::request_scope(form.scope.as_deref(), "")
+        .map_err(|e| AppError::oauth("invalid_request", e.to_string()))?;
     if let Some(requested) = form.scope.as_deref() {
         for s in requested.split_whitespace() {
             if !client.scopes.iter().any(|a| a == s) {

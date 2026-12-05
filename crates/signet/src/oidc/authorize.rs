@@ -56,7 +56,7 @@ pub async fn authorize(
         .redirect_uri
         .as_deref()
         .ok_or_else(|| AppError::bad_request("missing redirect_uri"))?;
-    let scope = crate::oidc::normalize_scope(q.scope.as_deref().unwrap_or("openid"));
+    let scope = crate::oidc::request_scope(q.scope.as_deref(), "openid")?;
     if !scope.split_whitespace().any(|s| s == "openid") {
         return Err(AppError::bad_request("scope must include openid"));
     }
