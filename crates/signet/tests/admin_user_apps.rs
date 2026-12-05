@@ -96,8 +96,14 @@ async fn grant_refresh_token(pool: &PgPool, user: Uuid, client_id: &str) {
     .expect("insert the refresh token");
 }
 
-async fn cleanup_platforms(pool: &PgPool) {
-    sqlx::query("DELETE FROM client_apps WHERE client_id LIKE 'apptest-%'")
+/// Deletes exactly the platforms a test created. Prefix-based cleanup is a
+/// cross-test race: the tests here run in parallel and share the fixture
+/// shape, so one test's sweep would delete a sibling's platforms mid-run and
+/// empty its `apps` decoration. Deleting by id touches only the caller's own
+/// fixtures.
+async fn cleanup_platforms(pool: &PgPool, client_ids: &[String]) {
+    sqlx::query("DELETE FROM client_apps WHERE client_id = ANY($1)")
+        .bind(client_ids)
         .execute(pool)
         .await
         .expect("clean up test platforms");
@@ -157,7 +163,7 @@ async fn the_list_decorates_each_user_with_its_own_platforms() {
     .await;
 
     common::delete_user(&state.pool, admin).await;
-    cleanup_platforms(&state.pool).await;
+    cleanup_platforms(&state.pool, &[on, off]).await;
 }
 
 /// The dialog endpoint returns grant details, and the admin revoke withdraws
@@ -172,6 +178,8 @@ async fn the_dialog_lists_details_and_revoke_withdraws_grant_and_tokens() {
     let client = create_platform(&state.pool, "App On", true, "revoke").await;
     grant(&state.pool, user, &client).await;
     grant_refresh_token(&state.pool, user, &client).await;
+    // The body's `move` closure takes the id; cleanup needs its own copy.
+    let client_for_cleanup = client.clone();
 
     common::with_user(state.clone(), user, move |state, user| async move {
         let router = common::admin_router(&state);
@@ -263,7 +271,7 @@ async fn the_dialog_lists_details_and_revoke_withdraws_grant_and_tokens() {
     .await;
 
     common::delete_user(&state.pool, admin).await;
-    cleanup_platforms(&state.pool).await;
+    cleanup_platforms(&state.pool, &[client_for_cleanup]).await;
 }
 
 /// Reading the list is staff work; withdrawing a grant is an admin decision -
@@ -293,6 +301,7 @@ async fn reading_is_staff_but_revoking_requires_an_admin() {
     let user = common::create_user(&state.pool, "").await;
     let client = create_platform(&state.pool, "App On", true, "roles").await;
     grant(&state.pool, user, &client).await;
+    let client_for_cleanup = client.clone();
 
     common::with_users(
         state.clone(),
@@ -344,5 +353,5 @@ async fn reading_is_staff_but_revoking_requires_an_admin() {
 
     common::delete_user(&state.pool, admin).await;
     common::delete_user(&state.pool, manager.0).await;
-    cleanup_platforms(&state.pool).await;
+    cleanup_platforms(&state.pool, &[client_for_cleanup]).await;
 }
