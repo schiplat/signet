@@ -269,7 +269,16 @@ async fn execute(
 
     // Resolved once for the whole run. Every event below is attributed to the
     // same admin, and this used to be a `SELECT users` per audited entry.
-    let actor = resolve_actor(state, actor_user_id).await;
+    //
+    // A CLI run has no signing-in user to resolve, but its audit rows still
+    // should not read as "happened to no one": they carry the CLI identity
+    // (actor_email / actor_role = `cli`). The dashboard trigger resolves as
+    // before; a scheduled run stays actor-less, as it always was.
+    let actor = match resolve_actor(state, actor_user_id).await {
+        Some(user) => Some(user),
+        None if trigger == Trigger::Cli => Some(crate::recovery::cli_actor()),
+        None => None,
+    };
 
     audit(
         state,

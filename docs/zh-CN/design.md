@@ -234,14 +234,15 @@ Signet **不是**对外账户体系：无公开自助注册。
 删除类操作（用户删除、客户端删除、MFA reset、全局 Settings）**仅 `admin`**。  
 管理台说明见 [dashboard.md](./dashboard.md)；HTTP API 见 [api-v1.md](./api-v1.md)。
 
-### 5.4 首次部署初始化 admin
+### 5.4 首次部署初始化 admin 与恢复
 
-服务启动迁移完成后：
+`/setup` 每个实例**只开放一次**。开关是持久化的实例标记（`instance_setup.initialised`，与首个管理员同一事务写入），而不是管理员数量：管理员全部丢失是恢复问题，绝不是重跑 setup 的理由。产品内没有任何重新初始化的口子——真正的新开始就是一台新的空数据库。
 
-1. 若已存在 `role = 'admin'` 且 `status = active` 的用户 → 无操作  
-2. 若不存在管理员 → 暴露 **`/setup` 页面**：首次访问时在 Web 上创建管理员账户与密码（`POST /api/v1/setup`），创建后即登录  
+1. 有任何账号的数据库都算已初始化；只有真正的空库才暴露 **`/setup`**：首次访问在 Web 上创建管理员（`POST /api/v1/setup`）并即刻登录  
+2. `/setup` 创建的账号是**元老（founder）**：不附带任何额外权限，不能被降级或删除，但**可以**被停用（仍受"最后一个管理员"保护约束）  
+3. 当所有管理员都不在了——被停用，或元老账号丢失——恢复走 CLI：`signet admin create <email>` 创建一个**新**管理员并打印一次性链接，由其本人通过链接设置首个密码。该命令写审计（`admin.create`，actor `cli`）；`keys rotate` / `keys prune` 与 CLI sync 同样有自己的审计行
 
-`/setup` 创建流程有并发保护（Postgres advisory lock），且创建成功后写审计 `setup.complete`。详见 [api-v1.md](./api-v1.md)。
+`/setup` 创建流程有并发保护（Postgres advisory lock），且在事务内写审计 `setup.complete`。管理员之间不能互相设置密码——凭据路径是触发的一次性重置链接。详见 [api-v1.md](./api-v1.md) 与 [security.md](./security.md)。
 
 业务系统（示例应用）的「第一个业务管理员」由 **示例应用** 自己的 bootstrap 解决，不依赖 Signet 把所有人都设成超管。
 

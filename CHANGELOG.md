@@ -6,6 +6,51 @@ semantic versioning.
 
 ## [Unreleased]
 
+The administrator lifecycle: setup opens once, recovery lives in the CLI, and
+administrators cannot take each other's credentials.
+
+### Breaking
+
+- **`/setup` opens exactly once per instance.** The gate is a persistent
+  initialisation marker (migration `046`, written with the first
+  administrator), not the admin count: deleting every administrator never
+  re-opens it. Existing databases are backfilled as initialised. Recovery for
+  a lost administrator is `signet admin create` on the host — there is no
+  re-initialisation path inside the product.
+- **Administrators cannot set another administrator's password, email or
+  username** via `PUT /api/v1/admin/users/{id}`: a directly set password is
+  impersonation, and a moved login identity is silent. The credential path is
+  the new `POST /api/v1/admin/users/{id}/password-reset` (a one-time link the
+  owner sets their own password through).
+
+### Added
+
+- **`signet admin create <email>`** — the recovery command for a deployment
+  whose administrators are all gone. Requires an initialised instance and an
+  allowlisted address; prints a one-time link that sets the new
+  administrator's first password (an unused link re-issues on a repeat call).
+  Audited in the same transaction as the account.
+- **The founder account** — the administrator `/setup` created. It carries no
+  extra powers, cannot be demoted or deleted, and can be disabled (the
+  last-administrator guard still applies).
+- **`POST /api/v1/admin/users/{id}/password-reset`** — the credential path for
+  administrator targets: mints a one-time link, mails it when SMTP is
+  configured, and returns it to the acting administrator when it is not
+  (audited as `user.password_reset_triggered`).
+- **The Overview setup guide gains an advisory "second administrator" step** —
+  with setup being one-shot, a second admin is the recovery path if the first
+  is lost.
+- **Every command-line operation is audited** with the `cli` identity:
+  `keys.rotate` and `keys.prune` now write audit rows (they wrote none), and
+  CLI directory-sync runs attribute their events to `cli` instead of leaving
+  the actor columns NULL.
+
+### Changed
+
+- **The sign-in allowlist save refuses a list that would exclude any active
+  administrator** (previously only the acting one) — the one save nothing
+  inside the product could undo.
+
 ## [0.6.7] - 2026-12-05
 
 Account-takeover fixes across the token, sign-in and directory surfaces, a

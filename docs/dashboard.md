@@ -87,8 +87,11 @@ an OAuth client and becomes its owner, with no administrator approval involved.
 - **Browsers / OS**: browser and operating-system distribution over 30 days
 - **Setup guide**: for administrators on a deployment that has not finished setup — a
   live check panel (issuer reachability/HTTPS, SMTP completeness, first enabled
-  client). Required steps cannot be dismissed until they pass; SMTP is optional and
-  does not block. Once dismissed it reopens from the header (`Setup guide · n/4`)
+  client, and an advisory **second administrator** step: `/setup` opens exactly
+  once per instance, so a second admin is the recovery path if the first is
+  lost). Required steps cannot be dismissed until they pass; SMTP and the
+  second administrator are advisory and do not block. Once dismissed it reopens
+  from the header (`Setup guide · n/5`)
 - Sign-in detail lives in **Audit logs** (Overview does not inline a recent list, to avoid duplicating Audit logs /
   Activity)
 

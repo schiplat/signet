@@ -194,9 +194,33 @@ disclosure risk). Once old tokens have expired it can be shrunk:
 signet keys prune --keep 3   # keep only the three most recent retired public keys
 ```
 
+Both commands write an audit row (`keys.rotate` / `keys.prune`, actor `cli`) —
+command-line operations are on the trail like everything else.
+
 ---
 
-## 4.6 Supported topology: a single active instance
+## 4.6 Recovering a lost administrator
+
+`/setup` opens exactly once per instance; when every administrator is gone
+(disabled, or the founder account lost), recovery is a new account created on
+the host:
+
+```bash
+# Inside the container (needs the database and the sign-in allowlist to admit
+# the address)
+docker compose -f deploy/docker-compose.yml exec -T signet \
+  signet admin create --email admin@<domain>
+```
+
+The command prints a one-time link that sets the new administrator's first
+password (30 minutes, single-use; an unused link re-issues on a repeat call).
+The account has no usable password before the link is used. The creation is
+audited (`admin.create`, actor `cli`). There is no way to re-run `/setup` on an
+initialised instance — see [security.md §2.10](./security.md) for the model.
+
+---
+
+## 4.7 Supported topology: a single active instance
 
 Signet is designed and verified for a **single active instance**. Three pieces of
 in-process state — the rate-limit buckets, the passkey challenge store, and the

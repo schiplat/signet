@@ -260,17 +260,30 @@ Settings) are **admin-only**.
 Dashboard guide: [dashboard.md](./dashboard.md); HTTP API:
 [api-v1.md](./api-v1.md).
 
-### 5.4 First-deployment administrator
+### 5.4 First-deployment administrator, and recovery
 
-After startup migrations complete:
+`/setup` opens **exactly once per instance**. The gate is a persistent marker
+(`instance_setup.initialised`, written in the same transaction as the first
+administrator), not the admin count: losing every administrator is a recovery
+problem, never a re-run of setup. There is no way to re-initialise inside the
+product — a genuinely fresh start is a new, empty database.
 
-1. If a user with `role = 'admin'` and `status = active` exists → do nothing
-2. Otherwise the **`/setup` page** is exposed: the first visit creates the
-   administrator account and password in the browser (`POST /api/v1/setup`) and
-   signs in immediately
+1. A database with any account is initialised; only a truly empty one exposes
+   **`/setup`**, where the first visit creates the administrator in the browser
+   (`POST /api/v1/setup`) and signs in immediately
+2. The account `/setup` created is the **founder**: it carries no extra
+   powers, cannot be demoted or deleted, and CAN be disabled (the
+   last-administrator guard still applies)
+3. When every administrator is gone — disabled, or the founder lost — recovery
+   is the CLI: `signet admin create <email>` creates a NEW administrator and
+   prints a one-time link that sets its first password. The command is audited
+   (`admin.create`, actor `cli`), as are `keys rotate` / `keys prune` and CLI
+   sync runs
 
 `/setup` is concurrency-protected (a Postgres advisory lock) and writes the
-`setup.complete` audit event on success. See [api-v1.md](./api-v1.md).
+`setup.complete` audit event transactionally. Administrators cannot set each
+other's passwords — the credential path is a triggered one-time reset link.
+See [api-v1.md](./api-v1.md) and [security.md](./security.md).
 
 The "first business administrator" inside the demo app is **the demo app's** own bootstrap
 problem, not a reason to make every Signet user a superuser.

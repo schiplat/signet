@@ -158,14 +158,17 @@ create/rotate response. Administrators keep global visibility and control at
 
 ### First-deployment setup (create the administrator on first sign-in)
 
-With no active `admin` user, the first visit redirects to `/setup` to create the
-first administrator in the browser (replacing the old environment-variable
-creation at startup).
+`/setup` opens **exactly once per instance**: the gate is a persistent
+initialisation marker written with the first administrator, not the admin
+count. Losing every administrator afterwards is a recovery problem —
+`signet admin create <email>` on the host — never a re-run of setup, and the
+account `/setup` created is the **founder**: it cannot be demoted or deleted
+(disabling it stays possible). See [security.md §2.10](./security.md).
 
 | Method | Path | Notes |
 |------|------|------|
-| `GET` | `/api/v1/setup/status` | Public: `{ "needs_setup": true/false }` (whether an active admin exists) |
-| `POST` | `/api/v1/setup` | Public: create the first admin and sign in. Body `{ "email", "password", "display_name"? }`; returns `409` when an admin already exists |
+| `GET` | `/api/v1/setup/status` | Public: `{ "needs_setup": true/false }` (whether the instance is still uninitialised) |
+| `POST` | `/api/v1/setup` | Public: create the first admin and sign in. Body `{ "email", "password", "display_name"? }`; returns `409` once the instance is initialised — whatever the admin count |
 
 - A successful `POST /api/v1/setup` issues a session (`signet_session` cookie) and
   returns `{ "status": "ok", "user": ... }`.
@@ -248,10 +251,11 @@ Staff (admin / manager); deletion and some operations are admin-only.
 | `GET` | `/api/v1/admin/users/email-check?email=` | Email uniqueness: `{ "exists": bool }` |
 | `GET` | `/api/v1/admin/users/phone-check?phone=&exclude_id=` | Phone uniqueness: `{ "exists": bool }` (`exclude_id` excludes self when editing) |
 | `POST` | `/api/v1/admin/users` | Create (may include `groups`, `phone`) |
-| `PUT` | `/api/v1/admin/users/{id}` | Update (including `mfa_required`, status, role, `groups`, `phone`, …) |
-| `DELETE` | `/api/v1/admin/users/{id}` | **admin** delete |
+| `PUT` | `/api/v1/admin/users/{id}` | Update (including `mfa_required`, status, role, `groups`, `phone`, …). **Administrator targets refuse `password`, `email` and `username`** — the credential path is the triggered reset below, the login identity belongs to the account owner — and the **founder** account refuses role demotion |
+| `DELETE` | `/api/v1/admin/users/{id}` | **admin** delete. The **founder** account refuses deletion (disable it instead) |
 | `POST` | `/api/v1/admin/users/{id}/disable` | Freeze |
 | `POST` | `/api/v1/admin/users/{id}/enable` | Unfreeze |
+| `POST` | `/api/v1/admin/users/{id}/password-reset` | **admin** trigger a one-time reset link (30 min, single-use; a repeat call invalidates the previous link). Configured SMTP mails it and the response says `{ "ok": true, "notified": true }`; without SMTP the response carries the `link` for the acting administrator. Managed accounts are refused. Audited as `user.password_reset_triggered` |
 | `POST` | `/api/v1/admin/users/batch-disable` | Batch freeze `{ "ids": [] }` |
 | `POST` | `/api/v1/admin/users/import` | **admin** bulk import `{ users: [...], update?: bool, dry_run?: bool }`, ≤1000 rows; per-row validation, row errors do not abort the batch; `update=true` updates existing profiles (**never passwords**); a row that would demote the last active administrator is reported as that row's error, in a dry run too; `dry_run=true` validates everything and returns the same classification as a real run (plus `dry_run: true`), **writing nothing and auditing nothing** (response carries `created/updated/skipped/errors`); a real import audits `user.create` per row plus one `user.import` summary |
 | `GET` | `/api/v1/admin/users/export` | **staff** user CSV (email/username/display name/role/status/groups/phone, formula-neutralised); supports the same `group_id` / `include_descendants` filters as the list |

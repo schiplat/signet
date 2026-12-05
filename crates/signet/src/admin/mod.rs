@@ -39,6 +39,10 @@ pub fn router() -> Router<AppState> {
         .route("/admin/users/{id}/disable", post(disable_user))
         .route("/admin/users/{id}/enable", post(enable_user))
         .route(
+            "/admin/users/{id}/password-reset",
+            post(trigger_password_reset),
+        )
+        .route(
             "/admin/users/{id}/sessions/revoke",
             post(revoke_user_sessions),
         )
@@ -1374,6 +1378,54 @@ async fn update_user(
         return Err(AppError::forbidden("cannot modify this user"));
     }
 
+    // The founder account is the deployment's birth record: it cannot be
+    // demoted to a lesser role (deletion is refused in `delete_user`). It CAN
+    // be disabled — disabling is the one complete kill switch, and the
+    // last-administrator guard still demands another active admin for it.
+    if is_founder(&state.pool, id).await? && body.role.as_deref().is_some_and(|r| r != "admin") {
+        return Err(AppError::forbidden(
+            "the founder account cannot be demoted; it can be disabled instead",
+        ));
+    }
+
+    // Administrators cannot take over another administrator's credential or
+    // move their login identity: a directly set password is impersonation, and
+    // a changed email or username silently relocates the account. The
+    // credential path is the one-time link
+    // (`POST /admin/users/{id}/password-reset`) — the owner sets their own
+    // password — and the login identity changes through the owner's own
+    // verified-email flow. Re-sending the stored value is not a write.
+    if target.role == "admin" {
+        if body.password.as_deref().is_some_and(|p| !p.is_empty()) {
+            return Err(AppError::forbidden(
+                "administrators cannot set another administrator's password; \
+                 trigger a reset instead (POST /admin/users/{id}/password-reset)",
+            ));
+        }
+        if body
+            .email
+            .as_deref()
+            .map(|e| e.trim().to_lowercase())
+            .is_some_and(|e| !e.is_empty() && e != target.email)
+        {
+            return Err(AppError::forbidden(
+                "an administrator's login email is not editable here; the owner \
+                 changes it through their own account menu",
+            ));
+        }
+        if body
+            .username
+            .as_ref()
+            .map(|u| normalize_username(Some(u.as_str())))
+            .is_some_and(|u| u.as_deref() != target.username.as_deref())
+        {
+            return Err(AppError::forbidden(
+                "an administrator's username is not editable here; the owner \
+                 changes it through their own account menu",
+            ));
+        }
+    }
+
     // Directory-owned attributes are read-only locally (§5). Checked here —
     // before any side effect such as password history or session revocation —
     // and against the *normalized* incoming value, so re-sending the current
@@ -1689,6 +1741,15 @@ async fn delete_user(
         return Err(AppError::bad_request("cannot delete yourself"));
     }
     let target = user_by_id(&state.pool, id).await?;
+    // The founder is the deployment's birth record: it survives every
+    // administrator change so the instance can always be identified. Disabling
+    // it stays possible (the last-admin guard still applies) — that is the one
+    // complete kill switch, and it is reversible.
+    if is_founder(&state.pool, id).await? {
+        return Err(AppError::forbidden(
+            "the founder account cannot be deleted; disable it instead",
+        ));
+    }
     // Upstream deletions only disable (D3) and the same rule holds locally, so a
     // managed user is never hard-deleted — use the local disable intent instead.
     if let Some(authority) = crate::authority::managing_authority(&state.pool, id).await? {
@@ -1728,6 +1789,114 @@ async fn delete_user(
     )
     .await;
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Triggers a one-time password-reset link for an account: the credential
+/// path for administrators, whose passwords `PUT /admin/users/{id}` refuses to
+/// set (a directly set password is impersonation; a link means the owner sets
+/// their own).
+///
+/// With SMTP configured the link is mailed and nothing sensitive is returned.
+/// Without one, the link comes back in the response — the caller is an
+/// authenticated administrator, and the alternative is a recovery path that
+/// does nothing on exactly the deployments that need it. The token is
+/// single-use, 30 minutes, stored hashed; a repeat call invalidates the
+/// previous link. Managed accounts are refused: their credential belongs to
+/// the upstream.
+async fn trigger_password_reset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    audit_ip: Option<Extension<AuditIp>>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    let actor = require_admin_user(&state, &headers).await?;
+    let ip = crate::http::extract::audit_ip(audit_ip);
+    let target = user_by_id(&state.pool, id).await?;
+
+    if let Some(source) = crate::directory::enabled_managing_source(&state.pool, id).await? {
+        return Err(AppError::bad_request(format!(
+            "this account is managed by directory source {source}; its credential belongs to the directory"
+        )));
+    }
+    if target.scim_managed {
+        return Err(AppError::bad_request(
+            "this account is managed by SCIM; its credential belongs to the upstream",
+        ));
+    }
+
+    let token = random_token(32);
+    // A repeat request invalidates the previous link, exactly like the public
+    // reset path: an old link that someone intercepted stops working.
+    sqlx::query("DELETE FROM password_reset_tokens WHERE user_id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(id)
+    .bind(sha256_hex(&token))
+    .bind(chrono::Utc::now() + chrono::Duration::minutes(30))
+    .execute(&state.pool)
+    .await?;
+    let link = format!("{}/reset-password?token={token}", state.public_base());
+
+    let configured = crate::email::configured(&state).await;
+    if configured {
+        crate::outbox::enqueue_email(
+            &state,
+            &target.email,
+            "Signet password reset",
+            &format!(
+                "A password reset was triggered for your account ({}) by an administrator.\n\n\
+                 Use this link to set a new password:\n\n{link}\n\n\
+                 The link expires in 30 minutes and can be used once.",
+                target.email
+            ),
+            state.config.dev_log_links,
+        )
+        .await
+        .map_err(|_| AppError::upstream("the reset email could not be queued; try again later"))?;
+    }
+
+    record(
+        &state,
+        AuditEvent {
+            actor: Some(actor),
+            action: "user.password_reset_triggered",
+            resource_type: "user",
+            resource_id: Some(id.to_string()),
+            detail: json!({
+                "via": "admin",
+                "email": target.email,
+                "notified": configured,
+            }),
+            ip,
+            user_agent: crate::http::extract::user_agent(&headers),
+            client_id: None,
+        },
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "notified": configured,
+        // Only present without SMTP: the acting administrator is the delivery
+        // channel of last resort. With SMTP configured the link exists solely
+        // in the target's mailbox and must never echo back here.
+        "link": (!configured).then_some(link),
+    })))
+}
+
+/// True when `id` is the instance's founder account (migration `046`).
+async fn is_founder(pool: &sqlx::PgPool, id: Uuid) -> AppResult<bool> {
+    let row: Option<(bool,)> = sqlx::query_as("SELECT is_founder FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|(flag,)| flag).unwrap_or(false))
 }
 
 async fn disable_user(

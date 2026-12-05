@@ -246,6 +246,22 @@ const guideSteps = computed<GuideStep[]>(() => {
       to: "/clients",
       cta: "Register a client",
     },
+    {
+      key: "second-admin",
+      title: "Second administrator",
+      // Advisory, deliberately: one admin is a working deployment, but it is
+      // also a single point of recovery. /setup opens exactly once per
+      // instance, so a second administrator is the way back if the first is
+      // lost — the guide's one recommendation that costs nothing today.
+      detail:
+        (stats.value?.users_admin ?? 0) > 1
+          ? `${stats.value?.users_admin} administrator accounts exist; any of them can recover the instance.`
+          : "Only one administrator exists. A second one is the recovery path if this account is ever lost.",
+      status: (stats.value?.users_admin ?? 0) > 1 ? "done" : "warning",
+      required: false,
+      to: "/directory",
+      cta: "Open Directory",
+    },
   ];
 });
 

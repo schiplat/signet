@@ -139,12 +139,12 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
 
 ### 首次部署初始化（首次登录创建管理员）
 
-无任何 active `admin` 用户时，首次访问会跳转到 `/setup` 页面，在 Web 上创建首位管理员（替代早期由环境变量在启动时创建的方式）。
+`/setup` 每个实例**只开放一次**：开关是随首个管理员一起写入的持久化初始化标记，而不是管理员数量。此后管理员全部丢失属于恢复问题——在主机上执行 `signet admin create <email>`，绝不是重跑 setup；`/setup` 创建的账号是**元老（founder）**：不能被降级或删除（仍可停用）。详见 [security.md §2.10](./security.md)。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `GET` | `/api/v1/setup/status` | 公开：返回 `{ "needs_setup": true/false }`（是否存在 active admin） |
-| `POST` | `/api/v1/setup` | 公开：创建首位 admin 并登录。body `{ "email", "password", "display_name"? }`；已存在 admin 时返回 `409` |
+| `GET` | `/api/v1/setup/status` | 公开：返回 `{ "needs_setup": true/false }`（实例是否仍未初始化） |
+| `POST` | `/api/v1/setup` | 公开：创建首位 admin 并登录。body `{ "email", "password", "display_name"? }`；实例一旦初始化即返回 `409`——与当前管理员数量无关 |
 
 - `POST /api/v1/setup` 成功后签发会话（`signet_session` Cookie）并返回 `{ "status": "ok", "user": ... }`。
 - 密码校验与普通用户一致（长度 + 大小写 + 数字，见 `SIGNET_PASSWORD_MIN_LENGTH`）。
@@ -215,10 +215,11 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
 | `GET` | `/api/v1/admin/users/email-check?email=` | 邮箱查重，返回 `{ "exists": bool }` |
 | `GET` | `/api/v1/admin/users/phone-check?phone=&exclude_id=` | 手机查重，返回 `{ "exists": bool }`（`exclude_id` 可选，编辑时排除自身） |
 | `POST` | `/api/v1/admin/users` | 创建（可带 `groups`、`phone`） |
-| `PUT` | `/api/v1/admin/users/{id}` | 更新（含 `mfa_required`、status、role、`groups`、`phone`…） |
-| `DELETE` | `/api/v1/admin/users/{id}` | **admin** 删除 |
+| `PUT` | `/api/v1/admin/users/{id}` | 更新（含 `mfa_required`、status、role、`groups`、`phone`…）。**管理员目标拒绝 `password`、`email`、`username`**——凭据走下方触发的重置链接，登录身份归账号本人；**元老**账号拒绝降级 |
+| `DELETE` | `/api/v1/admin/users/{id}` | **admin** 删除。**元老**账号拒绝删除（请改为停用） |
 | `POST` | `/api/v1/admin/users/{id}/disable` | 冻结 |
 | `POST` | `/api/v1/admin/users/{id}/enable` | 解冻 |
+| `POST` | `/api/v1/admin/users/{id}/password-reset` | **admin** 触发一次性重置链接（30 分钟、单次使用；重复调用使旧链接作废）。已配置 SMTP 时发信并返回 `{ "ok": true, "notified": true }`；未配置时响应携带 `link` 交给操作的管理员。托管账号拒绝。审计为 `user.password_reset_triggered` |
 | `POST` | `/api/v1/admin/users/batch-disable` | 批量冻结 `{ "ids": [] }` |
 | `POST` | `/api/v1/admin/users/import` | **admin** 批量导入 `{ users: [...], update?: bool, dry_run?: bool }`，≤1000 行；逐行校验、行级错误不中断批次；`update=true` 时更新已存在账号的资料（**不改密码**）；会降级最后一个活跃管理员的那一行作为该行的错误返回，试跑（dry run）时同样如此；`dry_run=true` 时全量校验并返回与真实执行相同的分类结果（响应多一个 `dry_run: true` 字段），**不写任何数据、不写审计**（响应含 `created/updated/skipped/errors`）；真实导入每行写 `user.create` 审计，另写一条 `user.import` 汇总 |
 | `GET` | `/api/v1/admin/users/export` | **staff** 用户 CSV（邮箱/用户名/显示名/角色/状态/组/手机，公式中和）；支持与列表相同的 `group_id` / `include_descendants` 过滤 |
