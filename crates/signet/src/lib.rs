@@ -73,6 +73,10 @@ pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
     // engine without a background loop firing syncs at them.
     directory::scheduler::spawn(state.clone());
 
+    // Read from the conflict table rather than counted by this process, so the
+    // open-conflict gauge is already right before the first run after a restart.
+    directory::conflicts::refresh_open_gauge(&state.pool).await;
+
     // Hourly audit-retention prune plus the expired-credential sweeps (see the
     // module docs). Boot-time only used to be the whole story for retention,
     // which silently re-grew past the configured window between restarts.
@@ -137,6 +141,7 @@ pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
         .merge(auth::password_reset::router())
         .merge(webhooks::router())
         .merge(directory::api::router())
+        .merge(directory::conflicts::router())
         .merge(admission::router())
         .merge(settings::router())
         .merge(signup::router())

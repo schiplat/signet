@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Check, Copy, Download, LogOut, Power, PowerOff, ShieldCheck, Trash2, Upload, UserRound, UserRoundX } from "@lucide/vue";
+import { AtSign, Check, Copy, Download, Link2Off, LogOut, Power, PowerOff, ShieldCheck, Trash2, Upload, UserRound, UserRoundX } from "@lucide/vue";
 import { computed, onMounted, ref, useId, watch } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import UsersToolbar from "@/components/directory/UsersToolbar.vue";
@@ -26,8 +26,10 @@ import {
   listUsers,
   resetUserMfa,
   removeGroupMember,
+  resumeDirectoryUsername,
   revokeUserApp,
   revokeUserSessions,
+  unlinkDirectoryAccount,
   updateUser,
   type AdminUser,
   type AdminUserSortKey,
@@ -723,6 +725,7 @@ async function commitImport() {
 // Row actions: Edit stays inline (frequent); the rest live in the menu.
 function rowActions(u: PublicUser): RowActionItem[] {
   if (!canMutate(u)) return [];
+  const admin = u as AdminUser;
   const items: RowActionItem[] = [];
   if (u.status === "active" && u.id !== auth.user?.id) {
     items.push({ key: "disable", label: "Freeze", icon: PowerOff });
@@ -740,6 +743,26 @@ function rowActions(u: PublicUser): RowActionItem[] {
   }
   if (auth.isAdmin && u.totp_enabled) {
     items.push({ key: "reset-mfa", label: "Reset 2FA", icon: ShieldCheck });
+  }
+  // Directory links live in the menu: unlinking hands the account back to
+  // local administration, and the username exception is undone the same way.
+  if (auth.isAdmin && admin.directory_sources?.length) {
+    for (const code of admin.directory_sources) {
+      items.push({
+        key: `unlink-${code}`,
+        label: `Unlink from ${code}`,
+        icon: Link2Off,
+        title: "The account keeps its current values; they become locally editable",
+      });
+      if (admin.directory_username_unmanaged) {
+        items.push({
+          key: `resume-username-${code}`,
+          label: `Use the directory username (${code})`,
+          icon: AtSign,
+          title: "Writes the directory's username again from the next sync",
+        });
+      }
+    }
   }
   if (
     props.groupId &&
@@ -772,6 +795,48 @@ function onRowAction(u: PublicUser, key: string) {
   else if (key === "reset-mfa") void onResetMfa(u);
   else if (key === "delete") void onDelete(u);
   else if (key === "remove-group") void onRemoveFromGroup(u);
+  else if (key.startsWith("unlink-")) void onUnlink(u, key.slice("unlink-".length));
+  else if (key.startsWith("resume-username-"))
+    void onResumeUsername(u, key.slice("resume-username-".length));
+}
+
+async function onUnlink(u: PublicUser, code: string) {
+  if (
+    !(await confirm({
+      title: "Unlink from directory?",
+      message: `${u.display_name} keeps the values the sync last wrote, and they become locally editable. The next sync reports the directory entry again as needing a decision.`,
+      confirmText: "Unlink",
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  error.value = "";
+  try {
+    await unlinkDirectoryAccount(u.id, code);
+    await reload();
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "Unlink failed";
+  }
+}
+
+async function onResumeUsername(u: PublicUser, code: string) {
+  if (
+    !(await confirm({
+      title: "Use the directory username?",
+      message: `From the next sync, ${code} writes the directory's username again. If it is still taken by another account, the conflict comes back.`,
+      confirmText: "Use directory username",
+    }))
+  ) {
+    return;
+  }
+  error.value = "";
+  try {
+    await resumeDirectoryUsername(u.id, code);
+    await reload();
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "Could not resume the directory username";
+  }
 }
 
 async function onRemoveFromGroup(u: PublicUser) {

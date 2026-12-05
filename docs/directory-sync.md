@@ -342,9 +342,12 @@ Look up directory_entries by (source_id, external_id)
 ├─ link found
 │   ├─ managed-field fingerprint equals source_hash → update last_seen_at only (skipped)
 │   └─ differs → UPDATE managed fields + source_hash + last_seen_at (updated)
+│                 (username left alone when the link carries the username
+│                  exception — see 6.4)
 └─ no link
+    ├─ ignored by an admin (6.4) → skipped, never reported
     ├─ match a local user by email / username
-    │   ├─ match → conflict: skip + count conflict + audit directory.conflict (6.4)
+    │   ├─ match → conflict: skip + one conflict row (6.4)
     │   └─ no match → INSERT a new user (role='member', password_hash='',
     │                  provisioned_via=<kind>, local_disabled=FALSE)
     │               + write the link (created)
@@ -393,16 +396,62 @@ one — an operator reading "account disabled" at 3 a.m. must be able to tell
   `Update` in addition to `Unchanged`, or the returning user stays disabled
   forever;
 - Keeping the link makes "disappear then reappear" avoid duplicate accounts.
+- **The last active administrator is held back.** `/setup` re-opens when no
+  active administrator is left, so a run that finds every administrator absent
+  disables all but the longest-standing one, and audits
+  `directory.user.disable_held` for that account (`detail.held =
+  last_administrator`). The rest of the batch is disabled as planned: one
+  protected account must not stall offboarding.
 
 ### 6.4 Conflict handling
 
+A conflict is the sync refusing to guess whether two records are the same
+person. It is never resolved automatically; it becomes an **open problem** —
+one row in `directory_conflicts` — that stays until a run no longer sees it or
+an administrator decides. The dashboard shows the open problems under
+**Directory sync → Needs attention**, and the Overview carries a single line
+while any exist.
+
 | Conflict | Handling |
 |---|---|
-| The upstream email/username collides with an existing local user with no link | **Skip + report a conflict**; never take over automatically. Audit `directory.conflict`; an admin confirms explicitly and links it by hand |
+| The upstream email/username collides with an existing local user with no link | **Skip + one conflict row** (`new_entry`); never take over automatically. The admin decides (below) |
 | The colliding user is **already linked by another source** | **Skip, no conflict**. Ownership follows `priority` (§4.1); the higher-priority source keeps the attributes, and `reason` names the owning source (below) |
-| The same email appears several times upstream | Take the first, skip the rest with a warning |
-| An upstream email change collides with another user | The UPDATE fails → that entry skips with a conflict, the rest continue, the run becomes `partial` |
+| The same email/username appears on two entries of the same run | First entry proceeds, the other gets a conflict row (`duplicate_in_run`) — an upstream data problem to fix at the directory |
+| A linked entry's new email/username collides with another account | **Skip + one conflict row** (`linked_change`); the account keeps its current values |
 | An upstream entry is gone but locally linked | 6.3 disable |
+
+**The decisions** (all admin-only, each audited, none writes account data —
+the next scheduled or manual run applies the decision under the ordinary
+rules):
+
+| Decision | Endpoint | What the next run does |
+|---|---|---|
+| **Link accounts** (same person) | `POST /admin/directory/conflicts/{id}/link` | Treats the entry as linked: managed fields and groups follow the directory; for an LDAP source the account signs in with the directory password from then on. Refused for admin/manager accounts — a directory must not take over an account it did not create |
+| **Create separate account** (different people, username collision only) | `POST /admin/directory/conflicts/{id}/separate` | Creates the account without a username (it signs in with its email). The link carries a **username exception**: the sync never writes `users.username` for it. Two accounts cannot share an email, so this is not offered for an email collision |
+| **Keep current username** (`linked_change` on username only) | `POST /admin/directory/conflicts/{id}/keep-username` | Updates the account but leaves its username; the same username exception is set, and the username becomes locally editable |
+| **Ignore entry** | `POST /admin/directory/conflicts/{id}/ignore` | Skips the entry entirely — never created, updated, disabled or reported. Listed under the sync page with "Stop ignoring" to undo |
+| **Undo** (before the confirming run) | `POST /admin/directory/conflicts/{id}/undo` | Withdraws a pending decision; a not-yet-confirmed link is removed |
+
+A decided conflict shows as *pending* until the next run confirms it (the
+problem no longer appears) or contradicts it (the row returns to `open` with
+the new facts). Unlinking later lives in the account's menu on the Users page
+(**Unlink from {source}**), as is **Use the directory username** for ending the
+username exception; both are audited (`directory.unlink`,
+`directory.username_managed`).
+
+Lifecycle events, in place of the former per-run conflict audit:
+
+| Event | When |
+|---|---|
+| `directory.conflict.opened` | The first run that sees the collision |
+| `directory.conflict.resolved` | The first full run that no longer sees it (`detail.resolution` = the decision, or `gone`) |
+| `directory.link` / `.unlink` / `.separate_account` / `.username_unmanaged` / `.username_managed` / `.ignore` / `.unignore` | Per admin decision |
+
+The **ignored** entries and the pending decisions are excluded from the run's
+conflict count; the run's `stats` carry how many entries were ignored. The
+prometheus gauge `signet_directory_conflicts_open` counts problems waiting for
+a decision across all sources — the one to alert on, since the *found* counter
+keeps rising while a single problem sits unsolved.
 
 > **Multi-source overlap**: when the same person exists in two directories, both
 > sources link to them (`external_id` is per-source). The planning phase checks
@@ -958,8 +1007,10 @@ interval elapsed since the most recent `started_at`.
 | `directory.user.created` | **Per entry** |
 | `directory.user.disabled` | **Per entry** (`detail.reason = absent_upstream` / `out_of_scope`) |
 | `directory.user.enabled` | **Per entry**, and **only when the account really becomes active** (§6.3) |
+| `directory.user.disable_held` | **Per entry**: absent upstream, but kept active because it is the last administrator (§6.3) |
 | `directory.user.updated` | **Summary only** (counts), not per entry |
-| `directory.conflict` | **Per entry** |
+| `directory.conflict.opened` / `.resolved` | Per open problem, not per run (§6.4) |
+| `directory.link` / `.unlink` / `.separate_account` / `.username_unmanaged` / `.username_managed` / `.ignore` / `.unignore` / `.conflict.decision_undone` | Per admin decision (§6.4) |
 | `directory.managed_write_blocked` | Per refused local write (`detail = { source, field }`) |
 
 On the SCIM push side (§14) the granularity is **one event per request**, not per

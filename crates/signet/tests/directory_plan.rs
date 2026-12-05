@@ -60,21 +60,25 @@ fn classifies_new_linked_absent_and_colliding_entries() {
                 external_id: "u-linked".into(),
                 user_id: linked_id,
                 source_hash: None,
+                skip_username: false,
             },
             LinkSnapshot {
                 external_id: "u-gone".into(),
                 user_id: gone_id,
                 source_hash: None,
+                skip_username: false,
             },
             LinkSnapshot {
                 external_id: "u-elsewhere".into(),
                 user_id: rival_id,
                 source_hash: None,
+                skip_username: false,
             },
             LinkSnapshot {
                 external_id: "u-rival-gone".into(),
                 user_id: rival_gone_id,
                 source_hash: None,
+                skip_username: false,
             },
         ],
         linked_users: vec![
@@ -129,6 +133,8 @@ fn classifies_new_linked_absent_and_colliding_entries() {
             (rival_id, "hr-ldap".to_string()),
             (rival_gone_id, "hr-ldap".to_string()),
         ]),
+        ignored: Default::default(),
+        separate: Default::default(),
     };
 
     let upstream = vec![
@@ -205,6 +211,7 @@ fn rerun_after_a_successful_apply_plans_no_writes() {
             user_id: linked_id,
             // Exactly what the apply step would have stored.
             source_hash: Some(hash),
+            skip_username: false,
         }],
         linked_users: vec![UserSnapshot {
             id: linked_id,
@@ -217,6 +224,8 @@ fn rerun_after_a_successful_apply_plans_no_writes() {
         }],
         index: vec![index(linked_id, &fields.email, "u-1")],
         managing: HashMap::from([(linked_id, SOURCE.to_string())]),
+        ignored: Default::default(),
+        separate: Default::default(),
     };
 
     let result = plan(&[entry], &local, opts());
@@ -240,6 +249,7 @@ fn drifting_groups_are_rewritten_even_when_the_hash_matches() {
             external_id: "u-1".into(),
             user_id: linked_id,
             source_hash: Some(hash),
+            skip_username: false,
         }],
         linked_users: vec![UserSnapshot {
             id: linked_id,
@@ -252,6 +262,8 @@ fn drifting_groups_are_rewritten_even_when_the_hash_matches() {
         }],
         index: vec![index(linked_id, &fields.email, "u-1")],
         managing: HashMap::from([(linked_id, SOURCE.to_string())]),
+        ignored: Default::default(),
+        separate: Default::default(),
     };
 
     let result = plan(&[entry], &local, opts());
@@ -273,11 +285,13 @@ fn limited_runs_do_not_disable_anything() {
                 external_id: "u-1".into(),
                 user_id: known_id,
                 source_hash: Some(hash),
+                skip_username: false,
             },
             LinkSnapshot {
                 external_id: "u-2".into(),
                 user_id: beyond_limit_id,
                 source_hash: None,
+                skip_username: false,
             },
         ],
         linked_users: vec![
@@ -308,6 +322,8 @@ fn limited_runs_do_not_disable_anything() {
             (known_id, SOURCE.to_string()),
             (beyond_limit_id, SOURCE.to_string()),
         ]),
+        ignored: Default::default(),
+        separate: Default::default(),
     };
 
     let result = plan(
@@ -337,11 +353,13 @@ fn absent_entries_are_disabled_but_never_deleted() {
                 external_id: "u-gone".into(),
                 user_id: gone_id,
                 source_hash: None,
+                skip_username: false,
             },
             LinkSnapshot {
                 external_id: "u-disabled".into(),
                 user_id: already_disabled_id,
                 source_hash: None,
+                skip_username: false,
             },
         ],
         linked_users: vec![
@@ -372,6 +390,8 @@ fn absent_entries_are_disabled_but_never_deleted() {
             (gone_id, SOURCE.to_string()),
             (already_disabled_id, SOURCE.to_string()),
         ]),
+        ignored: Default::default(),
+        separate: Default::default(),
     };
 
     let result = plan(&[], &local, opts());

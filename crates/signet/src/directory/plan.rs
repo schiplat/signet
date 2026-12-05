@@ -41,6 +41,10 @@ pub struct LinkSnapshot {
     pub external_id: String,
     pub user_id: Uuid,
     pub source_hash: Option<String>,
+    /// The account keeps its own username: the directory's is not written for
+    /// this link. Set by an admin decision (a second person with the same
+    /// directory username, or one that is already taken locally).
+    pub skip_username: bool,
 }
 
 /// The directory-managed attributes of a linked local user.
@@ -86,6 +90,13 @@ pub struct LocalState {
     /// `user_id` → code of the highest-precedence source linking it, across all
     /// sources. Decides who may disable a user (§4.1 multi-source).
     pub managing: HashMap<Uuid, String>,
+    /// External ids an admin told this source to leave alone entirely. Skipped
+    /// before every other per-entry check, and never reported.
+    pub ignored: HashSet<String>,
+    /// External ids an admin decided to create as a separate account without
+    /// the directory's username. The link does not exist until the run that
+    /// creates the account writes it — with the same exception.
+    pub separate: HashSet<String>,
 }
 
 /// Attributes the directory owns (the §5 table, minus groups which are handled
@@ -139,6 +150,9 @@ pub enum Outcome {
     Unchanged,
     /// Deliberately ignored — benign, e.g. an entry with no email address.
     Skip,
+    /// An admin ignored this entry. Skipped like `Skip`, and apart from it:
+    /// nobody has to look at it, and it is never a conflict again.
+    Ignored,
     /// Would take over an existing local account; needs an admin decision.
     Conflict,
     /// Absent upstream: disable locally (never delete, D3).
@@ -155,6 +169,7 @@ impl Outcome {
             Self::Update => "update",
             Self::Unchanged => "unchanged",
             Self::Skip => "skip",
+            Self::Ignored => "ignored",
             Self::Conflict => "conflict",
             Self::Disable => "disable",
             Self::Error => "error",
@@ -164,7 +179,49 @@ impl Outcome {
     /// True for outcomes an operator needs to look at, as opposed to the
     /// high-volume "nothing to do" results.
     pub fn is_noteworthy(self) -> bool {
-        !matches!(self, Self::Unchanged | Self::Skip)
+        !matches!(self, Self::Unchanged | Self::Skip | Self::Ignored)
+    }
+}
+
+/// Why one entry is an [`Outcome::Conflict`], in a form a screen can act on.
+///
+/// The `reason` text explains it for a log; this says which of the few
+/// situations it is and who holds the colliding value, which is what the
+/// decision needs: the choices differ between a new entry, two entries in one
+/// run, and a linked account whose new value is taken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConflictInfo {
+    pub kind: ConflictKind,
+    /// `email` or `username`.
+    pub field: &'static str,
+    /// The colliding value, as the directory sent it.
+    pub value: String,
+    /// The account that already holds `value`. `None` when the other holder is
+    /// another entry of the same run.
+    pub owner_user_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictKind {
+    /// An entry with no link whose email or username belongs to an account.
+    NewEntry,
+    /// Two entries of this run carry the same email or username.
+    DuplicateInRun,
+    /// A linked entry's new email or username belongs to another account; the
+    /// change was refused rather than merged.
+    LinkedChange,
+}
+
+impl ConflictKind {
+    /// The value stored in `directory_conflicts.kind` — the same spelling as
+    /// the serialized form and the column's CHECK constraint.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NewEntry => "new_entry",
+            Self::DuplicateInRun => "duplicate_in_run",
+            Self::LinkedChange => "linked_change",
+        }
     }
 }
 
@@ -176,12 +233,17 @@ pub struct Change {
     pub external_dn: Option<String>,
     /// Set for Update/Unchanged/Disable/Error; `None` for Create.
     pub user_id: Option<Uuid>,
-    /// Set for Create/Update.
+    /// Set for Create/Update, and for a conflict so the entry can be shown.
     pub fields: Option<ManagedFields>,
     /// `Some` when this run owns group membership for the entry.
     pub groups: Option<Vec<String>>,
     /// Why, for Skip/Conflict/Error. Empty otherwise.
     pub reason: String,
+    /// Set for [`Outcome::Conflict`] only.
+    pub conflict: Option<ConflictInfo>,
+    /// The account keeps its own username: `fields.username` is `None` here and
+    /// the apply step must leave `users.username` alone rather than clear it.
+    pub skip_username: bool,
 }
 
 /// Totals, shaped to match the `directory_sync_runs` counters.
@@ -216,7 +278,9 @@ impl SyncPlan {
             match change.outcome {
                 Outcome::Create => c.created += 1,
                 Outcome::Update => c.updated += 1,
-                Outcome::Unchanged | Outcome::Skip => c.skipped += 1,
+                // Counted as skipped for the run counters; the report keeps the
+                // outcome, so `ignored` stays distinguishable from the rest.
+                Outcome::Unchanged | Outcome::Skip | Outcome::Ignored => c.skipped += 1,
                 Outcome::Conflict => c.conflicts += 1,
                 Outcome::Disable => c.disabled += 1,
                 Outcome::Error => c.errors += 1,
@@ -233,6 +297,15 @@ impl SyncPlan {
         self.changes
             .iter()
             .filter(|c| matches!(c.outcome, Outcome::Create | Outcome::Update))
+    }
+
+    /// Entries skipped because an admin ignored them. Not one of the run
+    /// counters, so it rides in the run's `stats` instead.
+    pub fn ignored(&self) -> i64 {
+        self.changes
+            .iter()
+            .filter(|c| c.outcome == Outcome::Ignored)
+            .count() as i64
     }
 }
 
@@ -327,6 +400,8 @@ pub const REASON_OUT_OF_SCOPE: &str = "out_of_scope";
 pub const REASON_EMAIL_DOMAIN_NOT_ALLOWED: &str = "email_domain_not_allowed";
 /// Reason recorded when the directory no longer lists an entry at all.
 pub const REASON_ABSENT_UPSTREAM: &str = "absent_upstream";
+/// Reason recorded for an entry an admin ignored.
+pub const REASON_IGNORED: &str = "ignored_by_admin";
 
 impl ScopeFilter {
     /// True when nothing is configured, i.e. the source owns everything it lists.
@@ -471,6 +546,27 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
         let fields = ManagedFields::from_upstream(user);
         let groups = sync_groups.then(|| normalize_groups(&user.groups));
 
+        // ── Ignored by an admin: not this run's business at all ─────────
+        //
+        // First, before the entry is read any further: an ignored entry must
+        // not surface as anything — not a duplicate id, not an unreadable
+        // address, not a collision. It also never claims its email or
+        // username, so another entry that carries the same value is free to.
+        if local.ignored.contains(user.external_id.as_str()) {
+            changes.push(Change {
+                outcome: Outcome::Ignored,
+                external_id: user.external_id.clone(),
+                external_dn: user.external_dn.clone(),
+                user_id: None,
+                fields: None,
+                groups: None,
+                conflict: None,
+                skip_username: false,
+                reason: REASON_IGNORED.into(),
+            });
+            continue;
+        }
+
         // ── Entries we cannot act on ────────────────────────────────────
         if fields.email.is_empty() || !fields.email.contains('@') {
             changes.push(Change {
@@ -482,6 +578,8 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                     .map(|l| l.user_id),
                 fields: None,
                 groups: None,
+                conflict: None,
+                skip_username: false,
                 reason: format!("entry has no usable email address ({:?})", user.email),
             });
             continue;
@@ -502,6 +600,8 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                     .map(|l| l.user_id),
                 fields: None,
                 groups: None,
+                conflict: None,
+                skip_username: false,
                 reason: REASON_OUT_OF_SCOPE.into(),
             });
             continue;
@@ -514,6 +614,8 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                 user_id: None,
                 fields: None,
                 groups: None,
+                conflict: None,
+                skip_username: false,
                 reason: "the source returned this external id twice".into(),
             });
             continue;
@@ -536,6 +638,8 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                     .map(|l| l.user_id),
                 fields: None,
                 groups: None,
+                conflict: None,
+                skip_username: false,
                 reason: REASON_EMAIL_DOMAIN_NOT_ALLOWED.into(),
             });
             continue;
@@ -555,6 +659,8 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                         user_id: Some(link.user_id),
                         fields: None,
                         groups: None,
+                        conflict: None,
+                        skip_username: false,
                         reason: outranked_reason(&other),
                     });
                     continue;
@@ -568,6 +674,8 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                         user_id: Some(link.user_id),
                         fields: None,
                         groups: None,
+                        conflict: None,
+                        skip_username: false,
                         reason: format!(
                             "link points at user {} which does not exist",
                             link.user_id
@@ -575,6 +683,16 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                     });
                     continue;
                 };
+
+                // The account keeps its own username for this link, so the
+                // directory's is neither checked against other accounts nor
+                // written. `ManagedFields.username` is `None` for the rest of
+                // this branch, and `skip_username` tells the apply step that
+                // `None` here means "leave it" rather than "clear it".
+                let mut fields = fields;
+                if link.skip_username {
+                    fields.username = None;
+                }
 
                 // §6.4: an email change that would land on someone else's
                 // account is refused rather than merged.
@@ -585,8 +703,15 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                             external_id: user.external_id.clone(),
                             external_dn: user.external_dn.clone(),
                             user_id: Some(link.user_id),
-                            fields: None,
+                            fields: Some(fields.clone()),
                             groups: None,
+                            conflict: Some(ConflictInfo {
+                                kind: ConflictKind::LinkedChange,
+                                field: "email",
+                                value: fields.email.clone(),
+                                owner_user_id: Some(*owner),
+                            }),
+                            skip_username: false,
                             reason: format!(
                                 "email {} already belongs to user {owner}; refusing to merge",
                                 fields.email
@@ -603,8 +728,15 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                                 external_id: user.external_id.clone(),
                                 external_dn: user.external_dn.clone(),
                                 user_id: Some(link.user_id),
-                                fields: None,
+                                fields: Some(fields.clone()),
                                 groups: None,
+                                conflict: Some(ConflictInfo {
+                                    kind: ConflictKind::LinkedChange,
+                                    field: "username",
+                                    value: username.to_string(),
+                                    owner_user_id: Some(*owner),
+                                }),
+                                skip_username: false,
                                 reason: format!(
                                     "username {username} already belongs to user {owner}; \
                                      refusing to merge"
@@ -644,19 +776,37 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                     user_id: Some(link.user_id),
                     fields: Some(fields),
                     groups: groups.clone(),
+                    conflict: None,
+                    skip_username: link.skip_username,
                     reason: String::new(),
                 });
             }
             // ── New entry: look for an account it must not take over ────
             None => {
+                // An admin decided this entry gets an account of its own
+                // without the directory's username. With the username out of
+                // the picture the entry cannot collide on it, so the ordinary
+                // create path below does the rest.
+                let mut fields = fields;
+                let separate = local.separate.contains(user.external_id.as_str());
+                if separate {
+                    fields.username = None;
+                }
                 if let Some(previous) = claimed_email.get(&fields.email) {
                     changes.push(Change {
                         outcome: Outcome::Conflict,
                         external_id: user.external_id.clone(),
                         external_dn: user.external_dn.clone(),
                         user_id: None,
-                        fields: None,
+                        fields: Some(fields.clone()),
                         groups: None,
+                        conflict: Some(ConflictInfo {
+                            kind: ConflictKind::DuplicateInRun,
+                            field: "email",
+                            value: fields.email.clone(),
+                            owner_user_id: None,
+                        }),
+                        skip_username: false,
                         reason: format!(
                             "another entry in this run ({previous}) already uses email {}",
                             fields.email
@@ -671,8 +821,15 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                             external_id: user.external_id.clone(),
                             external_dn: user.external_dn.clone(),
                             user_id: None,
-                            fields: None,
+                            fields: Some(fields.clone()),
                             groups: None,
+                            conflict: Some(ConflictInfo {
+                                kind: ConflictKind::DuplicateInRun,
+                                field: "username",
+                                value: username.to_string(),
+                                owner_user_id: None,
+                            }),
+                            skip_username: false,
                             reason: format!(
                                 "another entry in this run ({previous}) already uses \
                                  username {username}"
@@ -690,6 +847,7 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                 if let Some(owner) = by_email.get(&fields.email) {
                     changes.push(collision_change(
                         user,
+                        &fields,
                         *owner,
                         &fields.email,
                         "email",
@@ -699,7 +857,9 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                 }
                 if let Some(username) = fields.username.as_deref() {
                     if let Some(owner) = by_username.get(username) {
-                        changes.push(collision_change(user, *owner, username, "username", local));
+                        changes.push(collision_change(
+                            user, &fields, *owner, username, "username", local,
+                        ));
                         continue;
                     }
                     claimed_username.insert(username.to_string(), user.external_id.clone());
@@ -713,6 +873,8 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                     user_id: None,
                     fields: Some(fields),
                     groups,
+                    conflict: None,
+                    skip_username: separate,
                     reason: String::new(),
                 });
             }
@@ -738,6 +900,8 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                 user_id: Some(link.user_id),
                 fields: None,
                 groups: None,
+                conflict: None,
+                skip_username: false,
                 reason: format!("link points at user {} which does not exist", link.user_id),
             });
             continue;
@@ -750,6 +914,8 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                 user_id: Some(link.user_id),
                 fields: None,
                 groups: None,
+                conflict: None,
+                skip_username: false,
                 reason: String::new(),
             });
             continue;
@@ -766,6 +932,8 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
                 user_id: Some(link.user_id),
                 fields: None,
                 groups: None,
+                conflict: None,
+                skip_username: false,
                 reason: outranked_reason(&other),
             });
             continue;
@@ -777,6 +945,8 @@ pub fn plan(upstream: &[UpstreamUser], local: &LocalState, opts: PlanOptions) ->
             user_id: Some(link.user_id),
             fields: None,
             groups: None,
+            conflict: None,
+            skip_username: false,
             // The directory still lists them; we just no longer own them. Saying
             // so is the difference between an operator reading "offboarded" and
             // "changed department" at 3am.
@@ -823,9 +993,10 @@ fn outranked_reason(other: &str) -> String {
 /// needs a human.
 fn collision_change(
     user: &UpstreamUser,
+    fields: &ManagedFields,
     owner: Uuid,
     value: &str,
-    kind: &str,
+    kind: &'static str,
     local: &LocalState,
 ) -> Change {
     let mut change = Change {
@@ -833,8 +1004,15 @@ fn collision_change(
         external_id: user.external_id.clone(),
         external_dn: user.external_dn.clone(),
         user_id: None,
-        fields: None,
+        fields: Some(fields.clone()),
         groups: None,
+        conflict: Some(ConflictInfo {
+            kind: ConflictKind::NewEntry,
+            field: kind,
+            value: value.to_string(),
+            owner_user_id: Some(owner),
+        }),
+        skip_username: false,
         reason: format!(
             "{kind} {value} belongs to local user {owner}, which is not linked to this \
              source; link it explicitly or change the directory entry (v1 does not \

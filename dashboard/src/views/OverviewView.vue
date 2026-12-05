@@ -34,6 +34,7 @@ import {
   fetchServerSettings,
   fetchSmtpSettings,
   listClients,
+  listDirectoryConflicts,
   type AdminStats,
   type AdminClient,
   type NameCount,
@@ -359,6 +360,20 @@ async function load() {
   }
 }
 
+// --- directory sync conflicts ----------------------------------------------
+// One line, only when something is waiting: the sync page owns the detail.
+const syncConflicts = ref(0);
+
+async function loadConflicts() {
+  try {
+    syncConflicts.value = (await listDirectoryConflicts()).conflicts.length;
+  } catch {
+    // The Overview must load for admins of instances without sync configured;
+    // a failed probe simply shows nothing.
+    syncConflicts.value = 0;
+  }
+}
+
 onMounted(async () => {
   void load();
   try {
@@ -369,6 +384,7 @@ onMounted(async () => {
   if (auth.isAdmin) {
     readGuideDismissed();
     void loadGuide();
+    void loadConflicts();
   }
 });
 
@@ -726,6 +742,20 @@ function formatShortTime(iso: string) {
     </section>
 
     <p v-if="error" class="field-error">{{ error }}</p>
+
+    <!-- Directory sync has entries waiting for a decision: one line, always. -->
+    <RouterLink
+      v-if="syncConflicts > 0"
+      to="/directory-sync"
+      class="notice-warning flex items-center gap-2 px-3 py-2 text-sm transition-colors hover:bg-amber-500/15"
+    >
+      <AlertTriangle class="h-4 w-4 shrink-0" />
+      <span>
+        Directory sync: {{ syncConflicts }}
+        {{ syncConflicts === 1 ? "entry needs" : "entries need" }} a decision
+      </span>
+      <ArrowRight class="ml-auto h-4 w-4 shrink-0" />
+    </RouterLink>
 
     <!-- Identity cards: semantic hue + glyph, arrow marks navigable cards. -->
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

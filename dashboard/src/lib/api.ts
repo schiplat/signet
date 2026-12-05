@@ -60,6 +60,8 @@ export type AdminUser = PublicUser & {
   has_password: boolean;
   sso_identities: SsoIdentityBrief[];
   directory_sources?: string[];
+  /** The owning link keeps the account's own username (the sync never writes it). */
+  directory_username_unmanaged?: boolean;
   apps: ConnectedApp[];
   scim_managed?: boolean;
 };
@@ -1925,6 +1927,153 @@ export async function listDirectoryRuns(code: string, limit = 20) {
     { credentials: "include" },
   );
   return parseJson<DirectoryRun[]>(res);
+}
+
+// ── Sync conflicts: open problems and the decisions that close them ────────
+
+/** The account already holding the colliding email or username. */
+export type ConflictOwner = {
+  id: string;
+  email: string;
+  username: string | null;
+  display_name: string;
+  role: UserRole;
+  status: string;
+  directory_sources: string[];
+};
+
+/**
+ * Why a decision is closed. `null` = the server will take it; a string is the
+ * reason it refuses, shown where the button would be.
+ */
+export type ConflictOptions = {
+  link: string | null;
+  separate: string | null;
+  keep_username: string | null;
+  ignore: string | null;
+};
+
+/** One open problem, as the review screen needs it. */
+export type DirectoryConflict = {
+  id: string;
+  source: string;
+  /** `ldap` or `http_json` — an LDAP link also changes how the account signs in. */
+  source_kind: string;
+  external_id: string;
+  external_dn: string | null;
+  kind: "new_entry" | "duplicate_in_run" | "linked_change";
+  field: "email" | "username";
+  value: string;
+  entry_email: string;
+  entry_username: string | null;
+  entry_display_name: string;
+  /** `open`, or `pending` while a decision waits for the next sync. */
+  status: string;
+  action: "link" | "separate" | "keep_username" | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  owner: ConflictOwner | null;
+  options: ConflictOptions;
+};
+
+export type DirectoryConflictList = {
+  conflicts: DirectoryConflict[];
+  ignored_count: number;
+};
+
+export type IgnoredDirectoryEntry = {
+  id: string;
+  source: string;
+  external_id: string;
+  external_dn: string | null;
+  entry_email: string;
+  entry_username: string | null;
+  entry_display_name: string;
+  ignored_by_email: string | null;
+  ignored_at: string;
+};
+
+export async function listDirectoryConflicts() {
+  const res = await fetch("/api/v1/admin/directory/conflicts", { credentials: "include" });
+  return parseJson<DirectoryConflictList>(res);
+}
+
+export async function listIgnoredDirectoryEntries() {
+  const res = await fetch("/api/v1/admin/directory/conflicts/ignored", {
+    credentials: "include",
+  });
+  return parseJson<IgnoredDirectoryEntry[]>(res);
+}
+
+/** Same person: link the entry to the account holding the value. */
+export async function linkDirectoryConflict(id: string) {
+  const res = await fetch(`/api/v1/admin/directory/conflicts/${id}/link`, {
+    method: "POST",
+    credentials: "include",
+  });
+  return parseJson<{ id: string; status: string }>(res);
+}
+
+/** Not the same person: create a separate account without the directory's username. */
+export async function separateDirectoryConflict(id: string) {
+  const res = await fetch(`/api/v1/admin/directory/conflicts/${id}/separate`, {
+    method: "POST",
+    credentials: "include",
+  });
+  return parseJson<{ id: string; status: string }>(res);
+}
+
+/** A linked account keeps its own username; the directory's is taken. */
+export async function keepDirectoryUsername(id: string) {
+  const res = await fetch(`/api/v1/admin/directory/conflicts/${id}/keep-username`, {
+    method: "POST",
+    credentials: "include",
+  });
+  return parseJson<{ id: string; status: string }>(res);
+}
+
+/** Withdraw a decision before the run that would confirm it. */
+export async function undoDirectoryConflict(id: string) {
+  const res = await fetch(`/api/v1/admin/directory/conflicts/${id}/undo`, {
+    method: "POST",
+    credentials: "include",
+  });
+  return parseJson<{ id: string; status: string }>(res);
+}
+
+/** The entry should not be synced at all. */
+export async function ignoreDirectoryConflict(id: string) {
+  const res = await fetch(`/api/v1/admin/directory/conflicts/${id}/ignore`, {
+    method: "POST",
+    credentials: "include",
+  });
+  return parseJson<{ id: string; status: string }>(res);
+}
+
+export async function unignoreDirectoryEntry(id: string) {
+  const res = await fetch(`/api/v1/admin/directory/conflicts/ignored/${id}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  return parseJson<{ ok: boolean }>(res);
+}
+
+/** The directory stops managing the account; its last written values stay. */
+export async function unlinkDirectoryAccount(userId: string, code: string) {
+  const res = await fetch(
+    `/api/v1/admin/directory/users/${userId}/links/${encodeURIComponent(code)}`,
+    { method: "DELETE", credentials: "include" },
+  );
+  return parseJson<{ ok: boolean }>(res);
+}
+
+/** End the username exception: the directory's username is written again. */
+export async function resumeDirectoryUsername(userId: string, code: string) {
+  const res = await fetch(
+    `/api/v1/admin/directory/users/${userId}/links/${encodeURIComponent(code)}`,
+    { method: "POST", credentials: "include" },
+  );
+  return parseJson<{ ok: boolean }>(res);
 }
 
 /**

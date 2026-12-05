@@ -18,6 +18,7 @@ import { computed, onMounted, ref } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import RowActionsMenu, { type RowActionItem } from "@/components/ui/RowActionsMenu.vue";
 import UiButton from "@/components/ui/UiButton.vue";
+import ConflictsPanel from "@/components/directory/ConflictsPanel.vue";
 import { useDialog } from "@/composables/useDialog";
 import MappingPanel from "@/components/directory/MappingPanel.vue";
 import { joinList, mappingKeys, splitList, withListValues } from "@/lib/directoryMapping";
@@ -569,6 +570,14 @@ async function refresh() {
   sources.value = await listDirectorySources();
 }
 
+// The panel owns its data; this page only asks it to re-read after a run so
+// the "Needs attention" section reflects what the run found.
+const conflictsPanel = ref<InstanceType<typeof ConflictsPanel> | null>(null);
+
+function onConflictsChanged() {
+  void conflictsPanel.value?.reload();
+}
+
 onMounted(async () => {
   try {
     await refresh();
@@ -703,6 +712,8 @@ function duration(r: DirectoryRun): string {
         </UiButton>
       </template>
     </PageHeader>
+
+    <ConflictsPanel ref="conflictsPanel" :on-decision="onConflictsChanged" />
 
     <p v-if="error" class="field-error">{{ error }}</p>
     <div v-if="loading" class="py-12 text-center text-sm text-muted-foreground">Loading…</div>

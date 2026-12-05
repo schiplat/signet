@@ -286,6 +286,64 @@ async fn absent_entries_are_disabled_and_sessions_revoked() {
     .await;
 }
 
+/// `/setup` re-arms when the last active administrator goes, so a run that
+/// finds every administrator absent upstream holds one back. The rest of the
+/// batch is still disabled: one protected account must not stall offboarding.
+#[tokio::test]
+async fn a_run_holds_back_the_last_administrator() {
+    let Some(state) = common::state().await else {
+        return;
+    };
+    // "The only active admin" has to be true for the whole database.
+    sqlx::query("DELETE FROM users WHERE role = 'admin'")
+        .execute(&state.pool)
+        .await
+        .expect("clear leftover admin rows");
+    let source = common::create_source(&state.pool).await;
+
+    common::scoped(state, source, |state, source| async move {
+        let run_id = common::begin_run(&state.pool, source.id).await;
+
+        let upstream = vec![
+            person(&source, "e-1", "Admin", &[]),
+            person(&source, "e-2", "Two", &[]),
+            person(&source, "e-3", "Three", &[]),
+        ];
+        sync(&state, &source, &upstream, run_id).await;
+
+        // The directory provisioned this account; Signet promoted it.
+        let admin = stored(&state.pool, source.id, "e-1").await.unwrap();
+        sqlx::query("UPDATE users SET role = 'admin' WHERE id = $1")
+            .bind(admin.id)
+            .execute(&state.pool)
+            .await
+            .expect("promote the account");
+
+        // `e-1` and `e-3` both disappear; only `e-2` is still listed.
+        let shrunk = vec![person(&source, "e-2", "Two", &[])];
+        let planned = sync(&state, &source, &shrunk, run_id).await;
+        assert_eq!(planned.counts().disabled, 2);
+
+        let held = stored(&state.pool, source.id, "e-1").await.unwrap();
+        assert_eq!(held.status, "active", "the last administrator stays");
+        assert!(!held.directory_disabled, "no disable claim is recorded");
+        let gone = stored(&state.pool, source.id, "e-3").await.unwrap();
+        assert_eq!(gone.status, "disabled", "the rest of the batch proceeds");
+
+        // The hold is on the record, with its reason.
+        let held_reasons: Vec<String> = sqlx::query_scalar(
+            "SELECT detail->>'held' FROM audit_logs \
+             WHERE action = 'directory.user.disable_held' AND resource_id = $1",
+        )
+        .bind(admin.id.to_string())
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(held_reasons, vec!["last_administrator".to_string()]);
+    })
+    .await;
+}
+
 /// A local disable intent outlives the directory: `local_disabled` is only
 /// cleared by an admin enable, so a user who is still present upstream does not
 /// silently come back (§4.2).

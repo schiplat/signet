@@ -31,6 +31,7 @@ use uuid::Uuid;
 pub mod api;
 pub mod auth;
 pub mod cli;
+pub mod conflicts;
 pub mod engine;
 pub mod http_json;
 pub mod ldap;
@@ -106,14 +107,15 @@ pub async fn enabled_managing_source(pool: &PgPool, user_id: Uuid) -> AppResult<
 /// replaced by the per-run `directory.sync.finished` summary, which carries the
 /// same totals.
 ///
+/// A conflict is not on the list. It is one event when a problem opens and one
+/// when it closes, whatever happens in between, which is exactly what an
+/// alert should be built on.
+///
 /// Pure, so the policy is unit-testable without a database or a webhook.
 pub fn is_summary_only_action(action: &str) -> bool {
     matches!(
         action,
         // Per-entry, high volume.
-        "directory.user.created"
-            | "directory.user.updated"
-            | "directory.user.disabled"
-            | "directory.conflict"
+        "directory.user.created" | "directory.user.updated" | "directory.user.disabled"
     )
 }

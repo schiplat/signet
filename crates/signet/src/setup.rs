@@ -42,6 +42,42 @@ where
         .map(|_| ())
 }
 
+/// The accounts in `ids` that a batch disable must leave active, because
+/// taking them down would empty the admin set — which re-arms `/setup`.
+///
+/// Takes the setup advisory lock, so the answer holds until `tx` commits. When
+/// every active administrator is in `ids`, exactly one is held back — the
+/// longest-standing account — so the rest of the batch can still proceed.
+pub async fn last_admin_holdback(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ids: &[Uuid],
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    lock_setup(&mut **tx).await?;
+    let targeted: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM users \
+         WHERE id = ANY($1) AND role = 'admin' AND status = 'active' \
+         ORDER BY created_at, id",
+    )
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    if targeted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let others: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM users \
+         WHERE role = 'admin' AND status = 'active' AND id <> ALL($1)",
+    )
+    .bind(&targeted)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(if others == 0 {
+        targeted[..1].to_vec()
+    } else {
+        Vec::new()
+    })
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/setup/status", get(setup_status))

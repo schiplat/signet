@@ -9,13 +9,14 @@ use crate::audit::AuditEvent;
 use crate::directory::http_json;
 use crate::directory::ldap::LdapConnector;
 use crate::directory::model::{self, RunRow};
-use crate::directory::plan::{self, Change, Counts, Outcome, PlanOptions, SyncPlan};
+use crate::directory::plan::{self, Change, ConflictKind, Counts, Outcome, PlanOptions, SyncPlan};
 use crate::directory::source::{self, SourceConfig, SourceRow};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// Audit actions written by the engine (§11.1).
@@ -27,7 +28,16 @@ pub const AUDIT_USER_DISABLED: &str = "directory.user.disabled";
 /// The counterpart of [`AUDIT_USER_DISABLED`]: a user who was absent upstream
 /// came back. Written per user, for the same reason as the disable.
 pub const AUDIT_USER_ENABLED: &str = "directory.user.enabled";
-pub const AUDIT_CONFLICT: &str = "directory.conflict";
+/// A user the run meant to disable but held back because it was the last
+/// active administrator — disabling it would re-arm `/setup`.
+pub const AUDIT_USER_DISABLE_HELD: &str = "directory.user.disable_held";
+/// An entry collided for the first time, or again after its problem was
+/// resolved. Written once per problem, not once per run — see
+/// [`reconcile_conflicts`].
+pub const AUDIT_CONFLICT_OPENED: &str = "directory.conflict.opened";
+/// The counterpart: a run no longer found the conflict. `detail.resolution`
+/// says which decision closed it, or that the entry simply stopped colliding.
+pub const AUDIT_CONFLICT_RESOLVED: &str = "directory.conflict.resolved";
 
 /// Entries per transaction. Small enough that a failure mid-run does not discard
 /// much work, large enough that a 100k-user sync is not 100k round trips.
@@ -430,7 +440,7 @@ async fn execute(
         plan.scanned,
         counts,
         error.as_deref(),
-        &json!({ "elapsed_ms": elapsed_ms, "dry_run": false }),
+        &json!({ "elapsed_ms": elapsed_ms, "dry_run": false, "ignored": plan.ignored() }),
     )
     .await
     {
@@ -458,6 +468,7 @@ async fn execute(
             "updated": counts.updated,
             "disabled": counts.disabled,
             "skipped": counts.skipped,
+            "ignored": plan.ignored(),
             "conflicts": counts.conflicts,
             "errors": counts.errors,
             "elapsed_ms": elapsed_ms,
@@ -599,7 +610,13 @@ pub async fn apply_plan(
                 }
                 // Disabled users are handled in `apply_disables`, where the whole
                 // set is applied at once; the plan already decided which ones.
-                Outcome::Disable | Outcome::Skip | Outcome::Conflict | Outcome::Error => {}
+                // Conflicts are rows with a state, kept in step afterwards by
+                // `reconcile_conflicts`.
+                Outcome::Disable
+                | Outcome::Skip
+                | Outcome::Ignored
+                | Outcome::Conflict
+                | Outcome::Error => {}
             }
         }
         tx.commit().await?;
@@ -637,19 +654,16 @@ pub async fn apply_plan(
 
     apply_disables(state, row, run_id, plan, actor).await?;
 
-    // Conflicts and unreadable entries need a human, so they get an audit record
-    // each. Bulk outcomes (`updated`) are summarized by the run event instead
-    // (§11.1) — the counts are identical, but 100k audit rows are not.
+    // Unreadable entries need a human, so they get an audit record each. Bulk
+    // outcomes (`updated`) are summarized by the run event instead (§11.1) —
+    // the counts are identical, but 100k audit rows are not. Conflicts are not
+    // here: they are kept as rows with a state, below.
     let mut trouble: Vec<AuditEvent> = Vec::new();
     for change in &plan.changes {
-        if matches!(change.outcome, Outcome::Conflict | Outcome::Error) {
+        if change.outcome == Outcome::Error {
             trouble.push(event(
                 actor,
-                if change.outcome == Outcome::Conflict {
-                    AUDIT_CONFLICT
-                } else {
-                    AUDIT_SYNC_FAILED
-                },
+                AUDIT_SYNC_FAILED,
                 "directory_entry",
                 Some(change.external_id.clone()),
                 json!({
@@ -657,12 +671,11 @@ pub async fn apply_plan(
                     "run_id": run_id,
                     "outcome": change.outcome,
                     "external_id": change.external_id,
-                    "email": change.fields.as_ref().map(|f| f.email.clone()),
                     "reason": change.reason,
                 }),
             ));
         }
-        if change.outcome == Outcome::Skip {
+        if matches!(change.outcome, Outcome::Skip | Outcome::Ignored) {
             tracing::debug!(
                 source = %row.code,
                 external_id = %change.external_id,
@@ -672,6 +685,8 @@ pub async fn apply_plan(
         }
     }
     crate::audit::record_many(state, trouble).await;
+
+    reconcile_conflicts(state, row, run_id, plan, actor).await?;
 
     // A full run that owned groups is the only run that may prune: an upstream
     // group that disappeared leaves a directory-owned node with no members. The
@@ -703,6 +718,214 @@ pub async fn apply_plan(
         }
     }
 
+    Ok(())
+}
+
+/// Brings the source's open problems in line with what this run found.
+///
+/// A conflict is a row with a state, not an event: written once, when the entry
+/// first collides; touched by every run that still reports it; deleted — with
+/// one audit event — by the first full run that does not. That is what makes
+/// "opened" and "resolved" worth alerting on. A row per run was the same alert
+/// again and again, with nothing to say whether anyone had acted on it.
+///
+/// A decision made while this run was already reading is recognised by its
+/// shape rather than by a timestamp. A run that did not see the new link
+/// reports the entry as a *new* one; a run that did not see the username
+/// exception reports a linked entry's username again. Those leave the row
+/// `pending` for the run that will confirm it. Any other conflict on a pending
+/// row means the decision did not settle it, and the row goes back to `open`
+/// carrying the new facts.
+///
+/// Only a full run resolves anything: a limited run saw part of the directory,
+/// so "not reported" is not evidence that the problem went away.
+async fn reconcile_conflicts(
+    state: &AppState,
+    row: &SourceRow,
+    run_id: Uuid,
+    plan: &SyncPlan,
+    actor: Option<&crate::models::User>,
+) -> AppResult<()> {
+    #[derive(sqlx::FromRow)]
+    struct Existing {
+        id: Uuid,
+        external_id: String,
+        status: String,
+        action: Option<String>,
+    }
+    let existing: Vec<Existing> = sqlx::query_as(
+        "SELECT id, external_id, status, action FROM directory_conflicts WHERE source_id = $1",
+    )
+    .bind(row.id)
+    .fetch_all(&state.pool)
+    .await?;
+    let by_external: HashMap<&str, &Existing> = existing
+        .iter()
+        .map(|e| (e.external_id.as_str(), e))
+        .collect();
+
+    let mut opened: Vec<AuditEvent> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+
+    for change in plan
+        .changes
+        .iter()
+        .filter(|c| c.outcome == Outcome::Conflict)
+    {
+        let (Some(info), Some(fields)) = (&change.conflict, &change.fields) else {
+            continue;
+        };
+        seen.insert(change.external_id.as_str());
+        match by_external.get(change.external_id.as_str()) {
+            None => {
+                // An admin may have ignored the entry while this run was
+                // already reading. The decision wins over the stale plan, so
+                // the insert is conditioned on the entry not being ignored.
+                let inserted = sqlx::query_scalar::<_, Uuid>(
+                    r#"
+                    INSERT INTO directory_conflicts
+                        (id, source_id, external_id, external_dn, kind, field, value,
+                         owner_user_id, entry_email, entry_username, entry_display_name, reason)
+                    SELECT $1::uuid, $2::uuid, $3::text, $4::text, $5::text, $6::text, $7::text,
+                           $8::uuid, $9::text, $10::text, $11::text, $12::text
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM directory_ignored_entries i
+                        WHERE i.source_id = $2::uuid AND i.external_id = $3::text
+                    )
+                    ON CONFLICT (source_id, external_id) DO NOTHING
+                    RETURNING id
+                    "#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(row.id)
+                .bind(&change.external_id)
+                .bind(&change.external_dn)
+                .bind(info.kind.as_str())
+                .bind(info.field)
+                .bind(&info.value)
+                .bind(info.owner_user_id)
+                .bind(&fields.email)
+                .bind(&fields.username)
+                .bind(&fields.display_name)
+                .bind(&change.reason)
+                .fetch_optional(&state.pool)
+                .await?;
+                if inserted.is_some() {
+                    opened.push(event(
+                        actor,
+                        AUDIT_CONFLICT_OPENED,
+                        "directory_entry",
+                        Some(change.external_id.clone()),
+                        json!({
+                            "source": row.code,
+                            "run_id": run_id,
+                            "external_id": change.external_id,
+                            "kind": info.kind,
+                            "field": info.field,
+                            "value": info.value,
+                            "owner_user_id": info.owner_user_id,
+                            "email": fields.email,
+                        }),
+                    ));
+                }
+            }
+            Some(current) => {
+                let settles = match current.action.as_deref() {
+                    Some("link") => info.kind == ConflictKind::NewEntry,
+                    Some("separate") => {
+                        info.kind == ConflictKind::NewEntry && info.field == "username"
+                    }
+                    Some("keep_username") => {
+                        info.kind == ConflictKind::LinkedChange && info.field == "username"
+                    }
+                    _ => false,
+                };
+                let keeps_pending = current.status == "pending" && settles;
+                sqlx::query(
+                    r#"
+                    UPDATE directory_conflicts
+                    SET last_seen_at = NOW(),
+                        external_dn = $2::text,
+                        kind = $3::text,
+                        field = $4::text,
+                        value = $5::text,
+                        owner_user_id = $6::uuid,
+                        entry_email = $7::text,
+                        entry_username = $8::text,
+                        entry_display_name = $9::text,
+                        reason = $10::text,
+                        status = CASE WHEN $11::bool THEN 'pending' ELSE 'open' END,
+                        action = CASE WHEN $11::bool THEN action ELSE NULL END,
+                        action_by = CASE WHEN $11::bool THEN action_by ELSE NULL END,
+                        action_at = CASE WHEN $11::bool THEN action_at ELSE NULL END
+                    WHERE id = $1::uuid
+                    "#,
+                )
+                .bind(current.id)
+                .bind(&change.external_dn)
+                .bind(info.kind.as_str())
+                .bind(info.field)
+                .bind(&info.value)
+                .bind(info.owner_user_id)
+                .bind(&fields.email)
+                .bind(&fields.username)
+                .bind(&fields.display_name)
+                .bind(&change.reason)
+                .bind(keeps_pending)
+                .execute(&state.pool)
+                .await?;
+            }
+        }
+    }
+
+    let mut resolved: Vec<AuditEvent> = Vec::new();
+    if plan.reconciled {
+        let gone: Vec<Uuid> = existing
+            .iter()
+            .filter(|e| !seen.contains(e.external_id.as_str()))
+            .map(|e| e.id)
+            .collect();
+        if !gone.is_empty() {
+            #[derive(sqlx::FromRow)]
+            struct Removed {
+                external_id: String,
+                action: Option<String>,
+                first_seen_at: DateTime<Utc>,
+            }
+            let removed: Vec<Removed> = sqlx::query_as(
+                "DELETE FROM directory_conflicts WHERE id = ANY($1) \
+                 RETURNING external_id, action, first_seen_at",
+            )
+            .bind(&gone)
+            .fetch_all(&state.pool)
+            .await?;
+            for r in removed {
+                resolved.push(event(
+                    actor,
+                    AUDIT_CONFLICT_RESOLVED,
+                    "directory_entry",
+                    Some(r.external_id.clone()),
+                    json!({
+                        "source": row.code,
+                        "run_id": run_id,
+                        "external_id": r.external_id,
+                        // The decision that closed it, or `gone` when the entry
+                        // simply stopped colliding — renamed upstream, or the
+                        // other account changed.
+                        "resolution": r.action.as_deref().unwrap_or("gone"),
+                        "first_seen_at": r.first_seen_at,
+                    }),
+                ));
+            }
+        }
+    }
+
+    let opened_any = !opened.is_empty() || !resolved.is_empty();
+    crate::audit::record_many(state, opened).await;
+    crate::audit::record_many(state, resolved).await;
+    if opened_any {
+        crate::directory::conflicts::refresh_open_gauge(&state.pool).await;
+    }
     Ok(())
 }
 
@@ -746,16 +969,25 @@ async fn apply_disables(
         .collect();
 
     let mut tx = state.pool.begin().await?;
-    let disabled: Vec<Uuid> = sqlx::query_scalar(
-        r#"
-        UPDATE users SET directory_disabled = TRUE, status = 'disabled', updated_at = NOW()
-        WHERE id = ANY($1) AND NOT directory_disabled
-        RETURNING id
-        "#,
-    )
-    .bind(&ids)
-    .fetch_all(&mut *tx)
-    .await?;
+    // `/setup` re-arms when the last active administrator goes, so a run that
+    // would take down every one of them holds exactly one back. The rest of
+    // the batch proceeds, and the hold is audited rather than dropped.
+    let held = crate::setup::last_admin_holdback(&mut tx, &ids).await?;
+    let ids: Vec<Uuid> = ids.into_iter().filter(|id| !held.contains(id)).collect();
+    let disabled: Vec<Uuid> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_scalar(
+            r#"
+            UPDATE users SET directory_disabled = TRUE, status = 'disabled', updated_at = NOW()
+            WHERE id = ANY($1) AND NOT directory_disabled
+            RETURNING id
+            "#,
+        )
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?
+    };
 
     if !disabled.is_empty() {
         sqlx::query("DELETE FROM sessions WHERE user_id = ANY($1)")
@@ -775,9 +1007,23 @@ async fn apply_disables(
         }
     }
 
-    let events: Vec<AuditEvent> = disabled
-        .into_iter()
+    let events: Vec<AuditEvent> = held
+        .iter()
         .map(|user_id| {
+            event(
+                actor,
+                AUDIT_USER_DISABLE_HELD,
+                "user",
+                Some(user_id.to_string()),
+                json!({
+                    "source": row.code,
+                    "run_id": run_id,
+                    "reason": reasons.get(user_id).copied().unwrap_or_default(),
+                    "held": "last_administrator",
+                }),
+            )
+        })
+        .chain(disabled.into_iter().map(|user_id| {
             let reason = reasons
                 .get(&user_id)
                 .copied()
@@ -790,7 +1036,7 @@ async fn apply_disables(
                 Some(user_id.to_string()),
                 json!({ "source": row.code, "run_id": run_id, "reason": reason }),
             )
-        })
+        }))
         .collect();
     crate::audit::record_many(state, events).await;
     Ok(())
@@ -828,12 +1074,15 @@ async fn insert_user(
     .await
     .map_err(|e| unique_violation(e, &change.external_id, &fields.email))?;
 
+    // `skip_username` is written with the link, not left to the next run: the
+    // account was created without the directory's username on purpose, and a
+    // link without the flag would have it written straight back.
     sqlx::query(
         r#"
         INSERT INTO directory_entries
             (id, source_id, external_id, external_dn, user_id, source_hash,
-             last_seen_at, last_synced_at)
-        VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+             last_seen_at, last_synced_at, skip_username)
+        VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW(), $7)
         "#,
     )
     .bind(Uuid::new_v4())
@@ -842,6 +1091,7 @@ async fn insert_user(
     .bind(&change.external_dn)
     .bind(id)
     .bind(fingerprint_of(change))
+    .bind(change.skip_username)
     .execute(&mut **tx)
     .await?;
 
@@ -893,7 +1143,7 @@ async fn update_user(
         WITH before AS (SELECT directory_disabled AS was FROM users WHERE id = $1)
         UPDATE users
         SET email = CASE WHEN scim_managed THEN email ELSE $2 END,
-            username = CASE WHEN scim_managed THEN username ELSE $3 END,
+            username = CASE WHEN scim_managed OR $7::bool THEN username ELSE $3 END,
             display_name = CASE WHEN scim_managed THEN display_name ELSE $4 END,
             directory_disabled = FALSE,
             status = CASE WHEN local_disabled OR scim_disabled THEN 'disabled' ELSE 'active' END,
@@ -911,6 +1161,9 @@ async fn update_user(
     .bind(&fields.display_name)
     .bind(change.groups.as_deref())
     .bind(source_id)
+    // `$7`: the account keeps its own username for this link. The planner
+    // sends `None` then, and without this the `None` would clear the column.
+    .bind(change.skip_username)
     .fetch_one(&mut **tx)
     .await
     .map_err(|e| unique_violation(e, &change.external_id, &fields.email))?;

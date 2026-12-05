@@ -30,6 +30,12 @@ static DIRECTORY_SYNC_FAILURES_TOTAL: AtomicU64 = AtomicU64::new(0);
 static DIRECTORY_SYNC_PARTIAL_TOTAL: AtomicU64 = AtomicU64::new(0);
 /// Entries that collided with an unmanaged local account, summed over runs.
 static DIRECTORY_SYNC_CONFLICTS_TOTAL: AtomicU64 = AtomicU64::new(0);
+/// Directory sync conflicts waiting for a decision, across every source.
+///
+/// A count of open problems, where the counter above keeps growing for as long
+/// as one problem sits unsolved. This is the one to alert on: it is zero
+/// exactly when nothing is waiting.
+static DIRECTORY_CONFLICTS_OPEN: AtomicU64 = AtomicU64::new(0);
 /// Unix time of the last run that finished `succeeded`, 0 for never.
 ///
 /// This is the metric the scheduler exists to make checkable: the failure mode of
@@ -118,6 +124,14 @@ pub fn record_directory_sync_outcome(status: &str, conflicts: i64) {
         "partial" => inc_directory_sync_partial(),
         _ => inc_directory_sync_failure(),
     }
+}
+
+/// Publishes how many directory sync conflicts are waiting for a decision.
+///
+/// Set rather than counted: the number comes from the conflict table, so it is
+/// right after a restart too, where a counter would have to be rebuilt.
+pub fn set_directory_conflicts_open(open: i64) {
+    DIRECTORY_CONFLICTS_OPEN.store(open.max(0) as u64, Ordering::Relaxed);
 }
 pub fn inc_tokens_issued() {
     TOKENS_ISSUED_TOTAL.fetch_add(1, Ordering::Relaxed);
@@ -243,6 +257,13 @@ fn render() -> String {
     out.push_str(&format!(
         "signet_directory_sync_conflicts_total {}\n",
         DIRECTORY_SYNC_CONFLICTS_TOTAL.load(Ordering::Relaxed)
+    ));
+
+    out.push_str("# HELP signet_directory_conflicts_open Directory sync conflicts waiting for an administrator's decision.\n");
+    out.push_str("# TYPE signet_directory_conflicts_open gauge\n");
+    out.push_str(&format!(
+        "signet_directory_conflicts_open {}\n",
+        DIRECTORY_CONFLICTS_OPEN.load(Ordering::Relaxed)
     ));
 
     out.push_str("# HELP signet_directory_sync_last_success_timestamp_seconds Unix time of the last fully successful sync run (0 = never).\n");
