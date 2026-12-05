@@ -46,9 +46,21 @@ Security fixes on the token, sign-in and directory surfaces.
 
 ### Fixed
 
+- **A brand-new group name resolved to an empty list in create/update
+  responses.** Creating or updating a user with a group name this instance had
+  never seen stored the membership correctly but reported no groups: the write
+  resolved the names in the same statement that created the group rows, and a
+  statement's RETURNING evaluates against the statement-start snapshot. The
+  write and the read are separate statements now. Found by CI's first
+  full-suite run - until then every test had reused names that already existed
+  in the database.
 - `scope` on `/oauth/authorize`, `/oauth/consent` and the token endpoint is
   capped at 1024 bytes and de-duplicated in linear time. It was quadratic and
   ran before any other check, on an endpoint that needs no session.
+- **`.dockerignore` covers nested files now.** The old rules matched the repo
+  root only, so a local key directory (`data-local/` keys, `.env*` backups)
+  would ride into the build context of a local image build; the published
+  image was never affected, since nothing copies them.
 
 ### Added
 
@@ -100,16 +112,6 @@ Security fixes on the token, sign-in and directory surfaces.
   longer escalate via setuid binaries.
 - While an account is locked, `/api/v1/login` verifies nothing and answers
   with the remaining wait, whatever the password.
-
-### Fixed
-
-- `scope` on `/oauth/authorize`, `/oauth/consent` and the token endpoint is
-  capped at 1024 bytes and de-duplicated in linear time. It was quadratic and
-  ran before any other check, on an endpoint that needs no session.
-- **`.dockerignore` covers nested files now.** The old rules matched the repo
-  root only, so a local key directory (`data-local/` keys, `.env*` backups)
-  would ride into the build context of a local image build; the published
-  image was never affected, since nothing copies them.
 
 ## [0.6.6] - 2026-12-01
 
