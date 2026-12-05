@@ -146,7 +146,7 @@ GET {issuer}/oauth/authorize
 | `response_type` | 必须 `code` |
 | `client_id` | 已注册且 enabled |
 | `redirect_uri` | 与登记值**完全一致** |
-| `scope` | 必须包含 `openid`，且必须是该客户端登记 scopes 的**子集**（越权 scope 会被拒绝） |
+| `scope` | 必须包含 `openid`，且必须是该客户端登记 scopes 的**子集**（越权 scope 会被拒绝）；最长 1024 字节 |
 | `state` | **必填**（OIDC Core），防登录 CSRF；回调原样带回 |
 | `nonce` | 建议；写入 `id_token` |
 | `prompt` | 可选：`none`（不得显示任何 UI，未登录/未授权返回错误）、`login`（强制重新登录）、`consent`（强制重新授权） |
@@ -435,8 +435,8 @@ curl -u "$CLIENT_ID:$CLIENT_SECRET" -X POST "$ISSUER/oauth/introspect" \
 
 ### 客户端自定义 claim
 
-Dashboard → Clients 的 **Extra claims**（JSON 对象）合并进该客户端的
-`id_token`、`access_token` 与 `/oauth/userinfo`：
+`POST` / `PUT /api/v1/admin/clients` 的 `extra_claims` 字段（JSON 对象）
+合并进该客户端的 `id_token`、`access_token` 与 `/oauth/userinfo`：
 
 ```json
 { "team": "infra", "employee_id": "$username" }
@@ -445,6 +445,14 @@ Dashboard → Clients 的 **Extra claims**（JSON 对象）合并进该客户端
 `$sub` / `$email` / `$username` / `$display_name` / `$phone` 按用户解析；
 值无法解析时**签发中止**（不会发出缺少 claim 的令牌，RP 不会静默拿到空值）。
 M2M 令牌没有用户，只保留字面量。
+
+客户端自定义 claim **只做补充，不覆盖签发方自己的声明**。Signet 自己设置的
+名字在保存客户端时会被拒绝，已落库的也会在签发时跳过：`iss`、`sub`、`aud`、
+`azp`、`exp`、`iat`、`nbf`、`auth_time`、`nonce`、`at_hash`、`c_hash`、`jti`、
+`sid`、`token_use`、`scope`、`email`、`email_verified`、`name`、
+`preferred_username`、`groups`、`phone_number`、`phone_number_verified`。
+修改客户端的 extra claims 是管理员操作：manager 可以保存带着既有 claims 的
+客户端，但不能新增或修改。
 
 ### Back-Channel Logout
 

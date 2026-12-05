@@ -123,6 +123,31 @@ pub async fn managing_authority(pool: &PgPool, user_id: Uuid) -> AppResult<Optio
     }))
 }
 
+/// Whether the account's username is its own although a directory links it.
+///
+/// True when the link that owns the account's attributes carries the username
+/// exception (`directory_entries.skip_username`): an administrator decided the
+/// directory's username is not written for this account, so the local one is
+/// editable again — and stays as set, because the sync leaves the column
+/// alone. [`Authority::write_error`] answers for the authority as a whole and
+/// cannot see one link's exception, which is why this is a separate question.
+pub async fn username_locally_owned(pool: &PgPool, user_id: Uuid) -> AppResult<bool> {
+    let skip = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT e.skip_username
+        FROM directory_entries e
+        JOIN directory_sources s ON s.id = e.source_id
+        WHERE e.user_id = $1
+        ORDER BY s.priority ASC, s.code ASC
+        LIMIT 1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(skip.unwrap_or(false))
+}
+
 /// Releases disable claims that no live authority is backing any more, and the
 /// ownership of an authority that has been retired.
 ///

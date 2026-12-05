@@ -84,6 +84,19 @@ async fn request_reset(
             return Ok(Json(json!({ "ok": true })));
         }
 
+        // The same holds for an account SCIM manages. Its login address is the
+        // upstream's to re-point — one `PUT` moves it — so a reset link would
+        // hand the account to whoever holds the SCIM token, or whoever reads
+        // the new mailbox. The upstream owns the credential as well: it pushes
+        // a new one, or an administrator sets one.
+        if user.2 {
+            tracing::info!(
+                email = %user.1,
+                "password reset requested for a SCIM-managed account; nothing to reset"
+            );
+            return Ok(Json(json!({ "ok": true })));
+        }
+
         let token = random_token(32);
         let token_hash = sha256_hex(&token);
         let id = Uuid::new_v4();
@@ -222,9 +235,15 @@ async fn confirm_reset(
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn find_user_by_email(state: &AppState, email: &str) -> AppResult<Option<(Uuid, String)>> {
-    let row: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, email FROM users WHERE (email = $1 OR username = $1) AND status = 'active'",
+/// The active account answering to `email` (as address or username): its id,
+/// the address a link would go to, and whether SCIM manages the account.
+async fn find_user_by_email(
+    state: &AppState,
+    email: &str,
+) -> AppResult<Option<(Uuid, String, bool)>> {
+    let row: Option<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT id, email, scim_managed FROM users \
+         WHERE (email = $1 OR username = $1) AND status = 'active'",
     )
     .bind(email)
     .fetch_optional(&state.pool)

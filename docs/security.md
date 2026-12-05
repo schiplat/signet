@@ -63,9 +63,17 @@ application layer** rather than stored in plaintext:
 ### 2.1 Login brute-force protection
 - After `SIGNET_MAX_LOGIN_ATTEMPTS` consecutive wrong passwords (default 5) the
   account locks for `SIGNET_LOCKOUT_MINUTES` (default 15).
+- **The attempt is claimed before the password is checked.** One conditional
+  update admits a sign-in only while the account is unlocked and under its
+  budget, so at most `SIGNET_MAX_LOGIN_ATTEMPTS` passwords are verified per
+  lockout window — however many requests arrive at once, and from however many
+  addresses. Verifying first and counting afterwards let a burst of concurrent
+  guesses all be checked.
+- While the lock holds nothing is verified: the right password is refused with
+  the remaining wait, and a wrong one does not extend the lock.
 - Fields: `users.failed_login_attempts`, `users.locked_until`.
-- Failures are audited as `auth.login_failed`; a locked account gets an explicit
-  message.
+- Failures are audited as `auth.login_failed`; the attempt that fills the
+  budget gets an explicit "account locked" message.
 - A successful login resets the counter.
 
 ### 2.2 Password policy
@@ -108,6 +116,10 @@ application layer** rather than stored in plaintext:
 - The link is delivered over SMTP; without SMTP the request returns 503 (dev can
   use `SIGNET_DEV_LOG_LINKS` to log links). Unknown addresses still report
   success, to prevent enumeration.
+- **Directory-managed and SCIM-managed accounts are skipped silently.** Their
+  login address is the upstream's to change, so a link would reach whoever the
+  upstream points it at; the upstream owns the credential too (it pushes a new
+  one, or an administrator sets one).
 - `POST /api/v1/password-reset/confirm` validates the token, applies the password
   policy, consumes it and revokes every session.
 

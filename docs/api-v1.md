@@ -193,7 +193,10 @@ A successful sign-in writes `auth.login` and records the **client IP**
 
 - After `SIGNET_MAX_LOGIN_ATTEMPTS` consecutive wrong passwords (default 5) the
   account locks for `SIGNET_LOCKOUT_MINUTES` (default 15); failures write
-  `auth.login_failed`.
+  `auth.login_failed`. The attempt is claimed **before** the password is
+  checked, so at most that many passwords are verified per lockout window
+  however many requests arrive at once; while the lock holds nothing is
+  verified and the answer is the remaining wait.
 - Strength: `SIGNET_PASSWORD_MIN_LENGTH` (default 10) plus upper/lower case and a
   digit.
 - History: a new password may not match the most recent
@@ -250,7 +253,7 @@ Staff (admin / manager); deletion and some operations are admin-only.
 | `POST` | `/api/v1/admin/users/{id}/disable` | Freeze |
 | `POST` | `/api/v1/admin/users/{id}/enable` | Unfreeze |
 | `POST` | `/api/v1/admin/users/batch-disable` | Batch freeze `{ "ids": [] }` |
-| `POST` | `/api/v1/admin/users/import` | **admin** bulk import `{ users: [...], update?: bool, dry_run?: bool }`, ≤1000 rows; per-row validation, row errors do not abort the batch; `update=true` updates existing profiles (**never passwords**); `dry_run=true` validates everything and returns the same classification as a real run (plus `dry_run: true`), **writing nothing and auditing nothing** (response carries `created/updated/skipped/errors`); a real import audits `user.create` per row plus one `user.import` summary |
+| `POST` | `/api/v1/admin/users/import` | **admin** bulk import `{ users: [...], update?: bool, dry_run?: bool }`, ≤1000 rows; per-row validation, row errors do not abort the batch; `update=true` updates existing profiles (**never passwords**); a row that would demote the last active administrator is reported as that row's error, in a dry run too; `dry_run=true` validates everything and returns the same classification as a real run (plus `dry_run: true`), **writing nothing and auditing nothing** (response carries `created/updated/skipped/errors`); a real import audits `user.create` per row plus one `user.import` summary |
 | `GET` | `/api/v1/admin/users/export` | **staff** user CSV (email/username/display name/role/status/groups/phone, formula-neutralised); supports the same `group_id` / `include_descendants` filters as the list |
 | `POST` | `/api/v1/admin/users/{id}/sessions/revoke` | Force all of that user's sessions out |
 | `GET` | `/api/v1/admin/users/{id}/apps` | **staff**: the platforms this user can sign into - one row per granted consent (`client_id`, `client_name`, `enabled`, `scopes`, `granted_at`), newest first. A disabled platform still lists (`enabled: false`): the grant exists, sign-in is refused. 404 for an unknown user |
@@ -321,7 +324,7 @@ audit event; after all succeed, all their sessions are revoked at once.
 |------|------|------|
 | `GET` | `/api/v1/admin/clients` | List |
 | `POST` | `/api/v1/admin/clients` | Register (the secret is returned once) |
-| `PUT` | `/api/v1/admin/clients/{id}` | Update redirect / scopes / **IP allowlist** (PKCE always enforces S256; no switch) |
+| `PUT` | `/api/v1/admin/clients/{id}` | Update redirect / scopes / **IP allowlist** (PKCE always enforces S256; no switch). `extra_claims` is **admin**-only to add or change (a manager may save the stored value unchanged), and names Signet sets itself are refused |
 | `DELETE` | `/api/v1/admin/clients/{id}` | **admin** delete |
 | `POST` | `/api/v1/admin/clients/{id}/disable\|enable` | Enable / disable |
 | `POST` | `/api/v1/admin/clients/{id}/rotate-secret` | Rotate the secret |
@@ -478,7 +481,7 @@ fall back to introspection or a short access-token TTL.
 
 | Method/path | Notes |
 |-----------|------|
-| `POST /api/v1/password-reset/request` | body `{ email }`; mints a 30-minute reset token and sends it over SMTP. **Returns 503 when SMTP is not configured** (Settings → Email relay or `SIGNET_SMTP_HOST`; development can set `SIGNET_DEV_LOG_LINKS` to log the link). An unknown email still returns `{ ok: true }` to prevent enumeration; a delivery failure returns 502 |
+| `POST /api/v1/password-reset/request` | body `{ email }`; mints a 30-minute reset token and sends it over SMTP. **Returns 503 when SMTP is not configured** (Settings → Email relay or `SIGNET_SMTP_HOST`; development can set `SIGNET_DEV_LOG_LINKS` to log the link). An unknown email still returns `{ ok: true }` to prevent enumeration; a delivery failure returns 502. Accounts a directory or SCIM manages are skipped the same way: their login address is the upstream's, so no link is minted |
 | `POST /api/v1/password-reset/confirm` | body `{ token, new_password }`; validates the token, applies the password policy, revokes every session |
 
 ### Self-service email change (requires a verified current email)

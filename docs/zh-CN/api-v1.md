@@ -166,7 +166,7 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
 
 ### 登录防爆破与密码策略
 
-- 连续密码错误达到 `SIGNET_MAX_LOGIN_ATTEMPTS`（默认 5）后锁定账号 `SIGNET_LOCKOUT_MINUTES`（默认 15）分钟；失败写审计 `auth.login_failed`。
+- 连续密码错误达到 `SIGNET_MAX_LOGIN_ATTEMPTS`（默认 5）后锁定账号 `SIGNET_LOCKOUT_MINUTES`（默认 15）分钟；失败写审计 `auth.login_failed`。尝试次数在**校验密码之前**预支，因此每个锁定窗口内最多校验这么多个密码，无论同时到达多少请求；锁定期间不校验任何密码，只返回剩余等待时间。
 - 密码强度：`SIGNET_PASSWORD_MIN_LENGTH`（默认 10）且需大小写字母 + 数字。
 - 历史复用：新密码不得与最近 `SIGNET_PASSWORD_HISTORY_SIZE`（默认 3）次历史相同。
 - 配置项均通过环境变量覆盖，见 `.env.example`。
@@ -220,7 +220,7 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
 | `POST` | `/api/v1/admin/users/{id}/disable` | 冻结 |
 | `POST` | `/api/v1/admin/users/{id}/enable` | 解冻 |
 | `POST` | `/api/v1/admin/users/batch-disable` | 批量冻结 `{ "ids": [] }` |
-| `POST` | `/api/v1/admin/users/import` | **admin** 批量导入 `{ users: [...], update?: bool, dry_run?: bool }`，≤1000 行；逐行校验、行级错误不中断批次；`update=true` 时更新已存在账号的资料（**不改密码**）；`dry_run=true` 时全量校验并返回与真实执行相同的分类结果（响应多一个 `dry_run: true` 字段），**不写任何数据、不写审计**（响应含 `created/updated/skipped/errors`）；真实导入每行写 `user.create` 审计，另写一条 `user.import` 汇总 |
+| `POST` | `/api/v1/admin/users/import` | **admin** 批量导入 `{ users: [...], update?: bool, dry_run?: bool }`，≤1000 行；逐行校验、行级错误不中断批次；`update=true` 时更新已存在账号的资料（**不改密码**）；会降级最后一个活跃管理员的那一行作为该行的错误返回，试跑（dry run）时同样如此；`dry_run=true` 时全量校验并返回与真实执行相同的分类结果（响应多一个 `dry_run: true` 字段），**不写任何数据、不写审计**（响应含 `created/updated/skipped/errors`）；真实导入每行写 `user.create` 审计，另写一条 `user.import` 汇总 |
 | `GET` | `/api/v1/admin/users/export` | **staff** 用户 CSV（邮箱/用户名/显示名/角色/状态/组/手机，公式中和）；支持与列表相同的 `group_id` / `include_descendants` 过滤 |
 | `POST` | `/api/v1/admin/users/{id}/sessions/revoke` | 强制下线该用户全部会话 |
 | `GET` | `/api/v1/admin/users/{id}/apps` | **staff**：该用户可登录的平台——每条授权一行（`client_id`、`client_name`、`enabled`、`scopes`、`granted_at`），按授权时间倒序。平台被禁用仍会列出（`enabled: false`）：授权还在，只是登录被拒。未知用户 404 |
@@ -266,7 +266,7 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
 |------|------|------|
 | `GET` | `/api/v1/admin/clients` | 列表 |
 | `POST` | `/api/v1/admin/clients` | 注册（secret 仅返回一次） |
-| `PUT` | `/api/v1/admin/clients/{id}` | 更新 redirect / scopes / **IP 白名单**（PKCE 已无开关，始终强制 S256） |
+| `PUT` | `/api/v1/admin/clients/{id}` | 更新 redirect / scopes / **IP 白名单**（PKCE 已无开关，始终强制 S256）。`extra_claims` 仅 **admin** 可新增或修改（manager 可以原样保存既有值），Signet 自己设置的声明名会被拒绝 |
 | `DELETE` | `/api/v1/admin/clients/{id}` | **admin** 删除 |
 | `POST` | `/api/v1/admin/clients/{id}/disable\|enable` | 启停 |
 | `POST` | `/api/v1/admin/clients/{id}/rotate-secret` | 轮换 secret |
@@ -361,7 +361,7 @@ manager 仅见允许的 action 白名单；`user.delete` / `client.delete` / `mf
 
 | 方法/路径 | 说明 |
 |-----------|------|
-| `POST /api/v1/password-reset/request` | body `{ email }`；生成 30 分钟有效的重置 token 并经 SMTP 发送。**SMTP 未配置时返回 503**（后台 Settings → Email relay 或 `SIGNET_SMTP_HOST`；开发态可开 `SIGNET_DEV_LOG_LINKS` 把链接打到日志）。邮箱不存在仍返回 `{ ok: true }` 防枚举；投递失败返回 502 |
+| `POST /api/v1/password-reset/request` | body `{ email }`；生成 30 分钟有效的重置 token 并经 SMTP 发送。**SMTP 未配置时返回 503**（后台 Settings → Email relay 或 `SIGNET_SMTP_HOST`；开发态可开 `SIGNET_DEV_LOG_LINKS` 把链接打到日志）。邮箱不存在仍返回 `{ ok: true }` 防枚举；投递失败返回 502。目录托管或 SCIM 托管的账号同样被跳过：它们的登录邮箱归上游所有，因此不会生成链接 |
 | `POST /api/v1/password-reset/confirm` | body `{ token, new_password }`；校验 token、应用密码策略、吊销全部会话 |
 
 ### 自助换邮箱（需已验证当前邮箱）

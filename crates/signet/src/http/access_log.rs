@@ -111,10 +111,7 @@ fn decode_query(raw: &str) -> String {
             let (k, v) = pair.split_once('=')?;
             let k = urlencoding::decode(k).ok()?;
             let v = urlencoding::decode(v).ok()?;
-            if REDACTED_QUERY_KEYS
-                .iter()
-                .any(|r| k.eq_ignore_ascii_case(r))
-            {
+            if is_credential_key(&k) {
                 Some(format!("{k}=[redacted]"))
             } else {
                 Some(format!("{k}={v}"))
@@ -126,4 +123,49 @@ fn decode_query(raw: &str) -> String {
 
 /// Query parameters whose values are one-time credentials; redacted in access
 /// logs. Matched case-insensitively.
-const REDACTED_QUERY_KEYS: &[&str] = &["token", "code", "code_verifier"];
+///
+/// `id_token_hint` is the exception to "one-time": GET logout requires it, so
+/// without the redaction every RP-initiated logout wrote a complete ID token —
+/// `sub`, email, groups, phone — into the INFO access log and the trace span.
+const REDACTED_QUERY_KEYS: &[&str] = &["token", "code", "code_verifier", "id_token_hint"];
+
+/// True for a parameter that carries a credential. The list names the known
+/// keys; the suffix rule catches any other token-bearing parameter a future
+/// endpoint might add (`access_token`, `logout_token`, …) before it leaks.
+fn is_credential_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    REDACTED_QUERY_KEYS.contains(&key.as_str())
+        || key.ends_with("token")
+        || key.ends_with("token_hint")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_query;
+
+    #[test]
+    fn credentials_in_the_query_are_redacted() {
+        let out = decode_query(
+            "id_token_hint=eyJhbGciOi.payload.sig&client_id=demo-app&post_logout_redirect_uri=https%3A%2F%2Fapp.example%2Fdone&token=abc&code=xyz&code_verifier=v",
+        );
+        assert!(out.contains("id_token_hint=[redacted]"));
+        assert!(!out.contains("eyJhbGciOi"));
+        assert!(out.contains("client_id=demo-app"));
+        assert!(out.contains("post_logout_redirect_uri=https://app.example/done"));
+        assert!(out.contains("token=[redacted]"));
+        assert!(out.contains("code=[redacted]"));
+        assert!(out.contains("code_verifier=[redacted]"));
+    }
+
+    #[test]
+    fn token_named_parameters_are_redacted_by_suffix() {
+        let out = decode_query("ACCESS_TOKEN=a&logout_token=b&ID_TOKEN_HINT=c&resetToken=d");
+        assert_eq!(out, "ACCESS_TOKEN=[redacted]&logout_token=[redacted]&ID_TOKEN_HINT=[redacted]&resetToken=[redacted]");
+    }
+
+    #[test]
+    fn ordinary_parameters_stay_readable() {
+        let out = decode_query("client_id=demo-app&scope=openid%20profile&state=s1");
+        assert_eq!(out, "client_id=demo-app&scope=openid profile&state=s1");
+    }
+}

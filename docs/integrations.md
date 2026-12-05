@@ -322,6 +322,14 @@ curl -s -X PATCH "$ISSUER/scim/v2/Groups/grp-001" -H "$AUTH" -H "$JSON" \
   `scim.group.*`, …); the actor is empty (a machine credential).
 - Created users are always `member` (not admin/manager); there is no public
   registration.
+- **A staff account is outside SCIM's authority.** `PUT`, `PATCH` and `DELETE`
+  on an administrator or manager answer **403** unless SCIM provisioned the
+  account itself (or already managed it before it was promoted) — the bearer
+  token pushes users, it does not confer Signet administration. Adopting a
+  plain local account by writing to it still works.
+- **A write that would disable the last active administrator is refused**
+  (**400**), for the same reason the admin API refuses: `/setup` re-opens when
+  no active administrator is left.
 - **Group PATCH currently supports adding members only** (appending a user UUID);
   the `op`-based remove/replace semantics are not implemented. Deleting a group
   removes its members from `users.groups[]`.

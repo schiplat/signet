@@ -59,7 +59,7 @@ pub async fn consent(
         return Err(AppError::bad_request("redirect_uri not allowed"));
     }
 
-    let scope = crate::oidc::normalize_scope(body.scope.as_deref().unwrap_or("openid"));
+    let scope = crate::oidc::request_scope(body.scope.as_deref(), "openid")?;
     crate::oidc::validate_client_scope(&scope, &client.scopes)?;
 
     if !body.allow {

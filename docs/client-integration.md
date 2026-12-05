@@ -194,7 +194,7 @@ GET {issuer}/oauth/authorize
 | `response_type` | Must be `code` |
 | `client_id` | Registered and enabled |
 | `redirect_uri` | **Exactly** the registered value |
-| `scope` | Must include `openid` and be a **subset** of the client's registered scopes (escalation is refused) |
+| `scope` | Must include `openid` and be a **subset** of the client's registered scopes (escalation is refused); at most 1024 bytes |
 | `state` | **Required** (OIDC Core) against login CSRF; returned unchanged on the callback |
 | `nonce` | Recommended; written into the `id_token` |
 | `prompt` | Optional: `none` (no UI; an error when not signed in or not authorized), `login` (force re-authentication), `consent` (force re-consent) |
@@ -541,8 +541,9 @@ while the frontend only requires a sign-in).
 
 ### Client-defined claims
 
-**Extra claims** (a JSON object) under Dashboard → Clients merge into that
-client's `id_token`, `access_token` and `/oauth/userinfo`:
+**Extra claims** (a JSON object, the `extra_claims` field of
+`POST` / `PUT /api/v1/admin/clients`) merge into that client's `id_token`,
+`access_token` and `/oauth/userinfo`:
 
 ```json
 { "team": "infra", "employee_id": "$username" }
@@ -552,6 +553,15 @@ client's `id_token`, `access_token` and `/oauth/userinfo`:
 when a value cannot be resolved the **issuance is aborted** (no token with a
 missing claim is produced, so the RP never silently receives an empty value).
 M2M tokens have no user, so only literals remain.
+
+A client-defined claim **adds to a token and never restates it**. The names
+Signet sets itself are refused when a client is saved, and skipped if one is
+already stored: `iss`, `sub`, `aud`, `azp`, `exp`, `iat`, `nbf`, `auth_time`,
+`nonce`, `at_hash`, `c_hash`, `jti`, `sid`, `token_use`, `scope`, `email`,
+`email_verified`, `name`, `preferred_username`, `groups`, `phone_number` and
+`phone_number_verified`. Changing a client's extra claims is an administrator
+action: a manager may save a client that carries them, but cannot add or alter
+them.
 
 ### Back-channel logout
 
