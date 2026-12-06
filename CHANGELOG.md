@@ -87,6 +87,18 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
   the new `POST /api/v1/admin/users/{id}/password-reset` (a one-time link the
   owner sets their own password through).
 
+### Breaking
+
+- **The webhook signature now covers a timestamp and the event id.** Generic
+  webhooks sign `t=<ts>.id=<event_id>.<body>` and send
+  `x-signet-signature: sha256=t=<ts>,id=<event_id>,v1=<hex>` plus an
+  `x-signet-timestamp` header — receivers verify the signed timestamp against
+  their own replay window. Receivers of the old scheme must update their
+  verification (see integrations.md §2.3).
+- **A webhook whose configured secret cannot be decrypted fails delivery**
+  instead of sending unsigned — a configured channel is authenticated, and
+  silently downgrading trained receivers to accept forgeries.
+
 ### Added
 
 - **The first-password rule** (decided with the admin model): an account's
@@ -109,6 +121,25 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
   administrator targets: mints a one-time link, mails it when SMTP is
   configured, and returns it to the acting administrator when it is not
   (audited as `user.password_reset_triggered`).
+- **Introspection and userinfo are revocation-aware.** `active` flips to
+  false — and userinfo answers 401 — when the issuing client is disabled, or
+  when the owning user's password changed after the token was issued.
+- **TOTP verification carries an account-level budget**: wrong codes
+  accumulate across challenges (migration `047`), ten lock TOTP verification
+  for 15 minutes, and a successful verification resets the count — re-login
+  no longer buys a fresh guessing budget.
+- **Adding a passkey requires step-up**: accounts with a local password
+  confirm it, passwordless TOTP accounts verify a code (a fresh SSO account
+  with neither stays session-gated). Enrollment and removal notify the
+  account's address, and an admin MFA reset removes passkeys too.
+- **Changing the login email requires step-up** (current password, or TOTP
+  for passwordless accounts) and notifies the OLD address — the one mailbox
+  a hijacker provably does not control.
+- **Import rows merge instead of blanking**: an omitted field keeps the
+  stored value (an update-mode import no longer blanks groups, phones and
+  roles through absent fields), an imported password is temporary under the
+  first-password rule, updated rows carry a per-row `user.update` audit
+  event, and a malformed phone aborts the row instead of the whole loop.
 - **The Overview setup guide gains an advisory "second administrator" step** —
   with setup being one-shot, a second admin is the recovery path if the first
   is lost.

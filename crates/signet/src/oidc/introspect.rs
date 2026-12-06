@@ -84,16 +84,43 @@ pub async fn introspect(
         return Ok(inactive());
     }
 
+    // The issuing client must still be enabled: introspection is the one
+    // answer a resource server can get between "the client's secret leaked"
+    // and "every token it holds expires naturally". (`load_client` already
+    // refuses a disabled CALLER; this is about the token's AUDIENCE.)
+    let client_enabled: Option<bool> =
+        sqlx::query_scalar("SELECT enabled FROM client_apps WHERE client_id = $1")
+            .bind(&claims.aud)
+            .fetch_optional(&state.pool)
+            .await?;
+    if client_enabled != Some(true) {
+        return Ok(inactive());
+    }
+
     // A user token's subject must still exist and be active — the check local
     // JWT verification skips. A client-credentials token (sub == aud, both the
     // client id) has no user row; its client row was already checked when the
     // caller authenticated, and `load_client` refuses a disabled client.
+    //
+    // Beyond status: a password written AFTER this token was issued revokes
+    // the token retroactively — "the old one may be compromised" is the
+    // scenario every password write exists for. NULL `password_changed_at`
+    // (SSO/passwordless accounts, or a token minted before the column existed)
+    // skips the comparison; `iat` is the token's own claim, so a stolen token
+    // cannot argue its way past it.
     if claims.sub != claims.aud {
-        let active: Option<String> = sqlx::query_scalar("SELECT status FROM users WHERE sub = $1")
-            .bind(&claims.sub)
-            .fetch_optional(&state.pool)
-            .await?;
-        if active.as_deref() != Some("active") {
+        let row: Option<(String, chrono::DateTime<chrono::Utc>)> =
+            sqlx::query_as("SELECT status, password_changed_at FROM users WHERE sub = $1")
+                .bind(&claims.sub)
+                .fetch_optional(&state.pool)
+                .await?;
+        let Some((status, password_changed_at)) = row else {
+            return Ok(inactive());
+        };
+        if status != "active" {
+            return Ok(inactive());
+        }
+        if claims.iat < password_changed_at.timestamp() {
             return Ok(inactive());
         }
     }

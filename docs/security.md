@@ -232,6 +232,25 @@ application layer** rather than stored in plaintext:
   route. **SCIM passwords are the exception by delegation**: the upstream IdP
   owns that credential (`scim_managed`), so it is neither owner-set nor
   temporary — no change is forced.
+- **Introspection and userinfo are revocation-aware**: `active` flips to
+  false (and userinfo answers 401) when the issuing client is disabled, or
+  when the owning user's password was changed after the token was issued —
+  an RP that verifies locally now sees what an RP that introspects sees.
+- **TOTP verification carries an account-level budget**: wrong codes
+  accumulate across challenges; ten lock TOTP verification for 15 minutes
+  (a successful verification resets it). Re-login no longer buys a fresh
+  guessing budget.
+- **Adding a passkey requires step-up**: accounts with a local password
+  confirm it; passwordless TOTP accounts verify a code; enrollments and
+  removals notify the account's address; an admin MFA reset removes passkeys
+  too.
+- **Changing the login email requires step-up** (current password, or TOTP
+  for passwordless accounts) and notifies the OLD address — the one mailbox
+  a hijacker provably does not control.
+- **The import honors the rule and keeps what it is not given**: an imported
+  password is temporary, and omitted profile fields keep their stored
+  values (an update-mode import can no longer silently blank groups, phones
+  or demote via role defaulting).
 - The sign-in allowlist save refuses a list that would exclude **any active
   administrator** (previously only the acting one) — the one save nothing
   inside the product could undo.

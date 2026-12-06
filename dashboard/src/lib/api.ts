@@ -13,6 +13,8 @@ export type PublicUser = {
   must_change_password: boolean;
   email_verified: boolean;
   totp_enabled: boolean;
+  /** True when the account holds a local credential (SSO-only accounts have none). */
+  has_password: boolean;
   groups: string[];
   phone: string | null;
   /** First-create source (`sso_jit`, …). null = local/admin/SCIM/legacy. */
@@ -1473,10 +1475,17 @@ export async function listPasskeys() {
   return parseJson<Passkey[]>(res);
 }
 
-export async function passkeyRegisterStart() {
+export async function passkeyRegisterStart(body: {
+  /// Step-up: accounts with a local password must confirm it; passwordless
+  /// TOTP accounts send a code instead.
+  current_password?: string;
+  totp_code?: string;
+}) {
   const res = await fetch("/api/v1/me/passkeys/start", {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
     credentials: "include",
+    body: JSON.stringify(body),
   });
   return parseJson<{ token: string; challenge: Record<string, unknown> }>(res);
 }

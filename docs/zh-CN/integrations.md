@@ -148,18 +148,34 @@ curl -s -b /tmp/signet_cookies.txt "$ISSUER/api/v1/admin/webhooks/{id}/deliverie
 ### 2.3 generic：签名头
 
 - 头 `x-signet-event`：事件 `id`。
-- 头 `x-signet-signature`：`sha256=<hex>`，其中 `<hex> = HMAC-SHA256(key = secret, msg = 请求体原始字节)`。
+- 头 `x-signet-timestamp`：Unix 秒，Signet 签名负载的时间。
+- 头 `x-signet-signature`：`sha256=t=<ts>,id=<event_id>,v1=<hex>`，其中
+  `<hex> = HMAC-SHA256(key = secret, msg = "t=<ts>.id=<event_id>.<请求体原始字节>")`。
+
+时间戳在签名消息之内，重放窗口由接收端自行决定（例如拒绝签名时间早于
+5 分钟的负载）；事件 id 把签名绑定到具体投递，签名覆盖的就是发出的字节。
 
 接收端验签示例（Python）：
 
 ```python
-import hashlib, hmac
+import hashlib, hmac, time
 
-body = request.data
-expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-sig = request.headers.get("x-signet-signature")  # "sha256=..."
-assert sig == f"sha256={expected}"
+sig_header = request.headers.get("x-signet-signature")  # "sha256=t=...,id=...,v1=..."
+fields = dict(p.split("=", 1) for p in sig_header.removeprefix("sha256=").split(","))
+ts, event_id, v1 = fields["t"], fields["id"], fields["v1"]
+
+# 重放窗口由接收端决定。
+assert abs(time.time() - int(ts)) < 300
+
+signed = f"t={ts}.id={event_id}.".encode() + request.data
+expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+assert hmac.compare_digest(v1, expected)
+assert hmac.compare_digest(event_id, request.headers.get("x-signet-event", ""))
 ```
+
+webhook 配置的 secret 无法解密（Signet 侧更换过 `encryption.key`）时，投递
+**直接失败**而不是降级为不签名——已配置的通道就是已认证的通道，无法验签的
+负载应当被拒绝。
 
 ### 2.4 feishu：卡片 + 加签
 

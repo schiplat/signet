@@ -161,22 +161,40 @@ Both webhook kinds share one audit event:
 }
 ```
 
-### 2.3 generic: the signature header
+### 2.3 generic: the signature headers
 
 - Header `x-signet-event`: the event `id`.
-- Header `x-signet-signature`: `sha256=<hex>` where
-  `<hex> = HMAC-SHA256(key = secret, msg = raw request bytes)`.
+- Header `x-signet-timestamp`: Unix seconds, when Signet signed the payload.
+- Header `x-signet-signature`: `sha256=t=<ts>,id=<event_id>,v1=<hex>` where
+  `<hex> = HMAC-SHA256(key = secret, msg = "t=<ts>.id=<event_id>.<raw body>")`.
+
+The timestamp is inside the signed message, so receivers set their own replay
+window (reject anything whose signed timestamp is older than, say, 5 minutes)
+without Signet deciding it for them. The event id binds the signature to a
+specific delivery, and the raw bytes are signed as sent.
 
 Receiver-side verification (Python):
 
 ```python
-import hashlib, hmac
+import hashlib, hmac, time
 
-body = request.data
-expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-sig = request.headers.get("x-signet-signature")  # "sha256=..."
-assert hmac.compare_digest(sig, f"sha256={expected}")
+sig_header = request.headers.get("x-signet-signature")  # "sha256=t=...,id=...,v1=..."
+fields = dict(p.split("=", 1) for p in sig_header.removeprefix("sha256=").split(","))
+ts, event_id, v1 = fields["t"], fields["id"], fields["v1"]
+
+# Replay window, receiver-decided.
+assert abs(time.time() - int(ts)) < 300
+
+signed = f"t={ts}.id={event_id}.".encode() + request.data
+expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+assert hmac.compare_digest(v1, expected)
+assert hmac.compare_digest(event_id, request.headers.get("x-signet-event", ""))
 ```
+
+A webhook whose configured secret cannot be decrypted (a re-keyed
+`encryption.key` on the Signet side) FAILS delivery instead of sending
+unsigned — a configured channel is authenticated, and an unverifiable payload
+is worth rejecting, not training receivers to accept.
 
 ### 2.4 feishu: card plus signing
 

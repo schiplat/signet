@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 pub const USER_COLS: &str = "id, sub, email, username, display_name, password_hash, status, role, \
     mfa_required, must_change_password, totp_enabled, totp_secret, \
+    totp_fail_count, totp_fail_until, \
     signet_group_names(groups) AS groups, phone, \
     provisioned_via, local_disabled, directory_disabled, scim_disabled, scim_managed, \
     signet_group_names(directory_groups) AS directory_groups, \
@@ -424,6 +425,10 @@ pub struct User {
     pub email_verified: bool,
     pub totp_enabled: bool,
     pub totp_secret: Option<String>,
+    /// Accumulated wrong TOTP codes across challenges, and the lockout that
+    /// starts when the account-level budget is spent (migration `047`).
+    pub totp_fail_count: i32,
+    pub totp_fail_until: Option<DateTime<Utc>>,
     pub groups: Vec<String>,
     pub phone: Option<String>,
     /// How the account was first created (`sso_jit`, …). `None` = local/admin/SCIM/legacy.
@@ -496,6 +501,9 @@ pub struct PublicUser {
     /// for at creation).
     pub email_verified: bool,
     pub totp_enabled: bool,
+    /// True when the account holds a local password: the passkey-enrollment
+    /// step-up and the self password change both depend on this.
+    pub has_password: bool,
     pub groups: Vec<String>,
     pub phone: Option<String>,
     /// First-create source (`sso_jit`, …). `None` for local/admin/SCIM/legacy.
@@ -569,6 +577,7 @@ impl From<User> for PublicUser {
             must_change_password: u.must_change_password,
             email_verified: u.email_verified,
             totp_enabled: u.totp_enabled,
+            has_password: !u.password_hash.is_empty(),
             groups: u.groups,
             phone: u.phone,
             provisioned_via: u.provisioned_via,

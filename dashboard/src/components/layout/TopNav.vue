@@ -83,6 +83,8 @@ const sessionsBusy = ref(false);
 
 const passkeys = ref<Passkey[]>([]);
 const passkeyName = ref("");
+const passkeyStepUpPassword = ref("");
+const passkeyStepUpTotp = ref("");
 const passkeyLoading = ref(false);
 const passkeyBusy = ref(false);
 const passkeyErr = ref("");
@@ -318,7 +320,13 @@ async function registerPasskey() {
   passkeyErr.value = "";
   passkeyBusy.value = true;
   try {
-    await enrollPasskey(passkeyName.value.trim());
+    await enrollPasskey(passkeyName.value.trim(), {
+      currentPassword: passkeyStepUpPassword.value || undefined,
+      totpCode: passkeyStepUpTotp.value || undefined,
+    });
+    passkeyName.value = "";
+    passkeyStepUpPassword.value = "";
+    passkeyStepUpTotp.value = "";
     passkeyName.value = "";
     await loadPasskeys();
   } catch (e) {
@@ -1130,6 +1138,30 @@ onUnmounted(() => {
 
           <form class="space-y-3 border-t border-border/40 pt-4" @submit.prevent="registerPasskey">
             <label class="type-label block" :for="`${navId}-passkey-name`">Add a passkey</label>
+            <!-- Adding a passkey adds a login credential: the account confirms
+                 its current one first (password for local accounts, TOTP for
+                 passwordless accounts protected by it). -->
+            <div v-if="auth.user?.totp_enabled !== true && auth.user?.has_password === false">
+              <label class="type-label block" :for="`${navId}-passkey-totp`">TOTP code</label>
+              <input
+                :id="`${navId}-passkey-totp`"
+                v-model="passkeyStepUpTotp"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                class="field-input"
+                placeholder="123456"
+              />
+            </div>
+            <div v-else>
+              <label class="type-label block" :for="`${navId}-passkey-password`">Current password</label>
+              <input
+                :id="`${navId}-passkey-password`"
+                v-model="passkeyStepUpPassword"
+                type="password"
+                autocomplete="current-password"
+                class="field-input"
+              />
+            </div>
             <div class="flex gap-2">
               <input
                 :id="`${navId}-passkey-name`"

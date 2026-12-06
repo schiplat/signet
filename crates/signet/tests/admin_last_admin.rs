@@ -322,6 +322,9 @@ async fn an_import_cannot_demote_the_sole_admin() {
     let (admin, cookie) = common::admin_cookie(&state).await;
     let email = address_of(&state.pool, admin).await;
 
+    // (1) Role-less row: profile updates apply, the role survives. Under the
+    // merge semantics a row without a role keeps the stored role — it can
+    // never silently demote anyone.
     for dry_run in [true, false] {
         let request = Request::builder()
             .method("POST")
@@ -333,8 +336,57 @@ async fn an_import_cannot_demote_the_sole_admin() {
                 4242,
             ))))
             .body(Body::from(
-                json!({ "users": [{ "email": email }], "update": true, "dry_run": dry_run })
-                    .to_string(),
+                json!({
+                    "users": [{ "email": email, "display_name": "Kept Admin" }],
+                    "update": true,
+                    "dry_run": dry_run
+                })
+                .to_string(),
+            ))
+            .expect("build the request");
+        let response = common::admin_router(&state)
+            .oneshot(request)
+            .await
+            .expect("the admin router must answer");
+        let status = response.status();
+        let text = response
+            .into_body()
+            .collect()
+            .await
+            .expect("read the response body")
+            .to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&text).expect("a JSON body");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // The dry run classifies the row as "would update" too; it writes
+        // nothing, which the display-name assert after the loop covers.
+        let applied = body["updated"].as_array().unwrap().len();
+        assert_eq!(applied, 1, "classified as an update: {body}");
+        assert_eq!(
+            role_of(&state.pool, admin).await,
+            "admin",
+            "no change landed"
+        );
+    }
+
+    // (2) Explicit demotion of the sole administrator: refused per row, in a
+    // dry run too.
+    for dry_run in [true, false] {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/admin/users/import")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                4242,
+            ))))
+            .body(Body::from(
+                json!({
+                    "users": [{ "email": email, "role": "member" }],
+                    "update": true,
+                    "dry_run": dry_run
+                })
+                .to_string(),
             ))
             .expect("build the request");
         let response = common::admin_router(&state)
@@ -352,7 +404,7 @@ async fn an_import_cannot_demote_the_sole_admin() {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(
             body["updated"].as_array().unwrap().is_empty(),
-            "the row is not applied: {body}"
+            "the demotion is not applied: {body}"
         );
         let error = body["errors"][0]["error"]
             .as_str()

@@ -215,6 +215,9 @@ A successful sign-in writes `auth.login` and records the **client IP**
 
 ## 2. MFA
 
+Wrong TOTP codes accumulate across challenges; ten lock TOTP verification for
+15 minutes (a successful verification resets the count), so re-login does not
+buy a fresh guessing budget.
 See [mfa.md](./mfa.md).
 
 | Method | Path | Notes |
@@ -447,6 +450,10 @@ unaffected.
   `Authorization: Bearer <token>` or the form field `initial_access_token`
   (single-use, issued by an administrator). Returns `client_id`/`client_secret`.
 - `POST /oauth/introspect`: RFC 7662 token introspection. The client
+  `active` is additionally `false` when the issuing client is disabled, or when
+  the owning user's password changed after the token was issued (so an RP
+  verifying locally sees what an introspecting RP sees — userinfo answers 401
+  under the same conditions).
   authenticates with Basic or `client_id`+`client_secret`; body `{ token }`.
   Returns `{ active: bool, ... }`: `active=false` covers an invalid signature,
   expiry, **a disabled/deleted user** and a disabled client — semantics local JWT
@@ -497,7 +504,7 @@ fall back to introspection or a short access-token TTL.
 
 | Method/path | Notes |
 |-----------|------|
-| `POST /api/v1/me/email/change-request` | session; body `{ new_email }`. Validates the format, that it differs from the current one, the domain allowlist and that it is unused; mints a 30-minute single-use token delivered to the **new address** (through the outbox). When the current email has `email_verified=false` it returns 403 |
+| `POST` | `/api/v1/me/email/change-request` | session + step-up; body `{ new_email, current_password? , totp_code? }` — the account confirms its current credential (password, or TOTP for passwordless accounts; accounts with neither proceed on the session). Validates the format, that it differs from the current one, the domain allowlist and that it is unused; mints a 30-minute single-use token delivered to the **new address**; the OLD address is notified when the change lands. When the current email has `email_verified=false` it returns 403 |
 | `GET /api/v1/me/email/confirm?token=` | No sign-in needed (the link is the credential); single-use. Success → `302 /settings?email_changed=1`, expired → `302 /settings?email_error=expired`, taken → `302 /settings?email_error=taken`. On success it sets `email_verified=TRUE`, revokes every session and refresh token, and triggers back-channel logout |
 
 ### Public sign-up (off by default)
@@ -534,7 +541,7 @@ refusal.
 | Method/path | Auth | Notes |
 |-----------|------|------|
 | `GET /api/v1/me/passkeys` | session | List the current user's passkeys |
-| `POST /api/v1/me/passkeys/start` | session | Begin registration: `{ token, challenge }` |
+| `POST /api/v1/me/passkeys/start` | session + step-up | Begin registration: body `{ current_password? , totp_code? }` — accounts with a local password confirm it, passwordless TOTP accounts verify a code. Notifications go to the account's address on enroll/remove, and an admin MFA reset removes passkeys too |
 | `POST /api/v1/me/passkeys/finish` | session | Finish registration: body `{ token, name, credential }` |
 | `DELETE /api/v1/me/passkeys/{id}` | session | Delete a passkey |
 | `POST /api/v1/passkeys/start` | public | Begin sign-in: body `{ email }` |
