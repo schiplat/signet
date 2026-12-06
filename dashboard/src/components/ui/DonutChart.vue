@@ -91,7 +91,7 @@ function pctOf(item: NameCount): string {
 
     <div
       class="flex gap-4"
-      :class="layout === 'stacked' ? 'flex-col items-start' : 'items-center'"
+      :class="layout === 'stacked' ? 'flex-col items-center' : 'items-center'"
     >
       <div class="relative shrink-0">
         <svg
