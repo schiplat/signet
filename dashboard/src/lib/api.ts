@@ -556,7 +556,6 @@ export async function fetchBrandingSettings() {
   });
   return parseJson<{
     name: string;
-    overridden: boolean;
     env_fallback: string | null;
     logo_set: boolean;
     logo_url: string | null;
@@ -579,24 +578,6 @@ export async function removeBrandingLogo() {
     credentials: "include",
   });
   return parseJson<{ logo_set: boolean; logo_url: string | null }>(res);
-}
-
-export async function updateBrandingSettings(name: string) {
-  const res = await fetch("/api/v1/admin/settings/branding", {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ name }),
-  });
-  return parseJson<{ name: string; overridden: boolean }>(res);
-}
-
-export async function resetBrandingSettings() {
-  const res = await fetch("/api/v1/admin/settings/branding", {
-    method: "DELETE",
-    credentials: "include",
-  });
-  return parseJson<{ name: string; overridden: boolean }>(res);
 }
 
 // ── Groups / departments ─────────────────────────────────────────────────

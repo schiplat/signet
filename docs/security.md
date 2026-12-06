@@ -435,7 +435,7 @@ refresh tokens are SHA-256 hashed.
 | `SIGNET_WEBAUTHN_RP_ID` / `_ORIGIN` | derived | Relying-party ID/origin (a real domain in production) |
 | `SIGNET_CAPTCHA_PROVIDER` / `_SITE_KEY` / `_SECRET_KEY` | — | CAPTCHA (Turnstile or hCaptcha) on sign-in/reset; configurable under Settings → CAPTCHA (**DB > environment**, secret encrypted); enabled only when all three are present |
 | `SIGNET_CAPTCHA_VERIFY_URL` | — | siteverify endpoint override (self-hosted compatible service / tests) |
-| `SIGNET_BRAND_NAME` | `Signet` | Product name (sign-in/sidebar/title); Settings → Branding overrides it (DB > environment). The same page uploads a logo: PNG/JPEG/WebP only (**SVG refused**, to prevent same-origin script execution), magic-byte checked, ≤256 KiB, served from the public read-only `GET /api/v1/branding/logo` (`nosniff` + versioned immutable cache) |
+| `SIGNET_BRAND_NAME` | `Signet` | Product name (sign-in/sidebar/title); set at deploy time only — not editable in the dashboard. Settings → Branding uploads a logo: PNG/JPEG/WebP only (**SVG refused**, to prevent same-origin script execution), magic-byte checked, ≤256 KiB, served from the public read-only `GET /api/v1/branding/logo` (`nosniff` + versioned immutable cache) |
 
 The production container mounts the `signet_data` volume at `/app/data` (JWT and
 encryption keys); the `build/` vs `deploy/` split is in

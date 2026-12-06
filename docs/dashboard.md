@@ -159,9 +159,11 @@ same pane:
   back to an http environment/default. HSTS is sent whenever the issuer is
   https; Signet does not terminate TLS, so the reverse proxy in front of it
   should redirect plain http
-- **Branding**: the product name (the console, the title and mail) and the **logo
-  upload** (PNG/JPEG/WebP ≤256 KB, SVG refused; served from the sidebar and every
-  sign-in / reset / setup / consent page; without one, the product name's initials). A replaced logo gets a fresh versioned URL, so it applies without a hard
+- **Branding**: the **logo upload** (PNG/JPEG/WebP ≤256 KB, SVG refused; served from
+  the sidebar and every sign-in / reset / setup / consent page; without one, the
+  product name's initials). A replaced logo gets a fresh versioned URL, so it
+  applies without a hard refresh. The product name is not editable here: it comes
+  from the deployment (`SIGNET_BRAND_NAME`, default "Signet")
 - **Security**: the global **Require MFA for all users**
 - **Email domains**: the sign-in / provisioning domain allowlist (warns when saving
   would lock the acting administrator out)
