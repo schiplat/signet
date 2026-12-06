@@ -5,8 +5,9 @@ import type { NameCount } from "@/lib/api";
 
 /**
  * Donut chart (hand-rolled SVG, no chart lib).
- * Layout: section title on top, ring on the left, legend list on the right
- * (name = count · share). Ring and legend rows highlight together on hover.
+ * Layout: section title on top, then the ring beside the legend list
+ * (name = count · share) — or, with `layout="stacked"`, the ring above a
+ * full-width legend. Ring and legend rows highlight together on hover.
  */
 const props = defineProps<{
   title: string;
@@ -16,6 +17,8 @@ const props = defineProps<{
   colors?: Record<string, string>;
   /** Optional icon component per name (brand glyphs). */
   icons?: Record<string, unknown>;
+  /** `side` = legend beside the ring (default); `stacked` = legend below. */
+  layout?: "side" | "stacked";
 }>();
 
 const FALLBACK = [
@@ -86,7 +89,10 @@ function pctOf(item: NameCount): string {
       <h3 class="text-[13px] font-semibold tracking-tight">{{ title }}</h3>
     </div>
 
-    <div class="flex items-center gap-4">
+    <div
+      class="flex gap-4"
+      :class="layout === 'stacked' ? 'flex-col items-start' : 'items-center'"
+    >
       <div class="relative shrink-0">
         <svg
           :width="SIZE"
@@ -134,7 +140,10 @@ function pctOf(item: NameCount): string {
       </div>
 
       <!-- Legend rows: color dot + glyph + name, count and share right-aligned. -->
-      <ul class="min-w-0 flex-1 space-y-0.5">
+      <ul
+        class="min-w-0 space-y-0.5"
+        :class="layout === 'stacked' ? 'w-full self-stretch' : 'flex-1'"
+      >
         <li
           v-for="(item, i) in items"
           :key="item.name"

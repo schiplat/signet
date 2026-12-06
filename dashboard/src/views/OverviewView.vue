@@ -940,11 +940,12 @@ function formatShortTime(iso: string) {
           follow-up actions.
         </p>
       </div>
-      <div v-else class="grid gap-6 lg:grid-cols-[280px_1fr]">
+      <div v-else class="grid gap-6 lg:grid-cols-[320px_1fr]">
         <DonutChart
           title="Share by account"
           :icon="ShieldAlert"
           :items="failedItems"
+          layout="stacked"
         />
         <div class="overflow-x-auto">
           <table class="w-full text-left text-sm">
