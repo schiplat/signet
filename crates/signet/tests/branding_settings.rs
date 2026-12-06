@@ -186,6 +186,14 @@ async fn a_logo_uploads_serves_and_removes() {
         .await
         .expect("clear branding rows");
 
+    let audit_before: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs \
+         WHERE action IN ('settings.branding_logo_update', 'settings.branding_logo_remove')",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("count logo audit rows before the test");
+
     let (admin, cookie) = common::admin_cookie(&state).await;
     common::with_user(state.clone(), admin, move |state, _| async move {
         // 1. Upload a real PNG data URL.
@@ -253,7 +261,9 @@ async fn a_logo_uploads_serves_and_removes() {
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(public_branding(&state).await["logo_url"], Value::Null);
 
-        // 5. Audit trail.
+        // 5. Audit trail: the upload and the removal each record one event.
+        //    Counted as a delta so a dev database's older rows cannot make a
+        //    missing event look present.
         let events: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM audit_logs \
              WHERE action IN ('settings.branding_logo_update', 'settings.branding_logo_remove')",
@@ -261,7 +271,8 @@ async fn a_logo_uploads_serves_and_removes() {
         .fetch_one(&state.pool)
         .await
         .expect("count logo audit");
-        assert!(events >= 3, "{events} logo audit events");
+        let written = events - audit_before;
+        assert_eq!(written, 2, "{written} logo audit events from this test");
 
         sqlx::query("DELETE FROM app_settings WHERE key LIKE 'branding.%'")
             .execute(&state.pool)
