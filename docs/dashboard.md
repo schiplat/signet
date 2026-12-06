@@ -108,6 +108,10 @@ for that user, so it can no longer act for them.
 ### Clients
 
 - Create / Edit / Enable · Disable / Rotate secret. Delete is administrator-only
+- **Manager boundary**: rotating a secret, enabling/disabling, and changing
+  redirect targets, grants or the back-channel logout URI are administrator
+  actions — managers see those fields read-only and the row menu without
+  them. Name, scopes and the IP allowlist stay manager-editable
 - **Disabled** rows are visually marked
 - **Test drive**: an enabled client gets a one-click round trip over the built-in
   `{issuer}/oauth/test-callback/{client_id}` redirect URI — real authorize → sign-in

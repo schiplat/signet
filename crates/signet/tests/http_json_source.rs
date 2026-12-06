@@ -969,3 +969,145 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> std::io::Result<Req
         authorization,
     })
 }
+
+///// The second breaker shape: a listing that parses but whose entries are all
+/// unreadable (a mapping typo — `email_path` renamed upstream, say). Nothing
+/// enters the seen-set, so the absent-upstream pass disables every linked
+/// user while `scanned` looks healthy. That combination is refused, and
+/// `--force` is the deliberate way through. Both runs share one scoped
+/// source: the server serves its bodies in order, one per run.
+#[tokio::test]
+async fn an_all_skipped_listing_refuses_to_mass_disable() {
+    use signet::directory::engine::{self, SyncOptions, Trigger};
+
+    let Some(state) = common::state_with(|cfg| cfg.outbound_allow_private = true).await else {
+        return;
+    };
+    let server = TestServer::start(vec![
+        // Run 1: a healthy listing that provisions two linked users.
+        json!({"data": {"users": [
+            {"id": "u1", "email": "u1@ginsrc.test", "login": "u1", "name": "One"},
+            {"id": "u2", "email": "u2@ginsrc.test", "login": "u2", "name": "Two"},
+        ]}}),
+        // Run 2: the same ids, but the email attribute is gone — every entry
+        // is skipped, and both linked users would be "absent".
+        json!({"data": {"users": [
+            {"id": "u1", "login": "u1"},
+            {"id": "u2", "login": "u2"},
+        ]}}),
+        // Run 3 (--force): the same unreadable listing; the disables apply.
+        json!({"data": {"users": [
+            {"id": "u1", "login": "u1"},
+            {"id": "u2", "login": "u2"},
+        ]}}),
+    ])
+    .await;
+    let source = common::create_http_json_source(&state.pool, &server.url()).await;
+    common::scoped(state, source, move |state, source| async move {
+        engine::run_source(
+            &state,
+            &source.code,
+            Trigger::Manual,
+            None,
+            &SyncOptions::default(),
+        )
+        .await
+        .expect("the healthy run provisions");
+
+        let err = engine::run_source(
+            &state,
+            &source.code,
+            Trigger::Manual,
+            None,
+            &SyncOptions::default(),
+        )
+        .await
+        .expect_err("all-skipped with disables must refuse");
+        assert!(err.to_string().contains("skipped"), "{err}");
+
+        // `--force` is the deliberate way through: the disables apply.
+        let report = engine::run_source(
+            &state,
+            &source.code,
+            Trigger::Manual,
+            None,
+            &SyncOptions {
+                dry_run: false,
+                limit: None,
+                force: true,
+            },
+        )
+        .await
+        .expect("the forced run applies");
+        assert_eq!(report.counts.disabled, 2);
+    })
+    .await;
+}
+
+/// The third breaker shape: disabling more than half of the linked users.
+/// A genuine mass offboarding goes through `--force`, deliberately.
+#[tokio::test]
+async fn a_majority_disable_refuses_unless_forced() {
+    use signet::directory::engine::{self, SyncOptions, Trigger};
+
+    let Some(state) = common::state_with(|cfg| cfg.outbound_allow_private = true).await else {
+        return;
+    };
+    let server = TestServer::start(vec![
+        // Run 1: provision three linked users.
+        json!({"data": {"users": [
+            {"id": "u1", "email": "r1@ginsrc.test", "login": "r1", "name": "One"},
+            {"id": "u2", "email": "r2@ginsrc.test", "login": "r2", "name": "Two"},
+            {"id": "u3", "email": "r3@ginsrc.test", "login": "r3", "name": "Three"},
+        ]}}),
+        // Run 2: the upstream now lists only one of the three — two disables,
+        // one linked survivor, over the half threshold.
+        json!({"data": {"users": [
+            {"id": "u1", "email": "r1@ginsrc.test", "login": "r1", "name": "One"},
+        ]}}),
+        // Run 3 (--force): the same short listing; the disables apply.
+        json!({"data": {"users": [
+            {"id": "u1", "email": "r1@ginsrc.test", "login": "r1", "name": "One"},
+        ]}}),
+    ])
+    .await;
+    let source = common::create_http_json_source(&state.pool, &server.url()).await;
+    common::scoped(state, source, move |state, source| async move {
+        engine::run_source(
+            &state,
+            &source.code,
+            Trigger::Manual,
+            None,
+            &SyncOptions::default(),
+        )
+        .await
+        .expect("provision the three linked users");
+
+        let err = engine::run_source(
+            &state,
+            &source.code,
+            Trigger::Manual,
+            None,
+            &SyncOptions::default(),
+        )
+        .await
+        .expect_err("a majority disable must refuse");
+        assert!(err.to_string().contains("--force"), "{err}");
+
+        let report = engine::run_source(
+            &state,
+            &source.code,
+            Trigger::Manual,
+            None,
+            &SyncOptions {
+                dry_run: false,
+                limit: None,
+                force: true,
+            },
+        )
+        .await
+        .expect("the forced run applies the offboarding");
+        assert_eq!(report.counts.disabled, 2);
+    })
+    .await;
+}

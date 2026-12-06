@@ -140,10 +140,33 @@ pub async fn revoke_all_sessions(pool: &PgPool, user_id: Uuid) -> AppResult<u64>
 /// to drop the subject would also end the session the user is keeping.
 pub async fn revoke_all_sessions_notifying(state: &AppState, user_id: Uuid) -> AppResult<u64> {
     let revoked = revoke_all_sessions(&state.pool, user_id).await?;
+    // The account-wide funnel also retires admin API tokens: the funnel is
+    // reached by password change/reset, disable, email change and SCIM delete,
+    // and each of those is "the account's standing credentials are
+    // compromised or no longer belong to this person" — a PAT outliving them
+    // is a back door that survives the incident response.
+    crate::oidc::revoke_refresh_tokens_for_user(&state.pool, user_id).await?;
+    revoke_pat_tokens(&state.pool, user_id).await;
     if revoked > 0 {
         crate::oidc::fire_backchannel_logout(state, user_id).await;
     }
     Ok(revoked)
+}
+
+/// Revokes every admin API token of `user_id`. Fire-and-forget: a failure is
+/// logged, not propagated — the caller's primary revocation has already
+/// happened, and the tokens are inert for a disabled account either way.
+pub async fn revoke_pat_tokens(pool: &PgPool, user_id: Uuid) {
+    if let Err(e) = sqlx::query(
+        "UPDATE admin_api_tokens SET revoked_at = NOW() \
+         WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(user_id)
+    .execute(pool)
+    .await
+    {
+        tracing::error!(error = %e, %user_id, "failed to revoke admin API tokens");
+    }
 }
 
 /// [`revoke_all_sessions_notifying`] for a set of users, still in one
@@ -173,7 +196,12 @@ pub async fn revoke_sessions_for_notifying(
     Ok(notified)
 }
 
-/// Revokes every session of `user_id` except `keep`.
+/// Revokes every session of `user_id` except `keep`, and every delegated
+/// credential with them: refresh tokens and admin API tokens are bound to the
+/// account, not to a device, so "sign out everywhere else" that left tokens
+/// alive would kick the devices while their remembered apps kept minting
+/// access tokens. The kept session itself is untouched — its own apps re-mint
+/// transparently off the session cookie.
 ///
 /// For "sign out everywhere else": the caller has already proved it holds
 /// `keep`, and deleting that one too would sign the user out of the session
@@ -185,6 +213,8 @@ pub async fn revoke_other_sessions(pool: &PgPool, user_id: Uuid, keep: Uuid) -> 
         .bind(keep)
         .execute(pool)
         .await?;
+    crate::oidc::revoke_refresh_tokens_for_user(pool, user_id).await?;
+    revoke_pat_tokens(pool, user_id).await;
     Ok(res.rows_affected())
 }
 

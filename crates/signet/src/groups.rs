@@ -23,6 +23,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 pub fn router() -> Router<AppState> {
@@ -509,6 +510,22 @@ async fn add_members(
             "at most 500 members may be added in one request",
         ));
     }
+    // The group claim feeds downstream authorization, so membership edits obey
+    // the same role boundary as every other mutation of a person: a manager
+    // cannot add an administrator to a group (their own groups included —
+    // otherwise the boundary is a detour away from being self-service).
+    for user_id in &body.user_ids {
+        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("user not found"))?;
+        if !actor.can_mutate_role(&role) {
+            return Err(AppError::forbidden(format!(
+                "cannot modify this user's group membership (role: {role})"
+            )));
+        }
+    }
     let added = if body.user_ids.is_empty() {
         0
     } else {
@@ -558,6 +575,17 @@ async fn remove_member(
             "membership of this group is managed by SCIM or a directory source",
         ));
     }
+    // Same boundary as add_members: membership edits mutate a person's claims.
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::not_found("user not found"))?;
+    if !actor.can_mutate_role(&role) {
+        return Err(AppError::forbidden(format!(
+            "cannot modify this user's group membership (role: {role})"
+        )));
+    }
     let removed = sqlx::query(
         "UPDATE users SET groups = array_remove(groups, $2::uuid), updated_at = NOW() \
          WHERE id = $1 AND groups @> ARRAY[$2::uuid]",
@@ -596,4 +624,33 @@ async fn member_total(state: &AppState, group_id: Uuid) -> AppResult<i64> {
             .fetch_one(&state.pool)
             .await?,
     )
+}
+
+/// The name-shaped half of the membership boundary.
+///
+/// The membership endpoints refuse upstream-owned GROUPS, but the `groups`
+/// arrays on user create/update/import accept NAMES — and `signet_group_ids`
+/// resolves a name against any live group, upstream included. Without this
+/// check, a manager (or an import file) that cannot use the membership
+/// endpoint reaches the same result by writing the name into the array: the
+/// detour the array field was. Names that match nothing resolve into a fresh
+/// local group, which is the ordinary typo-and-go flow.
+pub async fn refuse_upstream_group_names(pool: &PgPool, names: &[String]) -> AppResult<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let owned: Vec<(String, String)> = sqlx::query_as(
+        "SELECT display_name, source FROM scim_groups \
+         WHERE display_name = ANY($1) AND deleted_at IS NULL AND source <> 'local'",
+    )
+    .bind(names)
+    .fetch_all(pool)
+    .await?;
+    if let Some((name, source)) = owned.first() {
+        return Err(AppError::bad_request(format!(
+            "group \"{name}\" is managed by {source}; membership of upstream-owned groups \
+             cannot be set locally"
+        )));
+    }
+    Ok(())
 }

@@ -80,6 +80,10 @@ pub struct SyncOptions {
     pub dry_run: bool,
     /// Stop after this many upstream entries. Implies no reconciliation.
     pub limit: Option<usize>,
+    /// Override the mass-disable circuit breakers. CLI-only (`--force`): the
+    /// dashboard trigger never sets it, so a mis-click cannot disable half the
+    /// directory. The intended flow is dry-run first, then `--force`.
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -361,29 +365,78 @@ async fn execute(
     // than no metric.
     crate::metrics::inc_directory_sync_run();
 
-    // ── Circuit breaker: refuse to reconcile against an empty upstream. ────
+    // ── Circuit breakers: refuse a reconciliation that reads like an outage. ──
     //
     // Everything loud already failed by here: a wrong `users_path`, a failed
-    // search, a truncated page walk. What can still reach this point is a
-    // *valid, empty* listing — an HR API rollout that returns `{"users": []}`,
-    // a `base_dn` typo that still resolves, a `user_filter` that stopped
-    // matching — and the absent-upstream pass would turn it into "disable every
-    // user this source manages", revoking their sessions. Save-time validation
-    // cannot catch a filter that stops matching later, so this is the only
-    // remaining checkpoint, and it is deliberately conservative: zero entries
-    // read with disables planned is never a legitimate reconciliation, because
-    // a source that truly emptied out is retired by disabling the *source*
-    // (which releases its claims, §4.2), not by letting the next tick disable
-    // everyone. A dry run skips this on purpose: the plan itself is the
-    // diagnostic a operator needs to see.
-    if counts.disabled > 0 && plan.scanned == 0 {
-        let e = AppError::upstream(format!(
-            "the upstream returned no users but the plan would disable {} linked \
-             user(s); refusing to apply. If the directory really emptied out, \
-             disable or delete the source — that releases its claims without a \
-             mass disable",
-            counts.disabled
-        ));
+    // search, a truncated page walk. What can still reach this point is an
+    // upstream whose listing *parses* but does not mean what it used to — and
+    // the absent-upstream pass turns any of those into "disable every user
+    // this source manages", revoking their sessions. Save-time validation
+    // cannot catch a filter or mapping that stops matching later, so this is
+    // the checkpoint. Three shapes are refused unless `force` is set:
+    //
+    // * **zero entries read with disables planned** — a source that truly
+    //   emptied out is retired by disabling the *source* (which releases its
+    //   claims, §4.2), never by letting a tick disable everyone;
+    // * **every entry read was skipped** — a mapping typo (say, a renamed
+    //   `email_path`) reads as "everyone left"; the disabled users come from
+    //   reconciliation against a seen-set that nothing entered;
+    // * **disabling more than half of the linked users** — a legitimate mass
+    //   offboarding exists, but it is a decision someone makes deliberately
+    //   (CLI `--force`, after a dry run), not a side effect of a scope change
+    //   nobody noticed.
+    //
+    // A dry run skips all of this on purpose: the plan itself is the
+    // diagnostic an operator needs to see.
+    let linked_users: i64 = if counts.disabled > 0 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM directory_entries WHERE source_id = $1")
+            .bind(row.id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let refusal: Option<(&'static str, String)> = if opts.force {
+        None
+    } else if counts.disabled > 0 && plan.scanned == 0 {
+        Some((
+            "empty_upstream_mass_disable",
+            format!(
+                "the upstream returned no users but the plan would disable {} linked \
+                 user(s); refusing to apply. If the directory really emptied out, \
+                 disable or delete the source — that releases its claims without a \
+                 mass disable",
+                counts.disabled
+            ),
+        ))
+    } else if counts.disabled > 0 && plan.scanned > 0 && counts.skipped >= plan.scanned {
+        Some((
+            "all_entries_skipped_mass_disable",
+            format!(
+                "every one of the {} entries the upstream returned was skipped as \
+                 unreadable, but the plan would disable {} linked user(s); refusing \
+                 to apply. That combination usually means a field mapping is wrong — \
+                 compare a dry run, or run the CLI with --force if this is genuinely \
+                 intended",
+                plan.scanned, counts.disabled
+            ),
+        ))
+    } else if counts.disabled > 0 && linked_users > 0 && counts.disabled * 2 > linked_users {
+        Some((
+            "mass_disable_ratio",
+            format!(
+                "the plan would disable {} of the {} user(s) this source links; refusing \
+                 to apply. If the mass offboarding is intended, check a dry run and run \
+                 the CLI with --force",
+                counts.disabled, linked_users
+            ),
+        ))
+    } else {
+        None
+    };
+    if let Some((reason, message)) = refusal {
+        let e = AppError::upstream(message);
         let elapsed_ms = started.elapsed().as_millis() as u64;
         if let Err(close_err) = model::finish_run(
             &state.pool,
@@ -412,7 +465,8 @@ async fn execute(
                 "status": "failed",
                 "scanned": plan.scanned,
                 "disabled": counts.disabled,
-                "refused": "empty_upstream_mass_disable",
+                "linked": linked_users,
+                "refused": reason,
                 "error": e.to_string(),
             }),
         )
@@ -421,8 +475,9 @@ async fn execute(
             source = %row.code,
             %run_id,
             disabled = counts.disabled,
+            %reason,
             error = %e,
-            "directory sync refused: empty upstream would mass-disable"
+            "directory sync refused: the plan reads like a mass disable"
         );
         return Err(e);
     }
@@ -1009,11 +1064,18 @@ async fn apply_disables(
     // Retire delegated refresh tokens with the sessions: a directory disable
     // must not leave OAuth clients minting tokens for departed workers. A
     // failure is logged, not fatal — the accounts are already `disabled`, so
-    // the tokens are dead in effect and the next sync retries.
+    // the tokens are dead in effect and the next sync retries. The relying
+    // parties are told too: a directory disable is an account-wide event,
+    // exactly like the admin disable it mirrors.
     for user_id in &ids {
         if let Err(e) = crate::oidc::revoke_refresh_tokens_for_user(&state.pool, *user_id).await {
             tracing::error!(error = %e, user_id = %user_id, "failed to revoke refresh tokens on directory disable");
         }
+        let state = state.clone();
+        let user_id = *user_id;
+        tokio::spawn(async move {
+            crate::oidc::fire_backchannel_logout(&state, user_id).await;
+        });
     }
 
     let events: Vec<AuditEvent> = held

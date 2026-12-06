@@ -184,12 +184,13 @@ async fn a_local_enable_does_not_release_an_upstream_claim() {
     .await;
 }
 
-/// Switching a source off through the admin API releases the claim it held.
-///
-/// Otherwise the account stays disabled with no authority left to release it,
-/// and — since an admin enable cannot override an upstream claim — no way back.
-/// Driven through the route rather than by calling the release directly, because
-/// what makes this work is that the handler calls it.
+/// Switching a source off through the admin API retires the claim it held —
+/// fail closed: the disable intent converts to `local_disabled`, so the
+/// account STAYS disabled and an administrator deliberately brings it back
+/// (reactivating a whole offboarded population is a decision, not a side
+/// effect of revoking a token). Driven through the route rather than by
+/// calling the release directly, because what makes this work is that the
+/// handler calls it.
 #[tokio::test]
 async fn disabling_a_source_releases_the_claim_it_held() {
     let Some(state) = common::state().await else {
@@ -220,9 +221,20 @@ async fn disabling_a_source_releases_the_claim_it_held() {
         .await;
         assert_eq!(status, StatusCode::OK, "the source should be switched off");
 
-        let (status, _, directory_disabled, _) = flags(&state.pool, held).await;
+        let (status, local_disabled, directory_disabled, _) = flags(&state.pool, held).await;
         assert!(!directory_disabled, "the retired source's claim must go");
-        assert_eq!(status, "active", "the account must be usable again");
+        assert!(local_disabled, "the disable intent converts to local");
+        assert_eq!(
+            status, "disabled",
+            "fail closed: the account stays disabled"
+        );
+
+        // The way back is an administrator enable, which now works for good:
+        // no live claim will re-lock the row.
+        let user = signet::admin::set_user_access(&state, held, signet::admin::UserAccess::Enabled)
+            .await
+            .expect("an admin enable recovers the account");
+        assert_eq!(user.status, "active");
 
         // Cleanup after the assertions, so a failure still tidies up.
         common::delete_user(&state.pool, held).await;
@@ -346,12 +358,16 @@ async fn a_claim_whose_links_are_gone_is_released_with_the_source() {
         let status = delete_source(&common::directory_router(&state), &cookie, &source.code).await;
         assert_eq!(status, StatusCode::OK, "the source should be deleted");
 
-        let (status, _, directory_disabled, _) = flags(&state.pool, stranded).await;
+        let (status, local_disabled, directory_disabled, _) = flags(&state.pool, stranded).await;
         assert!(
             !directory_disabled,
             "a claim no live source backs must go, however it got stranded"
         );
-        assert_eq!(status, "active", "the account must be usable again");
+        assert!(local_disabled, "the disable intent converts to local");
+        assert_eq!(
+            status, "disabled",
+            "fail closed: the account stays disabled"
+        );
 
         common::delete_user(&state.pool, stranded).await;
         common::delete_user(&state.pool, admin).await;
@@ -450,7 +466,9 @@ async fn revoking_the_scim_token_releases_the_claims_it_held() {
 
         let (status, _, _, scim_disabled) = flags(&state.pool, id).await;
         assert!(!scim_disabled, "the revoked authority's claim must go");
-        assert_eq!(status, "active", "and the account usable again");
+        // Fail closed: the disable intent converts to local, so the account
+        // stays disabled until an administrator deliberately enables it.
+        assert_eq!(status, "disabled", "and it stays that way by default");
 
         common::delete_user(&state.pool, admin).await;
     })

@@ -789,6 +789,11 @@ async fn change_password(
         None => crate::auth::session::revoke_all_sessions_notifying(&state, user.id).await?,
     };
     let revoked_tokens = crate::oidc::revoke_refresh_tokens_for_user(&state.pool, user.id).await?;
+    // Admin API tokens are standing credentials the old password authorized:
+    // the scenario here is "the old one may be compromised", and a PAT that
+    // outlives the change is a back door with no login at all. The current
+    // browser session stays, so re-minting is one Settings visit away.
+    crate::auth::session::revoke_pat_tokens(&state.pool, user.id).await;
 
     record(
         &state,

@@ -72,6 +72,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 
 ### Clients
 
+- **Manager 边界**：轮换密钥、启用/停用、修改 redirect 目标/grant/back-channel 登录 URI 均为管理员操作——manager 看到这些字段为只读，行菜单里也没有这些项。名称、scopes、IP 白名单仍可由 manager 编辑
 - 注册 / Edit / Enable·Disable / Rotate secret；Delete 仅 admin
 - **Register Client 只保留必填**：Client ID、Redirect URIs；其余（Post-logout URIs、Scopes、IP 白名单）收进 **Advanced options** 折叠。**IP 白名单默认关闭**（与 RFC 7591 动态注册一致），需要时再开，避免试用被 CIDR 拦住
 - 行内直接展示 **Test drive**、**Edit**；**Rotate secret / Disable·Enable / Delete** 收进行尾 `⋮` 菜单（菜单渲染到 body 并跟随滚动，避免被表格 overflow 裁切）

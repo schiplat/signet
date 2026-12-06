@@ -8,7 +8,48 @@ semantic versioning.
 
 The administrator lifecycle: setup opens once, recovery lives in the CLI, and
 administrators cannot take each other's credentials. The first-password rule
-applies to members, too.
+applies to members, too. The first tier of the operations-hardening backlog:
+mass-disable breakers for directory sync, fail-closed authority retirement, a
+unified credential teardown, PAT lifecycle rules, and the manager boundary.
+
+### Breaking
+
+- **Directory sync refuses mass disables.** Beyond the existing empty-upstream
+  refusal, a run is refused when every returned entry was skipped as unreadable
+  or when it would disable more than half of the source's linked users — a
+  mapping typo used to read as "everyone left the company". The CLI's
+  `--force` (after a dry run) is the deliberate way through; dashboard
+  triggers never bypass the breakers.
+- **Retiring an authority no longer reactivates the accounts it had disabled.**
+  Revoking the SCIM token or disabling a directory source converts the disable
+  claims into `local_disabled`: offboarded people stay offboarded until an
+  administrator enables them individually. (`tests/disable_flags.rs` pinned
+  the old re-enabling semantics; it now pins this one.)
+- **Admin API tokens die with the account's credentials.** The owner changing
+  their own password, an admin force sign-out, and every account-wide
+  revocation now revoke the owner's tokens; tokens default to a 90-day expiry
+  when `expires_in_days` is omitted; and a token cannot create tokens.
+- **The manager role loses the client takeover surface.** Rotating a secret,
+  enabling/disabling a client, and changing its redirect targets, grants or
+  back-channel logout URI are administrator actions; managers edit the
+  presentation fields (name, scopes, IP allowlist). Group membership edits
+  refuse administrator targets, and the `groups` arrays refuse upstream-owned
+  group names (previously reachable by writing the name even though the
+  membership endpoint refused).
+
+### Added
+
+- **Unified credential teardown.** The account-wide revocation funnel
+  (password change/reset, disable, email change, SCIM delete, admin MFA
+  reset, admin force sign-out) retires sessions, refresh tokens and admin API
+  tokens together, and a password write deletes any half-finished MFA
+  ceremony — closing the gaps where an old credential kept a challenge, a
+  delegated token, or a PAT alive after the response said "revoked".
+- **Directory disables notify the relying parties** (back-channel logout,
+  exactly like an admin disable), and a user DELETE notifies them too — the
+  notification targets are collected before the consents cascade away.
+- **`sync run --force`** overrides the directory-sync mass-disable circuit
+  breakers, deliberately; dashboard triggers never set it.
 
 ### Breaking
 

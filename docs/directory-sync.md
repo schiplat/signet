@@ -196,8 +196,17 @@ by hand (`DELETE /directory/sources/{code}` says so), and scanning by owner woul
 then find nobody to release, locking the account permanently. Scanning by
 liveness makes the system self-heal.
 
+**Release fails closed.** A released claim converts to `local_disabled`
+instead of reactivating the account: whoever the retired authority had
+offboarded stays offboarded until an administrator enables them individually
+(which now works, because no live claim will re-lock the row — that risk only
+existed while the authority lived). Revoking a token and reactivating a
+whole offboarded population are very different sizes of decision, and only
+the first happens by accident.
+
 > If an authority dies without releasing its intent, the account would stay locked
-> with no way out; scanning by liveness makes the system self-heal.
+> with no way out; scanning by liveness makes the system self-heal, and the
+> `local_disabled` conversion is the way back.
 > `tests/disable_flags.rs` pins the difference between rotation and revocation.
 
 ### 4.4 Upstream-managed markers: origin and ownership are separate
@@ -402,6 +411,21 @@ one — an operator reading "account disabled" at 3 a.m. must be able to tell
   `directory.user.disable_held` for that account (`detail.held =
   last_administrator`). The rest of the batch is disabled as planned: one
   protected account must not stall offboarding.
+- **Mass-disable circuit breakers.**
+- **Back-channel logout on directory disables**: every account a run disables
+  notifies its relying parties, exactly like an admin disable does.
+- **Mass-disable circuit breakers.** Beyond the existing "empty upstream"
+  refusal, a run is refused when every returned entry was skipped as
+  unreadable (a mapping typo reads as "everyone left"), or when the plan
+  disables more than half of the source's linked users. The refusal closes
+  the run as `failed` with a `refused` reason in the audit detail
+  (`all_entries_skipped_mass_disable` / `mass_disable_ratio`). The deliberate
+  way through is the CLI: check a dry run, then `sync run --force`.
+- **Disabling a source converts, not releases.** A run notifies the relying
+  parties of every account it disabled (back-channel logout, same as an admin
+  disable) — and when an authority is later retired, its disable claims
+  convert to `local_disabled` instead of reactivating the accounts: see
+  [security.md §2.10](./security.md).
 
 ### 6.4 Conflict handling
 

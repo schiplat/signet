@@ -225,23 +225,34 @@ async fn create_api_token(
     audit_ip: Option<Extension<AuditIp>>,
     Json(body): Json<CreateApiTokenBody>,
 ) -> AppResult<Json<Value>> {
+    // A token cannot mint tokens: the routes accept `Authorization: Bearer`
+    // only from admin API tokens, so a Bearer here means the caller IS a PAT —
+    // and a PAT that could issue fresh PATs would outlive its own revocation.
+    // Token creation is a signed-in, interactive action.
+    if headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim_start().starts_with("Bearer "))
+    {
+        return Err(AppError::forbidden(
+            "an API token cannot create API tokens; sign in to the dashboard and create it from the session",
+        ));
+    }
     let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     let name = body.name.trim();
     if name.is_empty() || name.len() > 100 {
         return Err(AppError::bad_request("name must be 1-100 characters"));
     }
-    let expires_at = body
-        .expires_in_days
-        .map(|days| {
-            if !(1..=3650).contains(&days) {
-                return Err(AppError::bad_request(
-                    "expires_in_days must be between 1 and 3650",
-                ));
-            }
-            Ok(chrono::Utc::now() + chrono::Duration::days(days))
-        })
-        .transpose()?;
+    // A bounded default: a token that never expires turns a leaked PAT into a
+    // permanent back door, and nobody rotates what has no deadline.
+    let expires_in_days = body.expires_in_days.unwrap_or(90);
+    if !(1..=3650).contains(&expires_in_days) {
+        return Err(AppError::bad_request(
+            "expires_in_days must be between 1 and 3650",
+        ));
+    }
+    let expires_at = chrono::Utc::now() + chrono::Duration::days(expires_in_days);
 
     let plaintext = format!("sgn_pat_{}", random_token(32));
     let hash = sha256_hex(&plaintext);
@@ -1317,6 +1328,7 @@ async fn create_user(
         None => String::new(),
     };
     let groups = body.groups.unwrap_or_default();
+    crate::groups::refuse_upstream_group_names(&state.pool, &groups).await?;
     let phone = normalize_phone(body.phone)?;
     if let Some(p) = &phone {
         if phone_exists(&state.pool, p, None).await? {
@@ -1671,6 +1683,7 @@ async fn update_user(
             .unwrap_or(target.must_change_password)
     };
     let groups = body.groups.clone().unwrap_or_else(|| target.groups.clone());
+    crate::groups::refuse_upstream_group_names(&state.pool, &groups).await?;
     let phone = if body.phone.is_some() {
         normalize_phone(body.phone)?
     } else {
@@ -1845,6 +1858,10 @@ async fn delete_user(
     if target.role == "admin" {
         admin_guard = Some(guard_last_admin(&state.pool, &[id]).await?);
     }
+    // The back-channel targets must be collected BEFORE the delete: it
+    // cascades the consents, so afterwards there is nothing left to query and
+    // the relying parties would never learn the subject is gone.
+    let backchannel_targets = crate::oidc::backchannel_targets(&state.pool, id).await;
     let query = sqlx::query("DELETE FROM users WHERE id = $1").bind(id);
     let res = match admin_guard.as_mut() {
         Some(tx) => query.execute(&mut **tx).await?,
@@ -1855,6 +1872,14 @@ async fn delete_user(
     }
     if res.rows_affected() == 0 {
         return Err(AppError::NotFound("user not found".into()));
+    }
+    if !backchannel_targets.is_empty() {
+        let state = state.clone();
+        let sub = target.sub.clone();
+        tokio::spawn(async move {
+            crate::oidc::fire_backchannel_logout_for_targets(&state, &sub, backchannel_targets)
+                .await;
+        });
     }
     record(
         &state,
@@ -2604,6 +2629,7 @@ async fn import_users(
             // Update-only profile fields; role honored, passwords untouched.
             let display_name = row.display_name.clone().unwrap_or_default();
             let groups = row.groups.clone().unwrap_or_default();
+            crate::groups::refuse_upstream_group_names(&state.pool, &groups).await?;
             let phone = normalize_phone(row.phone.clone())?;
             // `/setup` re-arms when the last active administrator goes, so a
             // row that would demote the only one is refused — the same answer
@@ -2735,6 +2761,7 @@ async fn import_users(
         let id = Uuid::new_v4();
         let sub = id.to_string();
         let groups = row.groups.clone().unwrap_or_default();
+        crate::groups::refuse_upstream_group_names(&state.pool, &groups).await?;
         let phone = normalize_phone(row.phone.clone())?;
         let mut new_user =
             crate::models::NewUser::new(id, &sub, &email, &display_name, &password_hash);
