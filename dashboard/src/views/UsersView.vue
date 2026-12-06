@@ -68,7 +68,7 @@ const props = withDefaults(
 const emit = defineEmits<{ membershipChanged: [] }>();
 
 const showCreate = ref(false);
-const editing = ref<PublicUser | null>(null);
+const editing = ref<AdminUser | null>(null);
 const creating = ref(false);
 const saving = ref(false);
 const searchQuery = ref("");
@@ -411,7 +411,7 @@ function openCreate() {
   showCreate.value = true;
 }
 
-function openEdit(u: PublicUser) {
+function openEdit(u: AdminUser) {
   editing.value = u;
   editEmail.value = u.email;
   editUsername.value = u.username ?? "";
@@ -1479,6 +1479,16 @@ async function onBatchDisable() {
             <div>
               <label :for="`${eu}-username`" class="mb-1 block text-[12px] font-medium">Username</label>
               <input :id="`${eu}-username`" v-model="editUsername" class="field-input" placeholder="Optional login name" />
+              <!-- The directory link carries a username exception (a separate
+                   account, or "keep current username"): this field is the way
+                   to end the blank state, and the sync will not overwrite it. -->
+              <p
+                v-if="editing?.directory_username_unmanaged"
+                class="type-meta mt-1 text-amber-700"
+              >
+                The directory does not manage this account's username — set it here when
+                wanted, and the sync leaves it alone.
+              </p>
               <p v-if="editUsernameCheckState === 'exists'" class="mt-1 text-[11px] text-red-500">
                 This username is already taken.
               </p>

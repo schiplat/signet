@@ -417,6 +417,24 @@ async function onCopyDetails(c: DirectoryConflict) {
           {{ statusLine(review) }} — undoing it lets you choose another.
         </p>
 
+        <!-- The separate consequences sit beside the link ones: either choice
+             is applied by the next run, and the account it creates is unlike a
+             linked one in ways the operator has to act on. -->
+        <div v-if="review.options.separate === null" class="notice notice-info mt-4 text-sm">
+          <p class="font-medium">A separate account starts without a username:</p>
+          <ul class="mt-1 list-inside list-disc">
+            <li>
+              The shared username stays with the existing account; this one signs in with
+              {{ review.entry_email }}
+            </li>
+            <li>
+              The directory never writes its username, so set one later on the Directory page
+              (Edit → Username) if it is wanted
+            </li>
+            <li>Its email, name and groups still follow the directory</li>
+          </ul>
+        </div>
+
         <div class="mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-border/40 pt-5">
           <button
             class="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
