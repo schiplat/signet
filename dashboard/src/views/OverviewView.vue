@@ -920,12 +920,10 @@ function formatShortTime(iso: string) {
     </section>
 
     <!-- Failed sign-ins: the accounts absorbing rejected passwords, with the
-         follow-up actions an incident needs. Appears only when there is
-         something to act on. -->
-    <section
-      v-if="failedLogins.length > 0"
-      class="surface-card px-5 py-6"
-    >
+         follow-up actions an incident needs. Always rendered for
+         administrators: an empty card is itself the signal ("nothing absorbing
+         rejected passwords right now"). -->
+    <section class="surface-card px-5 py-6">
       <div class="mb-4 flex items-center justify-between">
         <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
           <ShieldAlert class="h-4 w-4 text-amber-500" />
@@ -933,7 +931,16 @@ function formatShortTime(iso: string) {
         </h2>
         <span class="type-meta">Last 24 hours · by account</span>
       </div>
-      <div class="grid gap-6 lg:grid-cols-[280px_1fr]">
+      <div v-if="failedLogins.length === 0" class="py-8 text-center">
+        <p class="text-sm text-muted-foreground">
+          No failed sign-ins in the last 24 hours.
+        </p>
+        <p class="type-meta mt-1">
+          When rejected passwords land on an account, it shows up here with
+          follow-up actions.
+        </p>
+      </div>
+      <div v-else class="grid gap-6 lg:grid-cols-[280px_1fr]">
         <DonutChart
           title="Share by account"
           :icon="ShieldAlert"
