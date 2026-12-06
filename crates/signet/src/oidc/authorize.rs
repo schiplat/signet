@@ -389,5 +389,11 @@ fn authorize_query_string(q: &AuthorizeQuery, prompt: Option<&str>, scope: &str)
     if let Some(v) = &q.code_challenge_method {
         parts.push(format!("code_challenge_method={}", urlencoding::encode(v)));
     }
+    // max_age rides through the login hop: without it the return to authorize
+    // would evaluate a FRESH session against the original (stale) threshold
+    // only by accident — and after a consent detour the value was simply gone.
+    if let Some(v) = &q.max_age {
+        parts.push(format!("max_age={}", v));
+    }
     parts.join("&")
 }

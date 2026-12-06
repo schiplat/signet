@@ -21,6 +21,9 @@ pub struct ConsentBody {
     nonce: Option<String>,
     code_challenge: String,
     code_challenge_method: Option<String>,
+    /// Carried through so the return to authorize re-applies the original
+    /// freshness threshold (the consent page delays the code mint).
+    max_age: Option<i64>,
     allow: bool,
 }
 
@@ -132,6 +135,9 @@ fn consent_return_query(b: &ConsentBody, scope: &str) -> String {
     }
     if let Some(v) = &b.code_challenge_method {
         parts.push(format!("code_challenge_method={}", urlencoding::encode(v)));
+    }
+    if let Some(v) = &b.max_age {
+        parts.push(format!("max_age={}", v));
     }
     parts.join("&")
 }

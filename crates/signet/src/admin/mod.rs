@@ -18,7 +18,8 @@ use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::HeaderMap;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use serde::Deserialize;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -28,6 +29,7 @@ use uuid::Uuid;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/admin/stats", get(stats))
+        .route("/admin/stats/failed-logins", get(failed_login_stats))
         .route("/admin/users", get(list_users).post(create_user))
         .route("/admin/users/import", post(import_users))
         .route("/admin/users/export", get(export_users))
@@ -470,6 +472,72 @@ struct NameCount {
 #[derive(Debug, Deserialize)]
 struct StatsQuery {
     client_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FailedLoginsQuery {
+    /// Aggregation window in hours, 1-720. Default 24.
+    window_hours: Option<i32>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+struct FailedLoginAccount {
+    actor_user_id: Option<Uuid>,
+    actor_email: Option<String>,
+    attempts: i64,
+    distinct_ips: i64,
+    last_ip: Option<String>,
+    last_seen: DateTime<Utc>,
+}
+
+/// The failed-sign-in aggregation behind the Overview card: which accounts
+/// absorbed rejected passwords in the window, how many attempts, from how
+/// many distinct addresses. `auth.login_failed` already records every
+/// rejection with IP and UA - this is the group-by over it.
+async fn failed_login_stats(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<FailedLoginsQuery>,
+) -> AppResult<Json<Value>> {
+    require_staff_user(&state, &headers).await?;
+    let window_hours = q.window_hours.unwrap_or(24).clamp(1, 720);
+
+    let accounts: Vec<FailedLoginAccount> = sqlx::query_as(
+        r#"
+        SELECT actor_user_id,
+               actor_email,
+               COUNT(*)                          AS attempts,
+               COUNT(DISTINCT ip)                AS distinct_ips,
+               (ARRAY_AGG(ip ORDER BY created_at DESC))[1] AS last_ip,
+               MAX(created_at)                   AS last_seen
+        FROM audit_logs
+        WHERE action = 'auth.login_failed'
+          AND actor_user_id IS NOT NULL
+          AND created_at > NOW() - make_interval(hours => $1::int)
+        GROUP BY actor_user_id, actor_email
+        ORDER BY attempts DESC, last_seen DESC
+        LIMIT 10
+        "#,
+    )
+    .bind(window_hours)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs \
+         WHERE action = 'auth.login_failed' \
+           AND actor_user_id IS NOT NULL \
+           AND created_at > NOW() - make_interval(hours => $1::int)",
+    )
+    .bind(window_hours)
+    .fetch_one(&state.pool)
+    .await?;
+
+    Ok(Json(json!({
+        "window_hours": window_hours,
+        "total": total,
+        "accounts": accounts,
+    })))
 }
 
 async fn stats(

@@ -14,7 +14,55 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
 
 ### Breaking
 
-- **Directory sync refuses mass disables.** Beyond the existing empty-upstream
+- **The budget-filling login attempt answers with the ordinary failure**
+  instead of "account locked" — that message confirmed account existence to a
+  probing fifth request. The lock itself and the wait message during it are
+  unchanged.
+- **`/oauth/consent` re-checks the public sign-up switch at confirmation**
+  (previously only at request time), so disabling public sign-up closes the
+  whole funnel including links already in an inbox.
+- **The CAPTCHA gate fails closed when misconfigured**: a configured gate
+  whose settings cannot be read, whose provider is unknown, or whose site
+  key/secret is missing now returns 503 on the protected routes instead of
+  silently passing.
+- **Password reset requests are throttled per account** (3 per hour,
+  database-counted and replica-shared); a flood no longer buries the real
+  owner's inbox. The always-200 response is unchanged, so the throttle leaks
+  nothing.
+- **The audit and user CSV exports are capped at 50,000 rows** (bounded
+  memory, bounded file); the dashboard filters are the way to slice beyond
+  that.
+- **Pagination arithmetic is checked**: an overflowing `page` answers 400
+  instead of wrapping the offset or returning 500.
+- **`preferred_username` no longer falls back to the email**: with only the
+  `profile` scope, a user without a username simply omits the claim instead
+  of leaking the address.
+- **Refresh rotation is transactional**: the revoke and the successor insert
+  share one transaction, so a crash can no longer leave the old token revoked
+  with no live successor (which a retry would misread as token theft).
+- **Expired refresh tokens are swept** (revoked-and-expired only; reuse
+  detection is preserved for the rest).
+- **Token responses carry `Cache-Control: no-store`** (RFC 6749 §5.1).
+- **`max_age` rides through the sign-in and consent hops**, so the freshness
+  threshold applies to the code mint even when the user dwells on those pages.
+- **The group cycle check runs inside the move's transaction**, closing the
+  concurrent-move window where A-under-B and B-under-A could both pass.
+- **SCIM delete revokes on every request**, including IdP retries that arrive
+  after the flag flipped (the teardown is idempotent; the retry is exactly
+  when it may be needed).
+- **A stale directory-sync run unwedges after 15 minutes** (previously two
+  hours), and **`PUT /admin/directory/sources/{code}` with `enabled: false`
+  now releases the source's claims** exactly like `POST …/enabled` does.
+- **Directory sync refuses mass disables.**
+- **The directory-sync docs now state the deployment-side duty explicitly**:
+  the directory's own account-lockout policy owns password guessing for
+  bind-through accounts, and must actually be enabled — Signet's per-IP
+  limiter and CAPTCHA are IP-scoped brakes, not account-scoped ones.
+- **The `email_verified` semantics are documented**: the flag means "this
+  address is trusted" — set by proof (sign-up link, email-change
+  confirmation) or by vouching at creation (admin, SCIM, trusted upstream).
+  Creation-time vouching is deliberate: an unverified default would strand
+  vouched users behind the email-change 403 with no way to prove control. Beyond the existing empty-upstream
   refusal, a run is refused when every returned entry was skipped as unreadable
   or when it would disable more than half of the source's linked users — a
   mapping typo used to read as "everyone left the company". The CLI's
@@ -140,6 +188,16 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
   roles through absent fields), an imported password is temporary under the
   first-password rule, updated rows carry a per-row `user.update` audit
   event, and a malformed phone aborts the row instead of the whole loop.
+- **The Overview gains a Failed sign-ins card**: the accounts that absorbed
+  rejected passwords in the last 24 hours, as a share-by-account donut with a
+  per-account table (attempts, distinct IPs, last attempt) and follow-up
+  actions — revoke sessions, send a one-time reset link, freeze the account.
+  Data comes from the `auth.login_failed` audit trail, so nothing new is
+  recorded.
+- **The directory-conflict review dialog carries the full entry details** —
+  external id, DN and first/last seen beside the email/name/username —
+  instead of only what fits on the list row. Copy entry details includes
+  them.
 - **The Overview setup guide gains an advisory "second administrator" step** —
   with setup being one-shot, a second admin is the recovery path if the first
   is lost.

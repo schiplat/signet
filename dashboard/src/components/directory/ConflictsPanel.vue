@@ -359,6 +359,17 @@ async function onCopyDetails(c: DirectoryConflict) {
             <p v-if="review.entry_username" class="type-meta">
               Username {{ review.entry_username }}
             </p>
+            <p class="type-meta mt-2">
+              External id {{ review.external_id }}
+              <template v-if="review.external_dn">
+                <br />DN {{ review.external_dn }}
+              </template>
+            </p>
+            <p class="type-meta mt-2">
+              First seen {{ new Date(review.first_seen_at).toLocaleString() }}
+              <br />
+              Last seen {{ new Date(review.last_seen_at).toLocaleString() }}
+            </p>
           </div>
           <div class="surface-inset p-4">
             <p class="type-label mb-2">Already in Signet</p>

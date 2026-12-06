@@ -100,7 +100,14 @@ async fn load_group(state: &AppState, id: Uuid) -> AppResult<AdminGroup> {
 /// walk non-terminating and would hide the subtree from the root view. The
 /// database CHECK only stops the one-node cycle, so the deeper case is checked
 /// here, inside the same transaction as the move.
-async fn assert_no_cycle(state: &AppState, group: Uuid, parent: Uuid) -> AppResult<()> {
+/// Generic over the executor so the cycle check runs INSIDE the transaction
+/// the move commits on: two concurrent moves (A under B, B under A) must not
+/// both pass a check that read pre-move snapshots — autocommit statements
+/// here would allow the cycle the check exists to stop.
+async fn assert_no_cycle<'c, E>(executor: E, group: Uuid, parent: Uuid) -> AppResult<()>
+where
+    E: sqlx::PgExecutor<'c>,
+{
     if group == parent {
         return Err(AppError::bad_request("a group cannot be its own parent"));
     }
@@ -118,7 +125,7 @@ async fn assert_no_cycle(state: &AppState, group: Uuid, parent: Uuid) -> AppResu
     )
     .bind(group)
     .bind(parent)
-    .fetch_one(&state.pool)
+    .fetch_one(executor)
     .await?;
     if is_descendant {
         return Err(AppError::bad_request(
@@ -128,12 +135,15 @@ async fn assert_no_cycle(state: &AppState, group: Uuid, parent: Uuid) -> AppResu
     Ok(())
 }
 
-async fn require_live_parent(state: &AppState, parent: Uuid) -> AppResult<()> {
+async fn require_live_parent<'c, E>(executor: E, parent: Uuid) -> AppResult<()>
+where
+    E: sqlx::PgExecutor<'c>,
+{
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM scim_groups WHERE id = $1 AND deleted_at IS NULL)",
     )
     .bind(parent)
-    .fetch_one(&state.pool)
+    .fetch_one(executor)
     .await?;
     if !exists {
         return Err(AppError::bad_request("parent group not found"));
@@ -174,7 +184,7 @@ async fn create_group(
     let name = normalize_name(&body.name)?;
     let kind = parse_kind(body.kind.as_deref())?;
     if let Some(parent) = body.parent_id {
-        require_live_parent(&state, parent).await?;
+        require_live_parent(&state.pool, parent).await?;
     }
 
     let id = Uuid::new_v4();
@@ -265,11 +275,15 @@ async fn update_group(
         Some(raw) => parse_kind(Some(raw))?,
         None => before.kind.clone(),
     };
+    // The cycle check and the move share one transaction: concurrent moves
+    // (A under B, B under A) would otherwise both pass checks that read
+    // pre-move snapshots.
+    let mut tx = state.pool.begin().await?;
     let parent_id = if body.clear_parent {
         None
     } else if let Some(parent) = body.parent_id {
-        require_live_parent(&state, parent).await?;
-        assert_no_cycle(&state, id, parent).await?;
+        require_live_parent(&mut *tx, parent).await?;
+        assert_no_cycle(&mut *tx, id, parent).await?;
         Some(parent)
     } else {
         before.parent_id
@@ -286,7 +300,7 @@ async fn update_group(
     .bind(&name)
     .bind(&kind)
     .bind(parent_id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| match e {
         sqlx::Error::Database(db)
@@ -297,6 +311,7 @@ async fn update_group(
         other => AppError::from(other),
     })?
     .ok_or_else(|| AppError::NotFound("group not found".into()))?;
+    tx.commit().await?;
 
     // member_count from the RETURNING is a placeholder: the row just changed
     // metadata, not membership. Re-read it so the response matches the list.

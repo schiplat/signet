@@ -234,12 +234,13 @@ async fn login(
 
         // The attempt was claimed before the password was checked, so the
         // counter already includes it; this only decides whether it was the
-        // one that filled the budget.
+        // one that filled the budget. The budget-filling attempt gets the
+        // ORDINARY failure: "account locked" is spoken only to someone who
+        // already knows the address exists, and five generic failures answer
+        // the existence probe without confirming it.
         if attempt as i64 >= max_attempts {
             lock_account(&state.pool, user.id, state.rt().lockout_minutes).await?;
-            return Err(AppError::unauthorized(
-                "too many failed attempts, account locked",
-            ));
+            return Err(AppError::unauthorized(LOGIN_FAILED));
         }
         // The stamp used to move with the increment. Keep it moving on a
         // failure only, so that a successful sign-in does not read as an edit.
@@ -498,7 +499,9 @@ async fn my_activity(
 
     let page = q.page.unwrap_or(1).max(1);
     let page_size = q.page_size.unwrap_or(20).clamp(1, 100);
-    let offset = (page - 1) * page_size;
+    let offset = (page - 1)
+        .checked_mul(page_size)
+        .ok_or_else(|| AppError::bad_request("page is out of range"))?;
 
     let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE actor_user_id = $1")
         .bind(user.id)

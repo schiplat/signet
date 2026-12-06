@@ -77,6 +77,9 @@ async function submit(allow: boolean) {
         nonce: nonce || undefined,
         code_challenge: codeChallenge,
         code_challenge_method: codeChallengeMethod,
+        // Carried through so the return to authorize re-applies the original
+        // freshness threshold (the consent page delays the code mint).
+        max_age: q("max_age") ? Number(q("max_age")) : undefined,
         allow,
       }),
     });

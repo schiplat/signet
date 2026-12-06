@@ -51,10 +51,17 @@ pub async fn sweep_once(state: &AppState, retention_days: i64) -> anyhow::Result
 
     for (table, column) in EXPIRING_TABLES {
         // Postgres has no `DELETE ... LIMIT`; the bounded form deletes by the
-        // primary keys of one batch of expired rows.
+        // primary keys of one batch of expired rows. `refresh_tokens` is the
+        // one table with a second predicate (revoked), spelled in the pair's
+        // third element when present.
+        let extra = if *table == "refresh_tokens" {
+            " AND revoked_at IS NOT NULL"
+        } else {
+            ""
+        };
         let deleted = sqlx::query(&format!(
             "DELETE FROM {table} WHERE id IN \
-             (SELECT id FROM {table} WHERE {column} < NOW() LIMIT {BATCH})"
+             (SELECT id FROM {table} WHERE {column} < NOW(){extra} LIMIT {BATCH})"
         ))
         .execute(pool)
         .await?
@@ -108,6 +115,12 @@ const RETENTION_TABLES: &[(&str, &str, i32)] = &[
 const EXPIRING_TABLES: &[(&str, &str)] = &[
     ("sessions", "expires_at"),
     ("auth_codes", "expires_at"),
+    // Rotated refresh tokens pile up forever otherwise: every rotation
+    // inserts a row and revokes the parent, and only client/user deletion
+    // removed them. The sweep takes expired-and-revoked rows (an unexpired
+    // token is live by definition, and a revoked-but-unexpired one is kept
+    // until its natural death so reuse detection still answers).
+    ("refresh_tokens", "expires_at"),
     ("mfa_challenges", "expires_at"),
     ("password_reset_tokens", "expires_at"),
     ("registration_access_tokens", "expires_at"),

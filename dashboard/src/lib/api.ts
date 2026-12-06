@@ -1083,6 +1083,29 @@ export type AdminStats = {
   scope: { client_id: string | null };
 };
 
+export type FailedLoginAccount = {
+  actor_user_id: string | null;
+  actor_email: string | null;
+  attempts: number;
+  distinct_ips: number;
+  last_ip: string | null;
+  last_seen: string;
+};
+
+/// The failed-sign-in aggregation behind the Overview card: which accounts
+/// absorbed rejected passwords in the window.
+export async function fetchFailedLogins(windowHours = 24) {
+  const res = await fetch(
+    `/api/v1/admin/stats/failed-logins?window_hours=${windowHours}`,
+    { credentials: "include" },
+  );
+  return parseJson<{
+    window_hours: number;
+    total: number;
+    accounts: FailedLoginAccount[];
+  }>(res);
+}
+
 export async function fetchAdminStats(clientId?: string) {
   const qs = new URLSearchParams();
   if (clientId) qs.set("client_id", clientId);

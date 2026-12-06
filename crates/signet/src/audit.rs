@@ -1,4 +1,4 @@
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::models::User;
 use crate::roles::{require_staff, Role};
 use crate::state::AppState;
@@ -401,7 +401,11 @@ async fn list_audit_logs(
 
     let page = q.page.unwrap_or(1).max(1);
     let page_size = q.page_size.unwrap_or(20).clamp(1, 100);
-    let offset = (page - 1) * page_size;
+    // (page - 1) * page_size overflows i64 for huge `page` values: a client
+    // error, answered as 400 rather than a wrapped offset or a 500.
+    let offset = (page - 1)
+        .checked_mul(page_size)
+        .ok_or_else(|| AppError::bad_request("page is out of range"))?;
 
     let sort = match q.sort.as_deref() {
         Some("action") => "action",
@@ -661,6 +665,9 @@ async fn export_audit_logs(
             SELECT id, actor_user_id, actor_email, actor_role, action, resource_type,
                    resource_id, detail, ip, user_agent, browser, os, client_id, created_at
             FROM audit_logs
+            -- Export cap: bounded memory and a bounded file; the dashboard filters are
+            -- the way to get more than this.
+            LIMIT 50000
             WHERE action = ANY($1)
               AND ($2::text IS NULL OR action = $2)
               AND (

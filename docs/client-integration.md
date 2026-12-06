@@ -533,6 +533,8 @@ When a sensitive operation requires "recently re-authenticated", add
 - A session older than that is destroyed and the user must sign in again;
 - Combined with `prompt=none` → `error=login_required`, so a silent renewal gives
   up;
+- `max_age` rides through the sign-in and consent hops, so the threshold
+  applies to the code mint even when the user dwells on those pages;
 - `max_age=0` → always requires a fresh sign-in.
 
 The `id_token`'s `auth_time` is the actual authentication time, so the RP can

@@ -63,6 +63,10 @@ pub struct Enabled {
     /// Rendered by the browser; not a secret.
     pub site_key: String,
     secret: String,
+    /// True when the gate is configured but unusable (settings read failed,
+    /// unknown provider, site key or secret missing): `require` fails the
+    /// request closed instead of letting it through.
+    pub broken: bool,
 }
 
 /// Resolves the effective CAPTCHA gate: `captcha.*` rows over
@@ -79,8 +83,17 @@ pub async fn resolve(state: &AppState) -> Option<Enabled> {
             .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
             .collect(),
         Err(e) => {
-            tracing::warn!(error = %e, "could not read CAPTCHA settings; using env");
-            HashMap::new()
+            // A settings READ failure is not "the gate is off": login and
+            // password reset are unauthenticated doors this gate protects,
+            // and treating a broken read as disabled would open them. The
+            // caller turns `Broken` into a 503 (fail closed).
+            tracing::error!(error = %e, "could not read CAPTCHA settings; failing closed");
+            return Some(Enabled {
+                provider: Provider::parse("broken").unwrap_or(Provider::Turnstile),
+                site_key: String::new(),
+                secret: String::new(),
+                broken: true,
+            });
         }
     };
     let db = |key: &str| {
@@ -95,23 +108,49 @@ pub async fn resolve(state: &AppState) -> Option<Enabled> {
             .filter(|s| !s.is_empty())
     };
 
-    let provider_name = db("captcha.provider").or_else(|| env("SIGNET_CAPTCHA_PROVIDER"))?;
-    let provider = Provider::parse(&provider_name)?;
+    let provider_name = match db("captcha.provider").or_else(|| env("SIGNET_CAPTCHA_PROVIDER")) {
+        Some(name) => name,
+        None => return None,
+    };
+    let provider = match Provider::parse(&provider_name) {
+        Some(p) => p,
+        None => {
+            return Some(Enabled {
+                provider: Provider::Turnstile,
+                site_key: String::new(),
+                secret: String::new(),
+                broken: true,
+            })
+        }
+    };
 
-    let site_key = db("captcha.site_key").or_else(|| env("SIGNET_CAPTCHA_SITE_KEY"))?;
+    let site_key = db("captcha.site_key").or_else(|| env("SIGNET_CAPTCHA_SITE_KEY"));
 
-    // The stored secret is ciphertext from the application encryptor; an
-    // undecryptable row reads as absent (the gate then stays off — see the
-    // module comment on half-configured states).
-    let secret = rows
+    // The stored secret is ciphertext from the application encryptor. A row
+    // that cannot be decrypted (re-keyed `encryption.key`) is NOT "no secret":
+    // the gate is configured, and silently passing would open the doors it
+    // protects — the caller fails closed instead.
+    let secret = match rows
         .get("captcha.secret_key")
         .and_then(|enc| state.encryptor.decrypt(enc))
-        .or_else(|| env("SIGNET_CAPTCHA_SECRET_KEY"))?;
-
+    {
+        Some(s) => Some(s),
+        None => env("SIGNET_CAPTCHA_SECRET_KEY"),
+    };
+    let configured = db("captcha.site_key").is_some() || db("captcha.secret_key").is_some();
+    if configured && (site_key.as_deref().unwrap_or_default().is_empty() || secret.is_none()) {
+        return Some(Enabled {
+            provider,
+            site_key: site_key.unwrap_or_default(),
+            secret: secret.unwrap_or_default(),
+            broken: true,
+        });
+    }
     Some(Enabled {
         provider,
-        site_key,
-        secret,
+        site_key: site_key?,
+        secret: secret?,
+        broken: false,
     })
 }
 
@@ -176,7 +215,16 @@ async fn verify(
 /// which part of their request to fix.
 pub async fn require(state: &AppState, token: Option<&str>, ip: Option<&str>) -> AppResult<()> {
     match resolve(state).await {
-        Some(gate) => verify_with_gate(&gate, token, ip).await,
+        Some(gate) => {
+            // Fail closed: a configured-but-broken gate must not open the
+            // unauthenticated doors it protects.
+            if gate.broken {
+                return Err(AppError::unavailable(
+                    "the CAPTCHA gate is misconfigured; contact an administrator",
+                ));
+            }
+            verify_with_gate(&gate, token, ip).await
+        }
         None => Ok(()),
     }
 }
@@ -235,6 +283,7 @@ mod tests {
             provider: Provider::Turnstile,
             site_key: "site".into(),
             secret: "secret".into(),
+            broken: false,
         };
         let client = reqwest::Client::new();
         let result = verify(&client, &gate, "some-token", None).await;

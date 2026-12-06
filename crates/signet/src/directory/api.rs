@@ -259,6 +259,16 @@ async fn update_source(
     .await?
     .ok_or_else(|| AppError::not_found(format!("directory source not found: {code}")))?;
 
+    // Same semantics as POST /enabled: switching a source off through the PUT
+    // retires its authority, so the disable claims it held release (now
+    // fail-closed, see authority.rs) instead of surviving a write that said
+    // "this source is off".
+    let released = if view.enabled {
+        0
+    } else {
+        crate::authority::release_dead_authority_claims(&state.pool).await?
+    };
+
     audit(
         &state,
         &headers,
@@ -270,6 +280,7 @@ async fn update_source(
             "priority": view.priority,
             "enabled": view.enabled,
             "credential_rotated": body.credential.is_some(),
+            "released_claims": released,
         }),
         ip,
     )

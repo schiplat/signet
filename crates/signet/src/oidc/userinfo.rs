@@ -86,10 +86,10 @@ pub async fn userinfo(State(state): State<AppState>, headers: HeaderMap) -> AppR
     }
     if crate::oidc::scope_contains(scope, "profile") {
         out.insert("name".into(), json!(user.display_name));
-        out.insert(
-            "preferred_username".into(),
-            json!(user.username.as_deref().unwrap_or(&user.email)),
-        );
+        // The username only — no email fallback (the email needs its own scope).
+        if let Some(username) = &user.username {
+            out.insert("preferred_username".into(), json!(username));
+        }
     }
     if crate::oidc::scope_contains(scope, "groups") {
         out.insert(
