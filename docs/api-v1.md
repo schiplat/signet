@@ -40,14 +40,18 @@ For automation without a browser:
 
 1. As an admin, create a token under **Dashboard → Settings → API tokens**, or
    with `POST /api/v1/admin/tokens` (`{"name": "...", "expires_in_days": N}`;
-   the expiry is optional). The plaintext `sgn_pat_…` is shown exactly once and
-   only its SHA-256 hash is stored.
+   the expiry defaults to 90 days when omitted). The plaintext `sgn_pat_…` is
+   shown exactly once and only its SHA-256 hash is stored. A token cannot
+   create tokens — creation is a signed-in, interactive action.
 2. Send it as `Authorization: Bearer sgn_pat_…` on any endpoint guarded by
    `require_staff_user` / `require_admin_user` (the `/api/v1/admin/*` tables
    below); no cookie is needed.
 3. The token carries no permissions of its own: every request re-reads the
    owner's current role, status and `must_change_password`. Demoting, freezing or
-   forcing a password change on the owner invalidates it immediately.
+   forcing a password change on the owner invalidates it immediately — and so
+   does the owner changing their own password, or an admin force sign-out: the
+   account-wide revocation funnel retires the owner's tokens with everything
+   else.
 4. Revoke it from the same page or with `DELETE /api/v1/admin/tokens/{id}`;
    revocation is immediate and audited. An expired or unknown token returns `401` (`invalid or expired API
    token`).
@@ -252,6 +256,7 @@ Staff (admin / manager); deletion and some operations are admin-only.
 | `GET` | `/api/v1/admin/users/phone-check?phone=&exclude_id=` | Phone uniqueness: `{ "exists": bool }` (`exclude_id` excludes self when editing) |
 | `POST` | `/api/v1/admin/users` | Create (may include `groups`, `phone`). **First-password rule**: `password` omitted (default) creates a passwordless account and the response carries a one-time `password_setup_link` (mailed when SMTP is configured, `setup_link_notified: true`); a supplied password is **temporary** — the account is forced to change it at first login, and `must_change_password` in the request is not honoured |
 | `PUT` | `/api/v1/admin/users/{id}` | Update (including `mfa_required`, status, role, `groups`, `phone`, …). **Administrator targets refuse `password`, `email` and `username`** — the credential path is the triggered reset below, the login identity belongs to the account owner — and the **founder** account refuses role demotion |
+| — | groups arrays | The `groups` arrays refuse upstream-owned group names: membership of directory/SCIM-managed groups is set by the upstream, not by writing a name (the membership endpoints already refuse it) |
 | `DELETE` | `/api/v1/admin/users/{id}` | **admin** delete. The **founder** account refuses deletion (disable it instead) |
 | `POST` | `/api/v1/admin/users/{id}/disable` | Freeze |
 | `POST` | `/api/v1/admin/users/{id}/enable` | Unfreeze |

@@ -235,6 +235,27 @@ application layer** rather than stored in plaintext:
 - The sign-in allowlist save refuses a list that would exclude **any active
   administrator** (previously only the acting one) — the one save nothing
   inside the product could undo.
+- **The account-wide revocation funnel retires every standing credential**:
+  password change/reset, disable, email change, SCIM delete, admin MFA reset
+  and admin force sign-out now revoke sessions, refresh tokens AND admin API
+  tokens together, and a password write deletes any half-finished MFA
+  ceremony. Deleting a user notifies its relying parties (targets are
+  collected before the consents cascade away).
+- **The manager boundary on clients**: rotating a secret, enabling/disabling,
+  and changing redirect targets, grants or the back-channel logout URI are
+  administrator actions; managers edit the presentation fields (name, scopes,
+  IP allowlist). Group membership edits obey the same boundary — a manager
+  cannot group an administrator — and the `groups` arrays refuse
+  upstream-owned group names (previously reachable by writing the name even
+  though the membership endpoint refused).
+- **The directory-sync circuit breakers** refuse a run that would disable
+  more than half of the linked users, or one where every returned entry was
+  skipped as unreadable (a mapping typo reads as "everyone left"). The CLI's
+  `--force` is the deliberate way through, after a dry run.
+- **Retiring an authority fails closed**: revoking the SCIM token or
+  disabling a directory source converts its disable claims into
+  `local_disabled` instead of reactivating the accounts — offboarded people
+  stay offboarded until an administrator enables them individually.
 
 ---
 

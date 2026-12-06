@@ -209,5 +209,16 @@ pub async fn set_user_password(
     .bind(hash)
     .execute(pool)
     .await?;
+    // A new credential invalidates any half-finished MFA ceremony: an
+    // enrollment or verification challenge that outlived the password change
+    // would let whoever held the OLD credential complete the ceremony and walk
+    // away with a fresh session after the victim thought they had locked them
+    // out. This is the one central password setter, so every password-writing
+    // path — self change, admin set, reset confirm, forced change — lands
+    // here.
+    sqlx::query("DELETE FROM mfa_challenges WHERE user_id = $1")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
     Ok(())
 }

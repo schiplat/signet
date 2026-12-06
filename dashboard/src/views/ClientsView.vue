@@ -78,19 +78,25 @@ const rotatingId = ref<string | null>(null);
 // overflow container, so its teleported menu is the only placement that is
 // not clipped.
 function rowActions(c: AdminClient): RowActionItem[] {
-  const items: RowActionItem[] = [
-    {
-      key: "rotate",
-      label: rotatingId.value === c.id ? "Rotating…" : "Rotate secret",
-      icon: KeyRound,
-      disabled: rotatingId.value === c.id,
-    },
-    {
-      key: "toggle",
-      label: c.enabled ? "Disable" : "Enable",
-      icon: c.enabled ? PowerOff : Power,
-    },
-  ];
+  const items: RowActionItem[] = [];
+  // Rotating a secret and taking a client offline are administrator actions
+  // (the backend refuses them for managers) — the menu simply doesn't offer
+  // what the row's role cannot do.
+  if (auth.isAdmin) {
+    items.push(
+      {
+        key: "rotate",
+        label: rotatingId.value === c.id ? "Rotating…" : "Rotate secret",
+        icon: KeyRound,
+        disabled: rotatingId.value === c.id,
+      },
+      {
+        key: "toggle",
+        label: c.enabled ? "Disable" : "Enable",
+        icon: c.enabled ? PowerOff : Power,
+      },
+    );
+  }
   if (auth.canDeleteClients) {
     items.push({ key: "delete", label: "Delete", icon: Trash2, danger: true, separator: true });
   }
@@ -738,6 +744,8 @@ async function onTestDrive(c: AdminClient) {
             they can edit and delete this app from My apps.
           </p>
           <form class="space-y-4" @submit.prevent="onSaveEdit">
+            <!-- Redirect/grant/logout configuration is administrator-only (the
+                 backend refuses it for managers); managers see it read-only. -->
             <div>
               <label :for="`${ce}-redirects`" class="mb-1 block text-[12px] font-medium">Redirect URIs</label>
               <textarea
@@ -745,8 +753,12 @@ async function onTestDrive(c: AdminClient) {
                 v-model="editRedirects"
                 required
                 rows="3"
-                class="field-input min-h-[5.5rem] resize-y py-2 font-mono text-xs"
+                :readonly="!auth.isAdmin"
+                class="field-input min-h-[5.5rem] resize-y py-2 font-mono text-xs read-only:text-muted-foreground"
               />
+              <p v-if="!auth.isAdmin" class="type-meta mt-1">
+                Administrator-only: ask an administrator to change redirect targets.
+              </p>
             </div>
             <div>
               <label :for="`${ce}-post-logout`" class="mb-1 block text-[12px] font-medium">
@@ -757,7 +769,8 @@ async function onTestDrive(c: AdminClient) {
                 v-model="editPostLogoutRedirects"
                 rows="2"
                 placeholder="http://localhost:3000/"
-                class="field-input min-h-[3.5rem] resize-y py-2 font-mono text-xs"
+                :readonly="!auth.isAdmin"
+                class="field-input min-h-[3.5rem] resize-y py-2 font-mono text-xs read-only:text-muted-foreground"
               />
               <p class="type-meta mt-1">One URI per line (RP-initiated logout)</p>
             </div>
@@ -770,7 +783,8 @@ async function onTestDrive(c: AdminClient) {
                 v-model="editBackchannel"
                 rows="2"
                 placeholder="https://app.example.com/auth/backchannel-logout"
-                class="field-input min-h-[3.5rem] resize-y py-2 font-mono text-xs"
+                :readonly="!auth.isAdmin"
+                class="field-input min-h-[3.5rem] resize-y py-2 font-mono text-xs read-only:text-muted-foreground"
               />
               <p class="type-meta mt-1">Signet POSTs a signed logout token here when the user signs out.</p>
             </div>

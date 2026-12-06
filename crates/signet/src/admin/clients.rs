@@ -273,6 +273,56 @@ async fn update_client(
     let ip = crate::http::extract::audit_ip(audit_ip);
     let existing = load_admin_client(&state, id).await?;
 
+    // The manager boundary. A client's redirect targets are the takeover
+    // surface (whoever controls them can receive other users' codes), its
+    // grants decide what it can ask for, and its logout URI receives signed
+    // notifications — so those belong to the same side of the boundary as
+    // deleting the client. A manager may edit the presentation fields (name,
+    // scopes, IP allowlist); re-sending the stored values unchanged is not a
+    // write, which is what keeps a whole-object form submission working.
+    if !actor.is_admin_role() {
+        let mut changes: Vec<&'static str> = Vec::new();
+        // An absent array field means "keep the stored value" — the same
+        // semantics the write below applies — so only a present-and-different
+        // value is a change.
+        if body
+            .redirect_uris
+            .as_ref()
+            .is_some_and(|u| *u != existing.redirect_uris)
+        {
+            changes.push("redirect_uris");
+        }
+        if body
+            .post_logout_redirect_uris
+            .as_ref()
+            .is_some_and(|u| *u != existing.post_logout_redirect_uris)
+        {
+            changes.push("post_logout_redirect_uris");
+        }
+        if body
+            .grant_types
+            .as_ref()
+            .is_some_and(|g| *g != existing.grant_types)
+        {
+            changes.push("grant_types");
+        }
+        // The logout URI has write-on-absent binding: omitting it really does
+        // clear it, so absence itself counts as a change here.
+        let requested_backchannel = body
+            .backchannel_logout_uri
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if requested_backchannel != existing.backchannel_logout_uri.as_deref() {
+            changes.push("backchannel_logout_uri");
+        }
+        if let Some(field) = changes.first() {
+            return Err(AppError::forbidden(format!(
+                "{field} can only be changed by an administrator"
+            )));
+        }
+    }
+
     let redirect_uris = if let Some(u) = body.redirect_uris {
         normalize_uris(&u)?
     } else {
@@ -444,7 +494,9 @@ async fn disable_client(
     audit_ip: Option<Extension<AuditIp>>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<AdminClient>> {
-    let actor = require_staff_user(&state, &headers).await?;
+    // Taking a client offline is a one-request outage for every relying party
+    // behind it — an administrator decision, like deleting it.
+    let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     let mut client = set_enabled(&state, id, false).await?;
     record(
@@ -471,7 +523,7 @@ async fn enable_client(
     audit_ip: Option<Extension<AuditIp>>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<AdminClient>> {
-    let actor = require_staff_user(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     let mut client = set_enabled(&state, id, true).await?;
     record(
@@ -498,7 +550,10 @@ async fn rotate_secret(
     audit_ip: Option<Extension<AuditIp>>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<ClientCreated>> {
-    let actor = require_staff_user(&state, &headers).await?;
+    // Rotating a client's secret invalidates every deployment holding the old
+    // one and hands the new one to whoever reads the response — a takeover
+    // primitive, so administrator-only.
+    let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     let plaintext = prefixed_token("sgn_cs", 32);
     let secret_hash = crate::auth::client_secret::digest(&state.client_secret_key, &plaintext);

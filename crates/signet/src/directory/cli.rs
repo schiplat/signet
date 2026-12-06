@@ -99,6 +99,11 @@ pub enum SyncCommand {
         /// Print the complete report as JSON.
         #[arg(long)]
         json: bool,
+        /// Override the mass-disable circuit breakers. Check a dry run first:
+        /// the breakers exist because a wrong filter or mapping can read as
+        /// "everyone left the company". Dashboard triggers never set this.
+        #[arg(long)]
+        force: bool,
         /// Stop after this many entries. Also skips the absent-upstream pass: a
         /// partial snapshot cannot distinguish "deleted" from "past the limit".
         #[arg(long)]
@@ -127,8 +132,13 @@ pub async fn run(command: SyncCommand, state: &AppState) -> anyhow::Result<()> {
             dry_run,
             json,
             limit,
+            force,
         } => {
-            let opts = SyncOptions { dry_run, limit };
+            let opts = SyncOptions {
+                dry_run,
+                limit,
+                force,
+            };
             // The run's audit rows name the terminal, not nobody: execute()
             // falls back to the CLI identity when no signing-in user matches,
             // so CLI runs no longer carry NULL actor columns.

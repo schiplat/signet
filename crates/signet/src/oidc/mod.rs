@@ -15,6 +15,7 @@ use crate::state::AppState;
 use axum::routing::{get, post};
 use axum::Router;
 use serde_json::json;
+use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -183,17 +184,29 @@ pub async fn fire_backchannel_logout(state: &AppState, user_id: Uuid) {
     .await;
 }
 
-async fn fire_backchannel_logout_core(
-    pool: &sqlx::PgPool,
-    keys: &crate::crypto::keys::JwtKeys,
-    issuer: &str,
-    allow_private: bool,
-    user_id: Uuid,
+/// Fires the back-channel logout for a subject whose user row is already gone
+/// (account deletion cascades consents, so the targets must be collected
+/// BEFORE the delete and handed in).
+pub async fn fire_backchannel_logout_for_targets(
+    state: &AppState,
+    sub: &str,
+    targets: Vec<(String, String)>,
 ) {
-    let Ok(user) = crate::models::user_by_id(pool, user_id).await else {
-        return;
-    };
-    let rows: Vec<(String, String)> = sqlx::query_as(
+    fire_backchannel_logout_targets(
+        &state.keys.load(),
+        &state.issuer(),
+        state.config.outbound_allow_private,
+        sub,
+        targets,
+    )
+    .await;
+}
+
+/// Collects `(client_id, backchannel_logout_uri)` for every client holding a
+/// grant for `user_id` — the notification targets, usable after the user row
+/// is gone ([`fire_backchannel_logout_for_targets`]).
+pub async fn backchannel_targets(pool: &sqlx::PgPool, user_id: Uuid) -> Vec<(String, String)> {
+    sqlx::query_as(
         r#"
         SELECT c.client_id, c.backchannel_logout_uri
         FROM client_apps c
@@ -206,17 +219,39 @@ async fn fire_backchannel_logout_core(
     .bind(user_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
-    if rows.is_empty() {
+    .unwrap_or_default()
+}
+
+async fn fire_backchannel_logout_core(
+    pool: &PgPool,
+    keys: &crate::crypto::keys::JwtKeys,
+    issuer: &str,
+    allow_private: bool,
+    user_id: Uuid,
+) {
+    let Ok(user) = crate::models::user_by_id(pool, user_id).await else {
+        return;
+    };
+    let targets = backchannel_targets(pool, user_id).await;
+    if targets.is_empty() {
         return;
     }
+    fire_backchannel_logout_targets(keys, issuer, allow_private, &user.sub, targets).await;
+}
 
+async fn fire_backchannel_logout_targets(
+    keys: &crate::crypto::keys::JwtKeys,
+    issuer: &str,
+    allow_private: bool,
+    sub: &str,
+    targets: Vec<(String, String)>,
+) {
     let now = chrono::Utc::now().timestamp();
-    for (client_id, uri) in rows {
+    for (client_id, uri) in targets {
         let claims = json!({
             "iss": issuer,
             "aud": client_id,
-            "sub": user.sub,
+            "sub": sub,
             "iat": now,
             "exp": now + 120,
             "jti": Uuid::new_v4().to_string(),

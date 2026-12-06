@@ -170,7 +170,9 @@ status = CASE WHEN local_disabled OR directory_disabled OR scim_disabled
 
 两条判据都是「按存活扫」而不是「按持有者扫」，这一点是刻意的：link 可以被手工删除（`DELETE /directory/sources/{code}` 正是这么提示的），那时按持有者扫就找不到该释放谁，账号被永久锁死。按存活扫使系统自愈。
 
-> 一个真实的锁死 bug 就出在这里：SCIM token 吊销后没人释放 `scim_disabled`，而被 SCIM 停用的账号又无法被管理员启用（约束不允许），于是**没有任何入口**能恢复。test `tests/disable_flags.rs` 现在钉住轮换/吊销两种语义的差别。
+**释放 fail closed。** 被释放的标记转为 `local_disabled`，而不是重新激活账号：已退役权威离职的人员保持离职，直到管理员逐个显式启用（此时不再有活跃标记会重新按住——那种风险只在权威存活时存在）。吊销 token 与重新激活一整个离职人群是完全不同量级的决定，只有前者会意外发生。
+
+> 一个真实的锁死 bug 就出在这里：SCIM token 吊销后没人释放 `scim_disabled`，而被 SCIM 停用的账号又无法被管理员启用（约束不允许），于是**没有任何入口**能恢复。test `tests/disable_flags.rs` 现在钉住轮换/吊销两种语义的差别——以及释放后账号保持停用、由管理员显式恢复的新语义。
 
 ### 4.4 上游托管标记：来源与归属分开
 
@@ -308,6 +310,8 @@ WHERE id IN (SELECT user_id FROM directory_entries
 - 上游重新出现时，同步**清掉自己那一位** `directory_disabled`（其余权威的位仍生效，见 §4.2），并记一条 `directory.user.enabled` —— 但**仅当账号真的活过来**：若本地或 SCIM 仍然按着，运维看到的状态没有变化，记一条"已启用"只会让人去找一个仍然登录不了的账号；
 - 上面这条"复现即释放"是必需的：计划器在为"属性没变、但 `directory_disabled` 仍为真"的用户产出 `Unchanged` 之外必须产出 `Update`，否则复现的人永远停留在 disabled；
 - link 保留使"消失—复现"不会误建重复账号。
+- **目录禁用会通知 relying party。** 运行禁用的每个账号都发 back-channel logout，与管理员停用一致。
+- **大规模禁用熔断。** 除原有的"上游为空"拒绝外，返回的条目全部因不可读被跳过（映射笔误读作"全员离职"）、或计划禁用超过本源关联用户一半时，运行被拒绝。拒绝会把 run 记为 `failed` 并在审计里写 `refused` 原因（`all_entries_skipped_mass_disable` / `mass_disable_ratio`）。刻意放行走 CLI：先看 dry run，再 `sync run --force`。
 - **最后一个活跃管理员会被扣下。** 没有活跃管理员时 `/setup` 会重新开放，所以一次运行若发现所有管理员都在上游消失，会扣下最早创建的那一个（保持 active），并为它记一条 `directory.user.disable_held`（`detail.held = last_administrator`）。批次里的其余人照常禁用：不能因为一个受保护的账号而卡住整个离职流程。
 
 ### 6.4 冲突处理

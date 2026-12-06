@@ -148,7 +148,7 @@ pub async fn username_locally_owned(pool: &PgPool, user_id: Uuid) -> AppResult<b
     Ok(skip.unwrap_or(false))
 }
 
-/// Releases disable claims that no live authority is backing any more, and the
+/// Retires disable claims that no live authority is backing any more, and the
 /// ownership of an authority that has been retired.
 ///
 /// A claim is only meaningful while its author is still in charge, and each
@@ -161,14 +161,20 @@ pub async fn username_locally_owned(pool: &PgPool, user_id: Uuid) -> AppResult<b
 ///   `DELETE /admin/scim/token` retires the IdP's authority; rotating it through
 ///   `POST` keeps a token and so keeps both (the IdP is still pushing).
 ///
-/// Claims are reconciled because an admin enable cannot override an upstream
-/// claim (migration `026`), so a claim with no live authority behind it is a
-/// lockout with no way back. Ownership is released for the same reason from the
-/// other side: a retired authority owns nothing, and leaving `scim_managed` set
-/// would make those accounts permanently uneditable and undeletable locally.
+/// **Fail closed.** A released claim does not reactivate the account: the
+/// upstream's disable intent converts to `local_disabled`, so everyone the
+/// retired authority had offboarded STAYS disabled until an administrator
+/// deliberately enables them (which now works, because no live claim will
+/// re-lock the row — that re-locking was only ever a risk while the authority
+/// lived). Reactivating a whole offboarded population is a decision someone
+/// makes account by account, not a side effect of revoking a token. Ownership
+/// is still released: a retired authority owns nothing, and leaving
+/// `scim_managed` set would make those accounts permanently uneditable and
+/// undeletable locally.
 ///
 /// Call after any act that retires an authority — disabling or deleting a
-/// source, revoking the SCIM token.
+/// source, revoking the SCIM token. The caller should audit the returned count:
+/// it is the number of accounts an operator may want to review.
 ///
 /// The directory condition is "no *enabled* source links this user" and
 /// deliberately not "this source links this user": links can disappear without
@@ -191,8 +197,8 @@ pub async fn release_dead_authority_claims(pool: &PgPool) -> AppResult<u64> {
         r#"
         UPDATE users u
         SET directory_disabled = FALSE,
-            status = CASE WHEN u.local_disabled OR u.scim_disabled
-                          THEN 'disabled' ELSE 'active' END,
+            local_disabled = TRUE,
+            status = 'disabled',
             updated_at = NOW()
         WHERE u.directory_disabled
           AND NOT EXISTS (
@@ -217,8 +223,8 @@ pub async fn release_dead_authority_claims(pool: &PgPool) -> AppResult<u64> {
             UPDATE users
             SET scim_disabled = FALSE,
                 scim_managed = FALSE,
-                status = CASE WHEN local_disabled OR directory_disabled
-                              THEN 'disabled' ELSE 'active' END,
+                local_disabled = TRUE,
+                status = 'disabled',
                 updated_at = NOW()
             WHERE scim_disabled OR scim_managed
             "#,
