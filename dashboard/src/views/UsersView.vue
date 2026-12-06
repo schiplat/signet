@@ -1558,7 +1558,7 @@ async function onBatchDisable() {
                 class="field-input"
               />
             </div>
-            <div v-else class="notice-warning px-3 py-2 text-xs">
+            <div v-else class="notice notice-warning text-xs">
               Administrators set their own password through a one-time reset link
               (row menu: <span class="font-medium">Send password reset link</span>).
             </div>

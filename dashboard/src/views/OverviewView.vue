@@ -837,7 +837,7 @@ function formatShortTime(iso: string) {
     <RouterLink
       v-if="syncConflicts > 0"
       to="/directory-sync"
-      class="notice-warning flex items-center gap-2 px-3 py-2 text-sm transition-colors hover:bg-amber-500/15"
+      class="notice notice-warning flex items-center gap-2 text-sm transition-colors hover:bg-amber-500/15"
     >
       <AlertTriangle class="h-4 w-4 shrink-0" />
       <span>
