@@ -837,7 +837,7 @@ function formatShortTime(iso: string) {
     <RouterLink
       v-if="syncConflicts > 0"
       to="/directory-sync"
-      class="notice-warning flex items-center gap-2 px-3 py-2 text-sm transition-colors hover:bg-amber-500/15"
+      class="notice notice-warning flex items-center gap-2 text-sm transition-colors hover:bg-amber-500/15"
     >
       <AlertTriangle class="h-4 w-4 shrink-0" />
       <span>
@@ -940,11 +940,12 @@ function formatShortTime(iso: string) {
           follow-up actions.
         </p>
       </div>
-      <div v-else class="grid gap-6 lg:grid-cols-[280px_1fr]">
+      <div v-else class="grid gap-6 lg:grid-cols-[320px_1fr]">
         <DonutChart
           title="Share by account"
           :icon="ShieldAlert"
           :items="failedItems"
+          layout="stacked"
         />
         <div class="overflow-x-auto">
           <table class="w-full text-left text-sm">

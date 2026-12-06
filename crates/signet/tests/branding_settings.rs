@@ -80,65 +80,63 @@ async fn public_branding(state: &signet::state::AppState) -> Value {
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
+/// The product name is a deployment decision, not a settings row: the admin
+/// router exposes only the read (the logo), and the public read answers the
+/// env/default name whatever a previous version stored.
 #[tokio::test]
-async fn branding_names_validate_persist_and_reset() {
+async fn the_product_name_is_not_configurable() {
     let _guard = BRANDING_LOCK.lock().await;
     let Some(state) = common::state().await else {
         return;
     };
-    sqlx::query("DELETE FROM app_settings WHERE key = 'branding.name'")
+    // A leftover override from an older version must not resurface.
+    sqlx::query("DELETE FROM app_settings WHERE key LIKE 'branding.%'")
         .execute(&state.pool)
         .await
-        .expect("clear branding");
+        .expect("clear branding rows");
+    sqlx::query(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES ('branding.name', $1, NOW())",
+    )
+    .bind(json!("Stale Acme"))
+    .execute(&state.pool)
+    .await
+    .expect("plant a stale override");
+
     let (_, cookie) = common::admin_cookie(&state).await;
 
-    // Public read before anything is set: the built-in default.
+    // The public read serves the env/default name, never the stored value.
     let body = public_branding(&state).await;
     assert_eq!(body["name"], json!("Signet"));
 
-    // Save a name; the public endpoint serves it without authentication.
-    let (status, body) = admin_call(
-        &state,
-        &cookie,
-        "PATCH",
-        "/admin/settings/branding",
-        Some(json!({ "name": "  Acme Identity  " })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["name"], json!("Acme Identity"), "trimmed on save");
-    let body = public_branding(&state).await;
-    assert_eq!(body["name"], json!("Acme Identity"));
-
-    // Refusals: empty, too long, control characters.
-    for bad in ["   ", "", &"x".repeat(65), "bad\u{0007}name"] {
+    // The write verbs are gone: the route answers 405.
+    for method in ["PATCH", "DELETE", "PUT", "POST"] {
         let (status, _) = admin_call(
             &state,
             &cookie,
-            "PATCH",
+            method,
             "/admin/settings/branding",
-            Some(json!({ "name": bad })),
+            Some(json!({ "name": "Acme Identity" })),
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}");
+        assert_eq!(
+            status,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{method} must not be routed"
+        );
     }
+    // Still the built-in default afterwards.
+    assert_eq!(public_branding(&state).await["name"], json!("Signet"));
 
-    // Reset falls back to the built-in default (no env override in tests).
-    let (status, body) =
-        admin_call(&state, &cookie, "DELETE", "/admin/settings/branding", None).await;
+    // The admin read reports the same name and takes no write path.
+    let (status, body) = admin_call(&state, &cookie, "GET", "/admin/settings/branding", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["overridden"], json!(false));
-    let body = public_branding(&state).await;
     assert_eq!(body["name"], json!("Signet"));
+    assert!(body.get("overridden").is_none(), "{body}");
 
-    // The audit trail carries the lifecycle.
-    let events: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM audit_logs WHERE action IN ('settings.branding_update', 'settings.branding_reset')",
-    )
-    .fetch_one(&state.pool)
-    .await
-    .expect("count audit");
-    assert!(events >= 2, "{events} branding audit events");
+    sqlx::query("DELETE FROM app_settings WHERE key LIKE 'branding.%'")
+        .execute(&state.pool)
+        .await
+        .expect("clear branding rows");
 }
 
 /// Drives the public image endpoint (mounted on the public api router in
@@ -187,6 +185,14 @@ async fn a_logo_uploads_serves_and_removes() {
         .execute(&state.pool)
         .await
         .expect("clear branding rows");
+
+    let audit_before: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs \
+         WHERE action IN ('settings.branding_logo_update', 'settings.branding_logo_remove')",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("count logo audit rows before the test");
 
     let (admin, cookie) = common::admin_cookie(&state).await;
     common::with_user(state.clone(), admin, move |state, _| async move {
@@ -255,23 +261,9 @@ async fn a_logo_uploads_serves_and_removes() {
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(public_branding(&state).await["logo_url"], Value::Null);
 
-        // 5. Reset branding clears a logo too (the whole section resets).
-        let (_, body) = admin_call(
-            &state,
-            &cookie,
-            "POST",
-            "/admin/settings/branding/logo",
-            Some(json!({ "data_url": format!("data:image/png;base64,{PNG_1PX}") })),
-        )
-        .await;
-        assert!(body["logo_set"].as_bool().expect("logo_set"));
-        let (_, body) =
-            admin_call(&state, &cookie, "DELETE", "/admin/settings/branding", None).await;
-        assert_eq!(body["logo_set"], json!(false));
-        let (status, _, _) = public_logo(&state).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-
-        // 6. Audit trail.
+        // 5. Audit trail: the upload and the removal each record one event.
+        //    Counted as a delta so a dev database's older rows cannot make a
+        //    missing event look present.
         let events: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM audit_logs \
              WHERE action IN ('settings.branding_logo_update', 'settings.branding_logo_remove')",
@@ -279,7 +271,8 @@ async fn a_logo_uploads_serves_and_removes() {
         .fetch_one(&state.pool)
         .await
         .expect("count logo audit");
-        assert!(events >= 3, "{events} logo audit events");
+        let written = events - audit_before;
+        assert_eq!(written, 2, "{written} logo audit events from this test");
 
         sqlx::query("DELETE FROM app_settings WHERE key LIKE 'branding.%'")
             .execute(&state.pool)

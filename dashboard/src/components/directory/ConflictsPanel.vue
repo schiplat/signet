@@ -144,13 +144,18 @@ function statusLine(c: DirectoryConflict): string {
   return "Decision pending";
 }
 
-/** Why a closed decision is closed, for the footer line. */
-function closedReasons(c: DirectoryConflict): string[] {
-  const reasons: string[] = [];
-  if (c.options.link !== null && c.status !== "pending" && c.kind !== "duplicate_in_run") {
-    reasons.push(c.options.link);
-  }
-  return reasons;
+/** Why a closed decision is closed, for the footer list. */
+function closedReasons(c: DirectoryConflict): { label: string; reason: string }[] {
+  if (c.status === "pending") return [];
+  const rows: { label: string; reason: string }[] = [];
+  const add = (label: string, reason: string | null) => {
+    if (reason !== null) rows.push({ label, reason });
+  };
+  add("Link accounts", c.options.link);
+  add("Create separate account", c.options.separate);
+  add("Keep username", c.options.keep_username);
+  add("Ignore entry", c.options.ignore);
+  return rows;
 }
 
 // ── Ignored list ───────────────────────────────────────────────────────────
@@ -258,7 +263,10 @@ async function onCopyDetails(c: DirectoryConflict) {
           </td>
           <td class="px-3 py-3 align-top">
             <div>{{ blockedLine(c) }}</div>
-            <div v-if="c.status === 'pending'" class="notice-success mt-1 inline-flex items-center gap-1.5 text-xs">
+            <div
+              v-if="c.status === 'pending'"
+              class="notice notice-success mt-1 inline-flex items-center gap-1.5 text-xs"
+            >
               {{ statusLine(c) }}
             </div>
           </td>
@@ -396,7 +404,7 @@ async function onCopyDetails(c: DirectoryConflict) {
         <p v-if="reviewError" class="field-error mt-4">{{ reviewError }}</p>
 
         <!-- Consequences, above the buttons they belong to. -->
-        <div v-if="review.options.link === null" class="notice-info mt-4 text-sm">
+        <div v-if="review.options.link === null" class="notice notice-info mt-4 text-sm">
           <p class="font-medium">Linking hands the account to the directory:</p>
           <ul class="mt-1 list-inside list-disc">
             <li v-if="review.source_kind === 'ldap'">Sign-in uses the directory password</li>
@@ -405,9 +413,30 @@ async function onCopyDetails(c: DirectoryConflict) {
           </ul>
         </div>
 
+        <p v-if="review.status === 'pending'" class="notice notice-warning mt-4 text-sm">
+          {{ statusLine(review) }} — undoing it lets you choose another.
+        </p>
+
+        <!-- The separate consequences sit beside the link ones: either choice
+             is applied by the next run, and the account it creates is unlike a
+             linked one in ways the operator has to act on. -->
+        <div v-if="review.options.separate === null" class="notice notice-info mt-4 text-sm">
+          <p class="font-medium">A separate account starts without a username:</p>
+          <ul class="mt-1 list-inside list-disc">
+            <li>
+              The shared username stays with the existing account; this one signs in with
+              {{ review.entry_email }}
+            </li>
+            <li>
+              The directory never writes its username, so set one later on the Directory page
+              (Edit → Username) if it is wanted
+            </li>
+            <li>Its email, name and groups still follow the directory</li>
+          </ul>
+        </div>
+
         <div class="mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-border/40 pt-5">
           <button
-            v-if="review.options.link === null"
             class="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
             type="button"
             @click="onCopyDetails(review)"
@@ -433,6 +462,14 @@ async function onCopyDetails(c: DirectoryConflict) {
             Create separate account
           </UiButton>
           <UiButton
+            v-if="review.options.keep_username === null"
+            variant="ghost"
+            :disabled="busyId === review.id"
+            @click="decide(review, 'keep_username')"
+          >
+            Keep current username
+          </UiButton>
+          <UiButton
             v-if="review.options.link === null"
             :disabled="busyId === review.id"
             @click="decide(review, 'link')"
@@ -441,10 +478,17 @@ async function onCopyDetails(c: DirectoryConflict) {
           </UiButton>
         </div>
 
-        <!-- The decisions that are closed, explained rather than hidden. -->
-        <p v-for="reason in closedReasons(review)" :key="reason" class="type-meta mt-2 text-right">
-          {{ reason }}
-        </p>
+        <!-- The decisions that are closed, explained rather than hidden: a
+             missing button must say why it is missing. -->
+        <div v-if="closedReasons(review).length" class="surface-inset mt-4 p-3">
+          <p class="type-label mb-2">Decisions not available</p>
+          <dl class="space-y-1.5">
+            <div v-for="row in closedReasons(review)" :key="row.label" class="text-xs">
+              <dt class="inline font-medium">{{ row.label }}:</dt>
+              <dd class="inline text-muted-foreground"> {{ row.reason }}</dd>
+            </div>
+          </dl>
+        </div>
       </div>
     </div>
   </Teleport>

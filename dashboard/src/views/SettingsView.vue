@@ -18,14 +18,12 @@ import {
   fetchSmtpSettings,
   fetchSsoSettings,
   me,
-  resetBrandingSettings,
   removeBrandingLogo,
   resetCaptchaSettings,
   resetServerSettings,
   resetSmtpSettings,
   revokeApiToken,
   testSmtp,
-  updateBrandingSettings,
   updateCaptchaSettings,
   updateMfaSettings,
   updateRuntimeSettings,
@@ -744,13 +742,10 @@ async function onResetCaptcha() {
 
 // --- Branding ---
 //
-// One string, shown everywhere the product names itself. Rendered as plain
-// text by every surface (never HTML), so the only validation that matters is
-// length and control characters — both enforced server-side.
+// The logo is the only editable brand surface here. The product name follows
+// SIGNET_BRAND_NAME (default "Signet") at deploy time — not a settings row.
 
 const branding = useBrandingStore();
-const brandingName = ref("");
-const brandingSaving = ref(false);
 const brandingSaved = ref(false);
 
 // Logo: the browser reads the file and posts a data URL; the server validates
@@ -763,7 +758,6 @@ const logoBusy = ref(false);
 
 async function refreshBranding() {
   const res = await fetchBrandingSettings();
-  brandingName.value = res.name;
   logoSet.value = res.logo_set;
   branding.logoUrl = res.logo_url;
 }
@@ -827,39 +821,6 @@ async function onRemoveLogo() {
   }
 }
 
-async function onSaveBranding() {
-  error.value = "";
-  brandingSaved.value = false;
-  const name = brandingName.value.trim();
-  if (!name) return;
-  brandingSaving.value = true;
-  try {
-    const res = await updateBrandingSettings(name);
-    brandingName.value = res.name;
-    branding.name = res.name; // live in this session too
-    document.title = `Settings · ${res.name}`;
-    brandingSaved.value = true;
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : "Branding save failed";
-  } finally {
-    brandingSaving.value = false;
-  }
-}
-
-async function onResetBranding() {
-  error.value = "";
-  brandingSaving.value = true;
-  try {
-    const res = await resetBrandingSettings();
-    brandingName.value = res.name;
-    branding.name = res.name;
-    document.title = `Settings · ${res.name}`;
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : "Branding reset failed";
-  } finally {
-    brandingSaving.value = false;
-  }
-}
 // --- Section navigation ----------------------------------------------------
 //
 // Ten settings sections do not fit one scroll column; the left sub-nav keeps
@@ -1834,9 +1795,10 @@ function scrollSettingsTop() {
         <div>
           <h2 class="text-sm font-semibold tracking-tight">Branding</h2>
           <p class="mt-1 text-xs text-muted-foreground">
-            The logo and product name shown on the sign-in page, setup wizard, sidebar and
-            browser tab. Saved here they apply immediately — no redeploy. The name is stored as
-            plain text and wins over <code class="text-[11px]">SIGNET_BRAND_NAME</code>.
+            The logo shown on the sign-in page, setup wizard, sidebar and browser tab. Saved here
+            it applies immediately — no redeploy. The product name comes from the deployment
+            (<code class="text-[11px]">SIGNET_BRAND_NAME</code>, default
+            <code class="text-[11px]">Signet</code>).
           </p>
         </div>
 
@@ -1875,26 +1837,7 @@ function scrollSettingsTop() {
           </div>
         </div>
 
-        <label class="block">
-          <span class="type-label mb-1.5 block">Product name</span>
-          <input
-            v-model="brandingName"
-            type="text"
-            class="field-input"
-            maxlength="64"
-            placeholder="Signet"
-          />
-        </label>
-
-        <div class="flex flex-wrap items-center gap-3">
-          <UiButton size="sm" :disabled="brandingSaving || !brandingName.trim()" @click="onSaveBranding">
-            {{ brandingSaving ? "Saving…" : "Save" }}
-          </UiButton>
-          <UiButton size="sm" variant="secondary" :disabled="brandingSaving" @click="onResetBranding">
-            Reset to env
-          </UiButton>
-          <span v-if="brandingSaved" class="text-xs text-muted-foreground">Saved</span>
-        </div>
+        <p v-if="brandingSaved" class="text-xs text-muted-foreground">Saved</p>
       </section>
         </div>
       </div>

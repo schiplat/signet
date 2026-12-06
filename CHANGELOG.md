@@ -99,6 +99,15 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
 - **`sync run --force`** overrides the directory-sync mass-disable circuit
   breakers, deliberately; dashboard triggers never set it.
 
+### Removed
+
+- **The product name is no longer configurable in the dashboard.** Settings →
+  Branding keeps the logo upload; the name follows `SIGNET_BRAND_NAME` at
+  deploy time (default "Signet"). The stored override (`branding.name`), its
+  `PATCH`/`DELETE` verbs on `/api/v1/admin/settings/branding`, and the
+  `settings.branding_update` / `settings.branding_reset` audit actions are
+  gone; migration `048` clears any override a previous version saved.
+
 ### Breaking
 
 - **`/setup` opens exactly once per instance.** The gate is a persistent
