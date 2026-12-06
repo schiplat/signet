@@ -404,6 +404,14 @@ async fn confirm(
     }
     let ip = audit_ip(audit);
 
+    // The switch is re-checked at CONFIRM, not just at request time: an admin
+    // disabling public sign-up must close the whole funnel, including links
+    // already sitting in someone's inbox (the refusal is the same generic
+    // "invalid or expired" so the response leaks nothing either way).
+    if !signup_enabled(&state.pool).await? {
+        return Err(AppError::bad_request("invalid or expired sign-up link"));
+    }
+
     // Consume first and in its own statement: a link is single-use even if a
     // later check refuses, and replaying it must not create a second account.
     // (If this request then fails, the user asks for a fresh link.)

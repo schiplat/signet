@@ -6,7 +6,7 @@ use crate::http::source_ip::check_client_source_ip;
 use crate::models::{active_user_by_id, ClientApp, User};
 use crate::state::AppState;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::Form;
 use chrono::{Duration, Utc};
@@ -82,7 +82,7 @@ pub async fn token(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Form(form): Form<TokenForm>,
-) -> AppResult<impl IntoResponse> {
+) -> AppResult<axum::response::Response> {
     let (client_id, client_secret) = resolve_client_credentials(&headers, &form)?;
     let client = load_client(&state, &client_id).await?;
     if !crate::auth::client_secret::verify(
@@ -136,7 +136,7 @@ pub async fn token(
             ))
         }
     };
-    Ok((StatusCode::OK, axum::Json(body)))
+    Ok(body)
 }
 
 fn resolve_client_credentials(
@@ -196,7 +196,7 @@ async fn issue_from_code(
     state: &AppState,
     client: &ClientApp,
     form: &TokenForm,
-) -> AppResult<serde_json::Value> {
+) -> AppResult<axum::response::Response> {
     let code = form
         .code
         .as_deref()
@@ -265,6 +265,7 @@ async fn issue_from_code(
     let user = active_user_for_grant(state, row.user_id).await?;
     // A code exchange starts a fresh family; rotation keeps the parent's.
     build_token_response(
+        &state.pool,
         state,
         client,
         &user,
@@ -289,7 +290,7 @@ async fn issue_client_credentials(
     state: &AppState,
     client: &ClientApp,
     form: &TokenForm,
-) -> AppResult<serde_json::Value> {
+) -> AppResult<axum::response::Response> {
     // Same edge bound as authorize: an oversized scope is rejected before it is
     // split, echoed or stored. The token endpoint speaks RFC 6749 errors.
     let scope = crate::oidc::request_scope(form.scope.as_deref(), "")
@@ -328,12 +329,16 @@ async fn issue_client_credentials(
 
     crate::metrics::inc_tokens_issued();
 
-    Ok(json!({
-        "access_token": access_token,
-        "token_type": "Bearer",
-        "expires_in": state.rt().access_token_ttl_secs,
-        "scope": scope,
-    }))
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store".to_string())],
+        axum::Json(json!({
+            "access_token": access_token,
+            "token_type": "Bearer",
+            "expires_in": state.rt().access_token_ttl_secs,
+            "scope": scope,
+        })),
+    )
+        .into_response())
 }
 
 /// `active_user_by_id` for the token endpoint's error vocabulary.
@@ -390,7 +395,7 @@ async fn issue_from_refresh(
     form: &TokenForm,
     ip: Option<String>,
     user_agent: Option<String>,
-) -> AppResult<serde_json::Value> {
+) -> AppResult<axum::response::Response> {
     let refresh = form
         .refresh_token
         .as_deref()
@@ -433,21 +438,40 @@ async fn issue_from_refresh(
     // a request whose UPDATE finds the row already revoked lost the race and
     // goes through the same family-kill as a replay, which is exactly the
     // BCP's answer to two holders of one token.
+    // Rotate atomically with the successor: the revoke and the successor
+    // insert share one transaction, so a crash (or a racing duplicate) can
+    // never leave "old revoked, nothing live" or two live tokens. The FOR
+    // UPDATE row lock serializes concurrent presentations of the same token —
+    // the loser finds the row already revoked and goes through the
+    // family-kill path below.
+    let mut tx = state.pool.begin().await?;
     let rotated = sqlx::query(
         "UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1 AND revoked_at IS NULL",
     )
     .bind(row.id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if rotated == 0 {
+        tx.rollback().await?;
         return Err(
             revoke_family_on_reuse(state, client, &row, ip, user_agent, "concurrent").await,
         );
     }
-
     let user = active_user_for_grant(state, row.user_id).await?;
-    build_token_response(state, client, &user, &row.scope, None, row.family_id, None).await
+    let response = build_token_response(
+        &mut *tx,
+        state,
+        client,
+        &user,
+        &row.scope,
+        None,
+        row.family_id,
+        None,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(response)
 }
 
 /// The shared response to presenting — or losing the atomic rotation race on —
@@ -493,7 +517,12 @@ async fn revoke_family_on_reuse(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn build_token_response(
+/// Generic over the executor so the refresh rotation can write the successor
+/// inside the same transaction as the revoke (rotation atomicity). State is
+/// still needed for keys/runtime settings; only the DB writes go through the
+/// executor.
+async fn build_token_response<'c, E>(
+    executor: E,
     state: &AppState,
     client: &ClientApp,
     user: &User,
@@ -501,7 +530,10 @@ async fn build_token_response(
     nonce: Option<String>,
     family: Option<Uuid>,
     auth_time: Option<i64>,
-) -> AppResult<serde_json::Value> {
+) -> AppResult<axum::response::Response>
+where
+    E: sqlx::PgExecutor<'c>,
+{
     let now = Utc::now();
     let access_exp = now + Duration::seconds(state.rt().access_token_ttl_secs);
     let id_exp = now + Duration::seconds(state.rt().id_token_ttl_secs);
@@ -542,8 +574,12 @@ async fn build_token_response(
         email_verified: crate::oidc::scope_contains(scope, "email").then_some(user.email_verified),
         auth_time: None,
         name: crate::oidc::scope_contains(scope, "profile").then(|| user.display_name.clone()),
+        // Only the account's username — never a fallback to the email: the
+        // email needs its own scope, and a `preferred_username` that silently
+        // becomes the address would leak it under `profile` alone.
         preferred_username: crate::oidc::scope_contains(scope, "profile")
-            .then(|| user.username.clone().unwrap_or_else(|| user.email.clone())),
+            .then_some(())
+            .and_then(|_| user.username.clone()),
         groups: crate::oidc::scope_contains(scope, "groups")
             .then(|| crate::models::effective_groups(&user.groups, &user.directory_groups)),
         phone_number: crate::oidc::scope_contains(scope, "phone")
@@ -579,19 +615,25 @@ async fn build_token_response(
     .bind(scope)
     .bind(family.unwrap_or_else(Uuid::new_v4))
     .bind(refresh_exp)
-    .execute(&state.pool)
+    .execute(executor)
     .await?;
 
     crate::metrics::inc_tokens_issued();
 
-    Ok(json!({
-        "access_token": access_token,
-        "token_type": "Bearer",
-        "expires_in": state.rt().access_token_ttl_secs,
-        "refresh_token": refresh,
-        "id_token": id_token,
-        "scope": scope,
-    }))
+    // RFC 6749 §5.1: token responses MUST NOT be stored by caches.
+    let response = (
+        [(axum::http::header::CACHE_CONTROL, "no-store".to_string())],
+        axum::Json(json!({
+            "access_token": access_token,
+            "token_type": "Bearer",
+            "expires_in": state.rt().access_token_ttl_secs,
+            "refresh_token": refresh,
+            "id_token": id_token,
+            "scope": scope,
+        })),
+    )
+        .into_response();
+    Ok(response)
 }
 
 #[derive(Debug, sqlx::FromRow)]

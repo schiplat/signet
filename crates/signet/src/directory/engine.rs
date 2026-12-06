@@ -51,7 +51,7 @@ const CHUNK: usize = 200;
 /// [`crate::directory::model::due_sources`], where a run older than this must not
 /// be treated as blocking. Two constants drifting apart would either wedge a
 /// source forever or start a second run alongside a live one.
-pub const STALE_RUN_MINUTES: i64 = 120;
+pub const STALE_RUN_MINUTES: i64 = 15;
 
 /// Why a run happened. Mirrors the `directory_sync_runs.trigger` CHECK.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

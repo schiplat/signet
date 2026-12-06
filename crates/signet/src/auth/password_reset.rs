@@ -97,6 +97,24 @@ async fn request_reset(
             return Ok(Json(json!({ "ok": true })));
         }
 
+        // Per-account throttle: each request invalidates the previous link,
+        // so a flood would keep the real owner's inbox full of dead links and
+        // bury a legitimate one. Three requests per hour per account, counted
+        // in the database (shared by replicas); the response stays the same
+        // always-200 so the throttle leaks nothing.
+        let recent: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM password_reset_tokens \
+             WHERE user_id = $1 AND created_at > NOW() - INTERVAL '1 hour'",
+        )
+        .bind(user.0)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(0);
+        if recent >= 3 {
+            tracing::warn!(email = %user.1, "password reset throttled per account");
+            return Ok(Json(json!({ "ok": true })));
+        }
+
         let token = random_token(32);
         let token_hash = sha256_hex(&token);
         let id = Uuid::new_v4();

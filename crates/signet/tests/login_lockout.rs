@@ -118,14 +118,12 @@ async fn sequential_failures_lock_at_the_threshold() {
     assert_eq!(lock_state(&state.pool, id).await, ((max - 1) as i32, false));
 
     // The attempt that fills the budget locks the account and restarts the
-    // counter, so the lock — not the counter — is what holds afterwards.
+    // counter — and gets the ORDINARY failure: "account locked" is spoken
+    // only to someone who already knows the address exists, so answering the
+    // existence probe with it would confirm the account.
     let outcome = attempt(&state, &email, "wrong password").await;
     assert_eq!(outcome.status, StatusCode::UNAUTHORIZED);
-    assert!(
-        outcome.body.contains("too many failed attempts"),
-        "{}",
-        outcome.body
-    );
+    assert_eq!(outcome.body, refused);
     assert_eq!(lock_state(&state.pool, id).await, (0, true));
 
     common::delete_user(&state.pool, id).await;

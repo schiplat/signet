@@ -1106,7 +1106,7 @@ async fn delete_user(
     // `scim_disabled` would read the *old* row and store the wrong value.
     let account = require_writable(&state, existing.id).await?;
     let mut guard = guard_last_admin(&state, &account, true).await?;
-    let changed = match guard.as_mut() {
+    let _changed = match guard.as_mut() {
         Some(tx) => apply_scim_delete(&mut **tx, existing.id).await,
         None => apply_scim_delete(&state.pool, existing.id).await,
     }?;
@@ -1114,17 +1114,17 @@ async fn delete_user(
         tx.commit().await?;
     }
 
-    if changed.is_some() {
-        crate::auth::session::revoke_all_sessions_notifying(&state, existing.id).await?;
-        // The delete deactivates, so the OAuth clients' refresh tokens go too —
-        // dead in effect while disabled, and the revocation is what keeps a
-        // later `active: true` from resurrecting them.
-        if let Err(e) = crate::oidc::revoke_refresh_tokens_for_user(&state.pool, existing.id).await
-        {
-            tracing::error!(error = %e, user_id = %existing.id, "failed to revoke refresh tokens on scim delete");
-        }
+    // Revocation runs on EVERY delete request, not just the one that flips
+    // the flag: an IdP retry after a crash mid-delete must not skip the
+    // credential teardown (the flag no longer flips on the retry, but the
+    // teardown is idempotent and the retry is exactly when it may be needed).
+    crate::auth::session::revoke_all_sessions_notifying(&state, existing.id).await?;
+    // The delete deactivates, so the OAuth clients' refresh tokens go too —
+    // dead in effect while disabled, and the revocation is what keeps a
+    // later `active: true` from resurrecting them.
+    if let Err(e) = crate::oidc::revoke_refresh_tokens_for_user(&state.pool, existing.id).await {
+        tracing::error!(error = %e, user_id = %existing.id, "failed to revoke refresh tokens on scim delete");
     }
-
     // Says plainly that the request was a delete and the outcome was a
     // deactivation, so the log does not read as "the row is gone".
     record_scim(
