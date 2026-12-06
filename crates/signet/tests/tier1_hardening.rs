@@ -668,3 +668,112 @@ async fn the_group_boundary_refuses_admin_targets_and_upstream_names() {
         .expect("clean up the upstream group");
     let _ = manager;
 }
+
+// ── Failed sign-ins aggregation ─────────────────────────────────────────────
+
+/// The Overview card's backend: rejected passwords grouped by account over
+/// the window, ordered by attempts. The action rows on the card call the
+/// existing endpoints, which their own tests cover.
+#[tokio::test]
+async fn failed_login_stats_aggregate_by_account() {
+    let Some(state) = common::state().await else {
+        return;
+    };
+    let (_, cookie) = common::admin_cookie(&state).await;
+    let victim = common::create_user(&state.pool, "").await;
+    let victim_email: String = sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
+        .bind(victim)
+        .fetch_one(&state.pool)
+        .await
+        .expect("read the address");
+    let bystander = common::create_user(&state.pool, "").await;
+
+    // Three rejections for the victim across two addresses, none for the
+    // bystander, one for an account deleted since (aggregation must survive
+    // it).
+    let ip_a = format!("10.{}.0.1", Uuid::new_v4().as_u128() % 200);
+    let ip_b = format!("10.{}.0.2", Uuid::new_v4().as_u128() % 200);
+    for ip in [ip_a.as_str(), ip_a.as_str(), ip_b.as_str()] {
+        signet::audit::record(
+            &state,
+            signet::audit::AuditEvent {
+                actor: Some(
+                    sqlx::query_as::<_, signet::models::User>(&format!(
+                        "SELECT {} FROM users WHERE id = $1",
+                        signet::models::USER_COLS
+                    ))
+                    .bind(victim)
+                    .fetch_one(&state.pool)
+                    .await
+                    .expect("load the victim"),
+                ),
+                action: "auth.login_failed",
+                resource_type: "user",
+                resource_id: Some(victim.to_string()),
+                detail: json!({}),
+                ip: Some(ip.to_string()),
+                user_agent: None,
+                client_id: None,
+            },
+        )
+        .await;
+    }
+    // actor_user_id NULL: the account was deleted since, so only the email
+    // identifies it - the aggregation must survive that shape.
+    sqlx::query(
+        "INSERT INTO audit_logs (id, actor_user_id, actor_email, actor_role, action, \
+         resource_type, resource_id, detail) \
+         VALUES ($1, NULL, 'gone@login.test', 'member', 'auth.login_failed', 'user', NULL, '{}')",
+    )
+    .bind(Uuid::new_v4())
+    .execute(&state.pool)
+    .await
+    .expect("record the deleted-account failure");
+
+    let (status, body) = call(
+        &common::admin_router(&state),
+        Some(&cookie),
+        None,
+        "GET",
+        "/admin/stats/failed-logins?window_hours=24",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["total"].as_i64().unwrap() >= 3, "{body}");
+
+    let accounts = body["accounts"].as_array().expect("accounts");
+    let row = accounts
+        .iter()
+        .find(|a| a["actor_email"] == json!(victim_email))
+        .expect("the victim is aggregated");
+    assert_eq!(row["attempts"], json!(3), "{row}");
+    assert_eq!(row["distinct_ips"], json!(2), "{row}");
+    assert!(
+        row["actor_user_id"].as_str().is_some(),
+        "the aggregated row carries the account id: {row}"
+    );
+
+    // Staff can read it; members cannot.
+    let member = common::create_user(&state.pool, "").await;
+    let member_cookie = {
+        let token = signet::auth::session::create_session(&state.pool, member, 1, None, None)
+            .await
+            .expect("member session");
+        format!("{}={token}", signet::auth::session::SESSION_COOKIE)
+    };
+    let (status, _) = call(
+        &common::admin_router(&state),
+        Some(&member_cookie),
+        None,
+        "GET",
+        "/admin/stats/failed-logins",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    common::delete_user(&state.pool, victim).await;
+    common::delete_user(&state.pool, member).await;
+    common::delete_user(&state.pool, bystander).await;
+}
