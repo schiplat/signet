@@ -18,6 +18,10 @@
 
 ## 1. Enforcement policy
 
+Wrong TOTP codes accumulate across challenges: ten lock TOTP verification for
+15 minutes (a successful verification resets the count), so re-login does not
+buy a fresh guessing budget.
+
 | Switch | Stored in | Who changes it | Default |
 |------|------|------|------|
 | Global `mfa.required_globally` | `app_settings` | admin | `false` |

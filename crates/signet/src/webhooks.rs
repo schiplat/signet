@@ -222,14 +222,25 @@ pub(crate) async fn attempt_delivery(
     event_id: Uuid,
     payload: &Value,
 ) -> Result<()> {
-    // A secret we cannot decrypt is treated as "no secret": signing would be
-    // wrong, and failing the delivery outright would be worse than an unsigned
-    // (still HMAC-less) attempt. The mismatch is already visible via
-    // `secret_set` in the admin list.
-    let secret = wh
-        .secret_enc
-        .as_deref()
-        .and_then(|enc| state.encryptor.decrypt(enc));
+    // A secret that cannot be decrypted FAILS the delivery: a webhook with a
+    // configured secret is an authenticated channel, and an unsigned payload
+    // is something a receiver cannot verify at all — silently downgrading to
+    // unsigned would train receivers to accept forgeries. The mismatch stays
+    // visible via `secret_set` in the admin list (usually a re-keyed
+    // `encryption.key`).
+    let secret: Option<String> = wh.secret_enc.as_deref().and_then(|enc| {
+        let decrypted = state.encryptor.decrypt(enc);
+        if decrypted.is_none() {
+            // Distinct from "no secret configured": the receiver will refuse
+            // this delivery, so say why in the logs.
+            tracing::error!(
+                url = %wh.url,
+                "the webhook's configured secret could not be decrypted \\
+                 (re-keyed encryption key?); delivery will be aborted"
+            );
+        }
+        decrypted
+    });
 
     let (body, content_type) = if wh.kind == "feishu" {
         (feishu_body(payload, secret.as_deref()), "application/json")
@@ -242,7 +253,18 @@ pub(crate) async fn attempt_delivery(
     // resolution is exactly the window a rebinding attacker needs. A blocked
     // destination is recorded as a failed delivery so it stays visible in the
     // delivery history.
-    let (success, status_code, err) =
+    // Fail closed when a secret is configured but undecryptable: that channel
+    // is authenticated, and an unsigned payload is something the receiver
+    // cannot verify. Recorded as a failed delivery so the operator sees it.
+    // A webhook with no secret at all stays legitimately unsigned.
+    let undecryptable = wh.kind != "feishu" && secret.is_none() && wh.secret_enc.is_some();
+    let (success, status_code, err) = if undecryptable {
+        (
+            false,
+            None,
+            Some("webhook secret could not be decrypted; delivery aborted".to_string()),
+        )
+    } else {
         match crate::outbound::pinned_client(&wh.url, state.config.outbound_allow_private).await {
             Err(e) => (false, None, Some(e.to_string())),
             Ok((client, url)) => {
@@ -251,11 +273,21 @@ pub(crate) async fn attempt_delivery(
                     .header("content-type", content_type)
                     .header("x-signet-event", event_id.to_string());
                 // Generic webhooks sign via header; Feishu embeds the signature
-                // in the body instead.
+                // in the body instead. The generic signature covers a timestamp
+                // (replay window, receiver-decided) and the event id alongside
+                // the body: `t=<ts>.id=<event_id>.<body>`.
                 if wh.kind != "feishu" {
                     if let Some(s) = secret.as_deref() {
-                        let sig = hmac_sha256_hex(s.as_bytes(), body.as_bytes());
-                        req = req.header("x-signet-signature", format!("sha256={sig}"));
+                        let ts = chrono::Utc::now().timestamp();
+                        let signed = format!("t={ts}.id={event_id}.{body}");
+                        let sig = hmac_sha256_hex(s.as_bytes(), signed.as_bytes());
+                        req = req
+                            .header("x-signet-timestamp", ts.to_string())
+                            .header("x-signet-event", event_id.to_string())
+                            .header(
+                                "x-signet-signature",
+                                format!("sha256=t={ts},id={event_id},v1={sig}"),
+                            );
                     }
                 }
                 match req.body(body).send().await {
@@ -267,7 +299,8 @@ pub(crate) async fn attempt_delivery(
                     Err(e) => (false, None, Some(e.to_string())),
                 }
             }
-        };
+        }
+    };
 
     sqlx::query(
         r#"

@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 struct AccessClaims {
     sub: String,
     aud: String,
+    iat: i64,
     token_use: Option<String>,
     scope: Option<String>,
 }
@@ -40,6 +41,30 @@ pub async fn userinfo(State(state): State<AppState>, headers: HeaderMap) -> AppR
         .map_err(|_| AppError::unauthorized("invalid access_token"))?;
     if data.claims.token_use.as_deref() != Some("access") {
         return Err(AppError::unauthorized("not an access token"));
+    }
+
+    // The token's audience must still be an enabled client, and a password
+    // written after the token was issued revokes it — the same semantics
+    // introspection reports, so an RP that verifies locally sees what an RP
+    // that introspects sees.
+    let client_enabled: bool =
+        sqlx::query_scalar("SELECT enabled FROM client_apps WHERE client_id = $1")
+            .bind(&data.claims.aud)
+            .fetch_optional(&state.pool)
+            .await?
+            .unwrap_or(false);
+    if !client_enabled {
+        return Err(AppError::unauthorized("invalid access_token"));
+    }
+    let password_changed_at: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT password_changed_at FROM users WHERE sub = $1")
+            .bind(&data.claims.sub)
+            .fetch_optional(&state.pool)
+            .await?;
+    if let Some(changed_at) = password_changed_at {
+        if data.claims.iat < changed_at.timestamp() {
+            return Err(AppError::unauthorized("invalid access_token"));
+        }
     }
 
     let user = sqlx::query_as::<_, User>(&format!(

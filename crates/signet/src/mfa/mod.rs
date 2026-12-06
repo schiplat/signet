@@ -1,11 +1,12 @@
-mod totp_util;
+pub(crate) mod totp_util;
 
 /// TOTP primitives reachable from integration tests. Both exist for
 /// `tests/totp_verify.rs` — the server only generates a secret at enrollment
 /// shape and verifies codes afterwards; the alias avoids colliding with the
 /// internal import above.
 pub use totp_util::{
-    code_for_step, generate_totp_secret as new_totp_secret_for_tests, verify_totp_code_step,
+    code_for_step, generate_totp_secret as new_totp_secret_for_tests, verify_totp_code,
+    verify_totp_code_step,
 };
 
 use crate::audit::{record, AuditEvent};
@@ -30,7 +31,7 @@ use std::net::SocketAddr;
 use time::Duration as TimeDuration;
 use totp_util::{
     generate_recovery_codes, generate_totp_secret, hash_recovery_codes, match_recovery_code,
-    otpauth_uri, verify_totp_code,
+    otpauth_uri,
 };
 use uuid::Uuid;
 
@@ -231,7 +232,7 @@ fn encrypt_totp_secret(state: &AppState, plaintext: &str) -> String {
 
 /// Decrypts a stored TOTP secret, falling back to plaintext for legacy rows
 /// that predate application-layer encryption (so existing users keep working).
-fn decrypt_totp_secret(state: &AppState, stored: &str) -> String {
+pub(crate) fn decrypt_totp_secret(state: &AppState, stored: &str) -> String {
     match state.encryptor.decrypt(stored) {
         Some(plaintext) => plaintext,
         None => stored.to_string(),
@@ -347,6 +348,13 @@ async fn clear_user_mfa(pool: &PgPool, user_id: Uuid) -> AppResult<()> {
         .execute(pool)
         .await?;
     sqlx::query("DELETE FROM mfa_challenges WHERE user_id = $1")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    // An admin MFA reset is a full reset: passkeys are login credentials the
+    // reset must remove too, or a compromised authenticator survives the
+    // very action an administrator runs to evict it.
+    sqlx::query("DELETE FROM webauthn_credentials WHERE user_id = $1")
         .bind(user_id)
         .execute(pool)
         .await?;
@@ -561,12 +569,21 @@ async fn verify_mfa(
     let method = body.method.as_str();
     match method {
         "totp" => {
-            // Second-factor budget. The global per-IP limiter is not an MFA
-            // control — a correct password never charges the account lockout,
-            // so a holder of a stolen password could otherwise hold a
-            // challenge, guess codes up to the IP budget, re-login for a fresh
-            // challenge, and keep going. A challenge that has burned its
-            // attempts is over; a fresh sign-in starts a new one.
+            // Second-factor budget, two layers. The per-challenge attempts
+            // bound guessing on ONE challenge — but a fresh challenge is only
+            // a fresh login away for whoever holds the password, so the
+            // account-level counter accumulates across challenges: ten wrong
+            // codes lock TOTP verification for 15 minutes (a successful
+            // verification resets it). The global per-IP limiter is not an
+            // MFA control — it never charges an account, and IPs rotate.
+            const ACCOUNT_TOTP_BUDGET: i32 = 10;
+            const ACCOUNT_TOTP_LOCK_MINUTES: i64 = 15;
+            if let Some(until) = user.totp_fail_until.filter(|t| *t > Utc::now()) {
+                let mins = ((until - Utc::now()).num_seconds() / 60 + 1).max(1);
+                return Err(AppError::unauthorized(format!(
+                    "too many failed codes; TOTP verification is locked for ~{mins} minute(s)"
+                )));
+            }
             const MAX_VERIFY_ATTEMPTS: i32 = 5;
             if challenge.failed_attempts >= MAX_VERIFY_ATTEMPTS {
                 delete_challenge(&state.pool, challenge.id).await?;
@@ -582,13 +599,30 @@ async fn verify_mfa(
             match crate::mfa::totp_util::verify_totp_code_step(&secret, &body.code)? {
                 None => {
                     // Atomic increment: N concurrent guesses must charge N
-                    // attempts, not N reads of the same base value.
-                    let attempts: i32 = sqlx::query_scalar(
+                    // attempts, not N reads of the same base value. The same
+                    // statement charges the account-level budget — spent, it
+                    // locks TOTP verification across future challenges.
+                    let (attempts, account_fails): (i32, i32) = sqlx::query_as(
                         "UPDATE mfa_challenges SET failed_attempts = failed_attempts + 1 \
-                         WHERE id = $1 RETURNING failed_attempts",
+                         WHERE id = $1 RETURNING failed_attempts, \
+                         (SELECT totp_fail_count + 1 FROM users WHERE id = $2)",
                     )
                     .bind(challenge.id)
+                    .bind(user.id)
                     .fetch_one(&state.pool)
+                    .await?;
+                    let (new_account_fails, lock) = if account_fails >= ACCOUNT_TOTP_BUDGET {
+                        (0, Utc::now() + Duration::minutes(ACCOUNT_TOTP_LOCK_MINUTES))
+                    } else {
+                        (account_fails, user.totp_fail_until.unwrap_or_default())
+                    };
+                    sqlx::query(
+                        "UPDATE users SET totp_fail_count = $2, totp_fail_until = $3 WHERE id = $1",
+                    )
+                    .bind(user.id)
+                    .bind(new_account_fails)
+                    .bind(lock)
+                    .execute(&state.pool)
                     .await?;
                     if attempts >= MAX_VERIFY_ATTEMPTS {
                         delete_challenge(&state.pool, challenge.id).await?;
@@ -597,6 +631,15 @@ async fn verify_mfa(
                     return Err(AppError::unauthorized("invalid code"));
                 }
                 Some(step) => {
+                    // Success resets the account-level budget: a legitimate
+                    // user who mistyped once is not on probation.
+                    sqlx::query(
+                        "UPDATE users SET totp_fail_count = 0, totp_fail_until = NULL \
+                         WHERE id = $1",
+                    )
+                    .bind(user.id)
+                    .execute(&state.pool)
+                    .await?;
                     // Replay protection: a code is single-use per timestep.
                     // The conditional advance is the claim — two concurrent
                     // verifications of one code cannot both move the

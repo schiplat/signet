@@ -369,7 +369,7 @@ manager 仅见允许的 action 白名单；`user.delete` / `client.delete` / `mf
 
 | 方法/路径 | 说明 |
 |-----------|------|
-| `POST /api/v1/me/email/change-request` | session；body `{ new_email }`。校验邮箱格式、与当前不同、域名白名单、未被占用；生成 30 分钟单次 token 投递到**新地址**（走 outbox 队列）。当前邮箱 `email_verified=false` 时返回 403 |
+| `POST /api/v1/me/email/change-request` | session + step-up；body `{ new_email, current_password? , totp_code? }`——账号确认当前凭据（密码，或无密码账号的 TOTP；两者皆无则以会话放行）。校验格式、与现邮箱不同、域名白名单和未占用；生成 30 分钟单次 token 发往**新地址**；变更落地时通知**旧地址**。现邮箱 `email_verified=false` 时返回 403 |
 | `GET /api/v1/me/email/confirm?token=` | 无需登录（链接即凭证）；单次消费。成功 → `302 /settings?email_changed=1`，过期 → `302 /settings?email_error=expired`，已被占用 → `302 /settings?email_error=taken`。成功时置 `email_verified=TRUE`，吊销全部会话与 refresh token，并触发 back-channel logout |
 
 ### 公开注册（默认关闭）
@@ -398,7 +398,7 @@ SMTP 中继与 CAPTCHA，否则 PATCH 返回 409；请求路径每次都会复�
 | 方法/路径 | 认证 | 说明 |
 |-----------|------|------|
 | `GET /api/v1/me/passkeys` | session | 列出当前用户 passkeys |
-| `POST /api/v1/me/passkeys/start` | session | 开始注册：返回 `{ token, challenge }` |
+| `POST /api/v1/me/passkeys/start` | session + step-up | 开始注册：body `{ current_password? , totp_code? }`——有本地密码的账号确认密码，无密码 TOTP 账号验证码。注册/移除会通知账号邮箱，管理员重置 MFA 时 passkey 一并移除 |
 | `POST /api/v1/me/passkeys/finish` | session | 完成注册：body `{ token, name, credential }` |
 | `DELETE /api/v1/me/passkeys/{id}` | session | 删除一个 passkey |
 | `POST /api/v1/passkeys/start` | 公开 | 开始登录：body `{ email }` |

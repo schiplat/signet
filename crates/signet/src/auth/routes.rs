@@ -821,6 +821,14 @@ async fn change_password(
 #[derive(Debug, Deserialize)]
 struct EmailChangeBody {
     new_email: String,
+    /// Step-up: changing the login email is the recovery channel move, so the
+    /// account confirms its current credential (password for local accounts;
+    /// TOTP for passwordless accounts that enrolled it). Absent is accepted
+    /// only for accounts with neither factor.
+    #[serde(default)]
+    current_password: Option<String>,
+    #[serde(default)]
+    totp_code: Option<String>,
 }
 
 /// Requests a change of the account's email: a verification link is delivered
@@ -847,6 +855,36 @@ async fn email_change_request(
         return Err(AppError::forbidden(
             "your current email is not verified; contact an administrator first",
         ));
+    }
+    // Step-up: the login email is the recovery channel, so moving it requires
+    // proving the current credential. Local accounts verify their password;
+    // passwordless TOTP accounts verify a code; an account with neither has
+    // no step-up credential and proceeds on its session.
+    if !user.password_hash.is_empty() {
+        let pw = body
+            .current_password
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| {
+                AppError::unauthorized("confirm your current password to change your email")
+            })?;
+        if !verify_password_offloaded(pw, &user.password_hash).await? {
+            return Err(AppError::unauthorized("current password is incorrect"));
+        }
+    } else if user.totp_enabled {
+        let code = body
+            .totp_code
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| AppError::unauthorized("enter a TOTP code to change your email"))?;
+        let secret = user
+            .totp_secret
+            .as_deref()
+            .ok_or_else(|| AppError::bad_request("totp not configured"))?;
+        let secret = crate::mfa::decrypt_totp_secret(&state, secret);
+        if !crate::mfa::verify_totp_code(&secret, code)? {
+            return Err(AppError::unauthorized("invalid TOTP code"));
+        }
     }
     // Same gate as admin moves: an excluded domain is a dead end for the user.
     crate::admission::ensure_provision_allowed(
@@ -946,6 +984,15 @@ async fn email_change_confirm(
         return Ok(confirm_redirect(&state, EmailChangeOutcome::Taken));
     }
 
+    // The old address is captured before the move: it is the one mailbox the
+    // (possibly hijacked) requester provably does NOT control, so the notice
+    // goes there while the confirmation went to the new one.
+    let old_email: String = sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|_| AppError::bad_request("invalid or expired reset token"))?;
+
     let updated = sqlx::query_as::<_, crate::models::User>(&format!(
         r#"
         UPDATE users SET email = $2, email_verified = TRUE, updated_at = NOW()
@@ -967,7 +1014,27 @@ async fn email_change_confirm(
     // The email is a recovery channel; changing it retires what it authorized.
     revoke_all_sessions(&state.pool, user_id).await?;
     crate::oidc::revoke_refresh_tokens_for_user(&state.pool, user_id).await?;
+    crate::auth::session::revoke_pat_tokens(&state.pool, user_id).await;
     crate::oidc::fire_backchannel_logout(&state, user_id).await;
+
+    // The old address learns about the move: it is the notification channel a
+    // hijacker cannot intercept, and it is how the real owner discovers the
+    // change without watching the dashboard.
+    if crate::email::configured(&state).await {
+        let _ = crate::outbox::enqueue_email(
+            &state,
+            &old_email,
+            "Your Signet email address was changed",
+            &format!(
+                "The email address of your Signet account ({old_email}) was changed to \
+                 {new_email}, and all sessions were signed out. \
+                 If this was not you, contact your administrator immediately - \
+                 the account's recovery channel has moved."
+            ),
+            state.config.dev_log_links,
+        )
+        .await;
+    }
 
     record(
         &state,

@@ -24,8 +24,14 @@ function b64urlToBufUnsafe(s: unknown): Uint8Array {
 }
 
 /** Enroll a new passkey for the current (authenticated) user. */
-export async function enrollPasskey(name: string): Promise<void> {
-  const { token, challenge } = await passkeyRegisterStart();
+export async function enrollPasskey(
+  name: string,
+  stepUp: { currentPassword?: string; totpCode?: string },
+): Promise<void> {
+  const { token, challenge } = await passkeyRegisterStart({
+    current_password: stepUp.currentPassword,
+    totp_code: stepUp.totpCode,
+  });
   const pk = (challenge as { publicKey?: Record<string, unknown> }).publicKey ?? {};
 
   const publicKey: PublicKeyCredentialCreationOptions = {

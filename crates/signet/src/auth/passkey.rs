@@ -142,11 +142,54 @@ async fn list_passkeys(
 
 // --- register ---
 
+#[derive(Debug, Deserialize)]
+struct RegisterStartBody {
+    /// Step-up for accounts with a local password (the first-password rule's
+    /// shape applies to adding a login credential, too).
+    #[serde(default)]
+    current_password: Option<String>,
+    /// Step-up for passwordless accounts protected by TOTP instead.
+    #[serde(default)]
+    totp_code: Option<String>,
+}
+
 async fn register_start(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Json(body): Json<RegisterStartBody>,
 ) -> AppResult<Json<Value>> {
     let user = current_user(&state, &headers).await?;
+    // Step-up before issuing the ceremony: a passkey is a login credential,
+    // so adding one requires proving the current credential. Accounts with a
+    // local password verify it; passwordless accounts with TOTP verify a code;
+    // an account with NEITHER (a fresh SSO-JIT member) would be locked out of
+    // passkeys entirely, so enrollment stays session-gated for them.
+    if !user.password_hash.is_empty() {
+        let pw = body
+            .current_password
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| {
+                AppError::unauthorized("confirm your current password to add a passkey")
+            })?;
+        if !crate::auth::password::verify_password_offloaded(pw, &user.password_hash).await? {
+            return Err(AppError::unauthorized("current password is incorrect"));
+        }
+    } else if user.totp_enabled {
+        let code = body
+            .totp_code
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| AppError::unauthorized("enter a TOTP code to add a passkey"))?;
+        let secret = user
+            .totp_secret
+            .as_deref()
+            .ok_or_else(|| AppError::bad_request("totp not configured"))?;
+        let secret = crate::mfa::decrypt_totp_secret(&state, secret);
+        if !crate::mfa::verify_totp_code(&secret, code)? {
+            return Err(AppError::unauthorized("invalid TOTP code"));
+        }
+    }
     let existing = load_passkeys(&state, user.id).await?;
     let exclude: Vec<CredentialID> = existing.iter().map(|p| p.cred_id().clone()).collect();
 
@@ -205,6 +248,11 @@ async fn register_finish(
 
     let credential_id = b64url_encode(passkey.cred_id().as_ref());
     let name = body.name.trim().to_string();
+    let display_name = if name.is_empty() {
+        "Passkey".to_string()
+    } else {
+        name.clone()
+    };
     let passkey_json = serde_json::to_string(&passkey).map_err(|e| AppError::Anyhow(e.into()))?;
     let id = Uuid::new_v4();
 
@@ -216,11 +264,7 @@ async fn register_finish(
     )
     .bind(id)
     .bind(user.id)
-    .bind(if name.is_empty() {
-        "Passkey".to_string()
-    } else {
-        name
-    })
+    .bind(&display_name)
     .bind(&credential_id)
     .bind(passkey_json)
     .execute(&state.pool)
@@ -237,17 +281,35 @@ async fn register_finish(
     crate::audit::record(
         &state,
         crate::audit::AuditEvent {
-            actor: Some(user),
+            actor: Some(user.clone()),
             action: "mfa.passkey_enroll",
             resource_type: "user",
             resource_id: Some(id.to_string()),
-            detail: json!({ "credential_id": credential_id }),
+            detail: json!({ "credential_id": credential_id, "name": name }),
             ip,
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
     )
     .await;
+
+    // A passkey is a login credential: the account's address is told one was
+    // added, so a hijacked session enrolling an attacker's authenticator is
+    // visible to the victim even if they only check their inbox.
+    if crate::email::configured(&state).await {
+        let _ = crate::outbox::enqueue_email(
+            &state,
+            &user.email,
+            "A passkey was added to your account",
+            &format!(
+                "A passkey named \"{}\" was just enrolled on your Signet account. \
+                 If this was not you, sign in and remove it, then change your password.",
+                display_name
+            ),
+            state.config.dev_log_links,
+        )
+        .await;
+    }
 
     Ok(Json(json!({ "ok": true, "id": id })))
 }
@@ -269,7 +331,7 @@ async fn remove_passkey(
     crate::audit::record(
         &state,
         crate::audit::AuditEvent {
-            actor: Some(user),
+            actor: Some(user.clone()),
             action: "mfa.passkey_remove",
             resource_type: "user",
             resource_id: Some(id.to_string()),
@@ -280,6 +342,19 @@ async fn remove_passkey(
         },
     )
     .await;
+
+    if crate::email::configured(&state).await {
+        let _ = crate::outbox::enqueue_email(
+            &state,
+            &user.email,
+            "A passkey was removed from your account",
+            "A passkey was just removed from your Signet account. \
+             If this was not you, sign in, change your password, and check the \
+             account's active sessions.",
+            state.config.dev_log_links,
+        )
+        .await;
+    }
 
     Ok(Json(json!({ "ok": true })))
 }

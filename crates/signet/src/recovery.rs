@@ -46,6 +46,8 @@ pub fn cli_actor() -> crate::models::User {
         email_verified: true,
         totp_enabled: false,
         totp_secret: None,
+        totp_fail_count: 0,
+        totp_fail_until: None,
         groups: Vec::new(),
         phone: None,
         provisioned_via: None,

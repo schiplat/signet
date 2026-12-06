@@ -2521,12 +2521,17 @@ struct ImportUsersBody {
 }
 
 /// One import row's update, on whichever executor its guard dictates.
+/// One import row's update. `Option` fields are the row's contract: absent
+/// means "keep what is stored", not "reset to the default" — an import whose
+/// rows only carry `display_name` must not silently blank groups, phones and
+/// roles (that was a mass-demotion-and-data-loss path). The role still applies
+/// when the row carries it: imports are the supported way to promote in bulk.
 async fn apply_import_update<'c, E>(
     executor: E,
     id: Uuid,
-    display_name: &str,
-    role: &str,
-    groups: &[String],
+    display_name: Option<&str>,
+    role: Option<&str>,
+    groups: Option<&[String]>,
     phone: Option<&str>,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error>
 where
@@ -2534,7 +2539,11 @@ where
 {
     sqlx::query(
         r#"
-        UPDATE users SET display_name = $2, role = $3, groups = signet_group_ids($4), phone = $5,
+        UPDATE users SET
+            display_name = COALESCE($2, display_name),
+            role = COALESCE($3, role),
+            groups = signet_group_ids($4),
+            phone = COALESCE($5, phone),
             updated_at = NOW()
         WHERE id = $1
         "#,
@@ -2559,6 +2568,29 @@ where
 /// row exactly as a real run would, but performs no writes: no user rows and
 /// no audit events. In-batch duplicates are tracked locally, since a dry run
 /// cannot see an earlier row's insert in the database the way a real run does.
+/// One already-present account as the import-update branch sees it: the
+/// columns a row may merge over.
+#[derive(Debug, sqlx::FromRow)]
+struct ImportExisting {
+    id: Uuid,
+    role: String,
+    display_name: String,
+    groups: Option<Vec<String>>,
+    phone: Option<String>,
+}
+
+impl ImportExisting {
+    fn parts(self) -> (Uuid, String, String, Option<Vec<String>>, Option<String>) {
+        (
+            self.id,
+            self.role,
+            self.display_name,
+            self.groups,
+            self.phone,
+        )
+    }
+}
+
 async fn import_users(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2595,42 +2627,75 @@ async fn import_users(
             errors.push(json!({ "row": idx, "email": email, "error": "invalid email" }));
             continue;
         }
-        let role = match Role::parse(row.role.as_deref().unwrap_or("member")) {
-            Ok(r) => r,
-            Err(e) => {
-                errors.push(json!({ "row": idx, "email": email, "error": e.to_string() }));
-                continue;
-            }
+        // The row's role is optional: create-mode defaults to member, while
+        // update-mode keeps the account's current role (an import whose rows
+        // carry no role must never silently demote anyone).
+        let requested_role = match row.role.as_deref() {
+            None => None,
+            Some(r) => match Role::parse(r) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    errors.push(json!({ "row": idx, "email": email, "error": e.to_string() }));
+                    continue;
+                }
+            },
         };
-        if !actor.can_assign_role(role) {
-            errors.push(json!({ "row": idx, "email": email, "error": "cannot assign this role" }));
-            continue;
-        }
 
         // Under dry_run the seen-set stands in for the database: an earlier
         // row's insert is not observable there, so a duplicate is reported as
         // "already present" exactly as the real run's SELECT would find it.
         // The placeholder id is never bound — dry_run skips every write.
         let already_touched = body.dry_run && !seen_emails.insert(email.clone());
-        let existing: Option<(Uuid, String)> = if already_touched {
-            Some((Uuid::nil(), String::new()))
+        let existing: Option<ImportExisting> = if already_touched {
+            Some(ImportExisting {
+                id: Uuid::nil(),
+                role: String::new(),
+                display_name: String::new(),
+                groups: None,
+                phone: None,
+            })
         } else {
-            sqlx::query_as("SELECT id, role FROM users WHERE email = $1 OR username = $1")
-                .bind(&email)
-                .fetch_optional(&state.pool)
-                .await?
+            sqlx::query_as(
+                "SELECT id, role, display_name, \
+                 signet_group_names(groups) AS groups, \
+                 phone FROM users WHERE email = $1 OR username = $1",
+            )
+            .bind(&email)
+            .fetch_optional(&state.pool)
+            .await?
         };
 
-        if let Some((id, existing_role)) = existing {
+        if let Some(existing) = existing {
+            let (id, existing_role, existing_display, existing_groups, existing_phone) =
+                existing.parts();
             if !body.update {
                 skipped.push(email);
                 continue;
             }
             // Update-only profile fields; role honored, passwords untouched.
-            let display_name = row.display_name.clone().unwrap_or_default();
-            let groups = row.groups.clone().unwrap_or_default();
+            // An omitted field keeps what is stored: an import whose rows only
+            // carry display_name must not blank groups, phones and roles.
+            let role = requested_role
+                .unwrap_or_else(|| Role::parse(&existing_role).unwrap_or(Role::Member));
+            if !actor.can_assign_role(role) {
+                errors.push(
+                    json!({ "row": idx, "email": email, "error": "cannot assign this role" }),
+                );
+                continue;
+            }
+            let display_name = row
+                .display_name
+                .clone()
+                .unwrap_or_else(|| existing_display.clone());
+            let groups = row
+                .groups
+                .clone()
+                .unwrap_or_else(|| existing_groups.unwrap_or_default());
             crate::groups::refuse_upstream_group_names(&state.pool, &groups).await?;
-            let phone = normalize_phone(row.phone.clone())?;
+            let phone = match row.phone.clone() {
+                Some(p) => normalize_phone(Some(p))?,
+                None => existing_phone.clone(),
+            };
             // `/setup` re-arms when the last active administrator goes, so a
             // row that would demote the only one is refused — the same answer
             // the admin API gives, reported as this row's error. A dry run
@@ -2655,9 +2720,9 @@ async fn import_users(
                 Some(mut tx) => match apply_import_update(
                     &mut *tx,
                     id,
-                    &display_name,
-                    role.as_str(),
-                    &groups,
+                    Some(&display_name),
+                    Some(role.as_str()),
+                    Some(&groups),
                     phone.as_deref(),
                 )
                 .await
@@ -2668,9 +2733,9 @@ async fn import_users(
                 None => apply_import_update(
                     &state.pool,
                     id,
-                    &display_name,
-                    role.as_str(),
-                    &groups,
+                    Some(&display_name),
+                    Some(role.as_str()),
+                    Some(&groups),
                     phone.as_deref(),
                 )
                 .await
@@ -2678,7 +2743,19 @@ async fn import_users(
                 .map_err(|e| e.to_string()),
             };
             match result {
-                Ok(()) => updated.push(email),
+                Ok(()) => {
+                    per_row_events.push(crate::audit::AuditEvent {
+                        actor: Some(actor.clone()),
+                        action: "user.update",
+                        resource_type: "user",
+                        resource_id: Some(id.to_string()),
+                        detail: json!({ "via": "import", "email": email }),
+                        ip: ip.clone(),
+                        user_agent: crate::http::extract::user_agent(&headers),
+                        client_id: None,
+                    });
+                    updated.push(email);
+                }
                 Err(error) => {
                     errors.push(json!({ "row": idx, "email": email, "error": error }));
                 }
@@ -2745,7 +2822,14 @@ async fn import_users(
                 continue;
             }
         }
-        if let Some(p) = &normalize_phone(row.phone.clone())? {
+        let phone_check = match normalize_phone(row.phone.clone()) {
+            Ok(p) => p,
+            Err(e) => {
+                errors.push(json!({ "row": idx, "email": email, "error": e.to_string() }));
+                continue;
+            }
+        };
+        if let Some(p) = &phone_check {
             if phone_exists(&state.pool, p, None).await?
                 || (body.dry_run && !seen_phones.insert(p.clone()))
             {
@@ -2759,10 +2843,21 @@ async fn import_users(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| email.split('@').next().unwrap_or("user").to_string());
         let id = Uuid::new_v4();
+        let role = requested_role.unwrap_or(Role::Member);
+        if !actor.can_assign_role(role) {
+            errors.push(json!({ "row": idx, "email": email, "error": "cannot assign this role" }));
+            continue;
+        }
         let sub = id.to_string();
         let groups = row.groups.clone().unwrap_or_default();
         crate::groups::refuse_upstream_group_names(&state.pool, &groups).await?;
-        let phone = normalize_phone(row.phone.clone())?;
+        let phone = match normalize_phone(row.phone.clone()) {
+            Ok(p) => p,
+            Err(e) => {
+                errors.push(json!({ "row": idx, "email": email, "error": e.to_string() }));
+                continue;
+            }
+        };
         let mut new_user =
             crate::models::NewUser::new(id, &sub, &email, &display_name, &password_hash);
         new_user.role = role.as_str();
