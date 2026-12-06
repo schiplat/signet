@@ -559,7 +559,7 @@ if !verify_password(&body.password, &user.password_hash)? { ... }
 
 本地 `failed_login_attempts` 与 AD 自身锁定策略会**叠加**，可能把用户锁死且互相掩盖原因。建议策略：
 
-- LDAP 认证**失败不计入**本地锁定（交由目录侧的锁定策略）；
+- LDAP 认证**失败不计入**本地锁定（交由目录侧的锁定策略）——**部署方须确认目录侧确实启用了账户锁定**：Signet 的按 IP 限流与 CAPTCHA 是 IP 维度的刹车，不是账号维度的；没有自带锁定策略的 AD/LDAP 会让目录密码暴露在分布式慢速猜解之下；
 - 但**仍记录**审计 `auth.login.failed` 与 Prometheus 指标，保留暴力破解可见性。
 
 **已按此实现**：`Credential::Invalid { counts_toward_lockout: false }` 表达这一决定，登录处理器据此跳过 `failed_login_attempts` 自增与本地锁定分支，审计与指标照写（指标走 `signet_directory_login_failures_total`，与本地失败分开）。判定放在返回类型里而不是调用处，是为了让"这个失败该不该记本地账"成为一个必须显式回答的问题。

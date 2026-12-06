@@ -53,7 +53,16 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
 - **A stale directory-sync run unwedges after 15 minutes** (previously two
   hours), and **`PUT /admin/directory/sources/{code}` with `enabled: false`
   now releases the source's claims** exactly like `POST …/enabled` does.
-- **Directory sync refuses mass disables.** Beyond the existing empty-upstream
+- **Directory sync refuses mass disables.**
+- **The directory-sync docs now state the deployment-side duty explicitly**:
+  the directory's own account-lockout policy owns password guessing for
+  bind-through accounts, and must actually be enabled — Signet's per-IP
+  limiter and CAPTCHA are IP-scoped brakes, not account-scoped ones.
+- **The `email_verified` semantics are documented**: the flag means "this
+  address is trusted" — set by proof (sign-up link, email-change
+  confirmation) or by vouching at creation (admin, SCIM, trusted upstream).
+  Creation-time vouching is deliberate: an unverified default would strand
+  vouched users behind the email-change 403 with no way to prove control. Beyond the existing empty-upstream
   refusal, a run is refused when every returned entry was skipped as unreadable
   or when it would disable more than half of the source's linked users — a
   mapping typo used to read as "everyone left the company". The CLI's
@@ -179,6 +188,16 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
   roles through absent fields), an imported password is temporary under the
   first-password rule, updated rows carry a per-row `user.update` audit
   event, and a malformed phone aborts the row instead of the whole loop.
+- **The Overview gains a Failed sign-ins card**: the accounts that absorbed
+  rejected passwords in the last 24 hours, as a share-by-account donut with a
+  per-account table (attempts, distinct IPs, last attempt) and follow-up
+  actions — revoke sessions, send a one-time reset link, freeze the account.
+  Data comes from the `auth.login_failed` audit trail, so nothing new is
+  recorded.
+- **The directory-conflict review dialog carries the full entry details** —
+  external id, DN and first/last seen beside the email/name/username —
+  instead of only what fits on the list row. Copy entry details includes
+  them.
 - **The Overview setup guide gains an advisory "second administrator" step** —
   with setup being one-shot, a second admin is the recovery path if the first
   is lost.

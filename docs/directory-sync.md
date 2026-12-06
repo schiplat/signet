@@ -806,7 +806,10 @@ Local `failed_login_attempts` and AD's own lockout policy **stack**, potentially
 locking a user out with the causes masking each other. Recommended policy:
 
 - LDAP authentication **failures do not count** towards local lockout (the
-  directory's own policy governs);
+  directory's own policy governs) — **the deployment must ensure the
+  directory actually has one enabled**: Signet's per-IP limiter and CAPTCHA
+  are IP-scoped brakes, not account-scoped ones, and an AD/LDAP without its
+  own lockout leaves directory passwords open to distributed slow guessing;
 - But `auth.login.failed` audits and Prometheus metrics are **still recorded**,
   preserving brute-force visibility.
 

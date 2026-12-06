@@ -13,6 +13,7 @@ import {
   Laptop,
   Monitor,
   MonitorSmartphone,
+  ShieldAlert,
   ShieldCheck,
   Smartphone,
   Terminal,
@@ -29,6 +30,7 @@ import LoginTrendChart from "@/components/ui/LoginTrendChart.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import { useBrandingStore } from "@/stores/branding";
+import { confirm } from "@/lib/confirm";
 import {
   fetchAdminStats,
   fetchServerSettings,
@@ -40,6 +42,11 @@ import {
   type NameCount,
   type ServerSettings,
   type SmtpSettings,
+  fetchFailedLogins,
+  disableUser,
+  revokeUserSessions,
+  sendPasswordReset,
+  type FailedLoginAccount,
 } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth";
 
@@ -47,6 +54,7 @@ const branding = useBrandingStore();
 const loading = ref(true);
 const error = ref("");
 const stats = ref<AdminStats | null>(null);
+const failedLogins = ref<FailedLoginAccount[]>([]);
 
 // --- first-run setup guide ------------------------------------------------
 //
@@ -265,6 +273,70 @@ const guideSteps = computed<GuideStep[]>(() => {
   ];
 });
 
+const failedItems = computed(() => {
+  const top = failedLogins.value.slice(0, 6);
+  const rest = failedLogins.value.slice(6).reduce((sum, a) => sum + a.attempts, 0);
+  const items = top.map((a) => ({
+    name: a.actor_email ?? "(unknown account)",
+    count: a.attempts,
+  }));
+  if (rest > 0) items.push({ name: "other accounts", count: rest });
+  return items;
+});
+
+async function freezeFailedAccount(account: FailedLoginAccount) {
+  if (!account.actor_user_id || !account.actor_email) return;
+  if (
+    !(await confirm({
+      title: "Freeze this account?",
+      message: `"${account.actor_email}" will be signed out everywhere and cannot sign in until an administrator unfreezes it.`,
+      confirmText: "Freeze",
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  await disableUser(account.actor_user_id);
+  failedLogins.value = failedLogins.value.filter(
+    (a) => a.actor_user_id !== account.actor_user_id,
+  );
+}
+
+async function sendResetToFailedAccount(account: FailedLoginAccount) {
+  if (!account.actor_user_id || !account.actor_email) return;
+  if (
+    !(await confirm({
+      title: "Send password reset link?",
+      message: `A one-time link that sets a new password for "${account.actor_email}" will be generated. It expires in 30 minutes.`,
+      confirmText: "Send",
+    }))
+  ) {
+    return;
+  }
+  const res = await sendPasswordReset(account.actor_user_id);
+  if (res.link) {
+    void confirm({
+      title: "Copy this one-time link",
+      message: `No SMTP relay is configured, so the link is shown here. Pass it to ${account.actor_email} over a channel you trust.\n\n${res.link}`,
+      confirmText: "Done",
+    });
+  } else {
+    void confirm({
+      title: "Reset link sent",
+      message: `A one-time link was emailed to ${account.actor_email}.`,
+      confirmText: "Done",
+    });
+  }
+}
+
+async function revokeFailedAccountSessions(account: FailedLoginAccount) {
+  if (!account.actor_user_id) return;
+  await revokeUserSessions(account.actor_user_id);
+  failedLogins.value = failedLogins.value.filter(
+    (a) => a.actor_user_id !== account.actor_user_id,
+  );
+}
+
 const guideDone = computed(() => guideSteps.value.filter((s) => s.status === "done").length);
 const guideRequiredPending = computed(
   () => guideSteps.value.filter((s) => s.required && s.status !== "done").length,
@@ -369,6 +441,8 @@ async function load() {
   error.value = "";
   try {
     stats.value = await fetchAdminStats(clientFilter.value || undefined);
+
+    failedLogins.value = (await fetchFailedLogins(24)).accounts;
   } catch (e) {
     error.value = e instanceof Error ? e.message : "Failed to load overview";
   } finally {
@@ -843,6 +917,91 @@ function formatShortTime(iso: string) {
             />
           </div>
         </div>
+    </section>
+
+    <!-- Failed sign-ins: the accounts absorbing rejected passwords, with the
+         follow-up actions an incident needs. Appears only when there is
+         something to act on. -->
+    <section
+      v-if="failedLogins.length > 0"
+      class="surface-card px-5 py-6"
+    >
+      <div class="mb-4 flex items-center justify-between">
+        <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
+          <ShieldAlert class="h-4 w-4 text-amber-500" />
+          Failed sign-ins
+        </h2>
+        <span class="type-meta">Last 24 hours · by account</span>
+      </div>
+      <div class="grid gap-6 lg:grid-cols-[280px_1fr]">
+        <DonutChart
+          title="Share by account"
+          :icon="ShieldAlert"
+          :items="failedItems"
+        />
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm">
+            <thead>
+              <tr class="border-b border-border/40">
+                <th class="py-2 pr-4 font-medium">Account</th>
+                <th class="py-2 pr-4 text-right font-medium">Attempts</th>
+                <th class="py-2 pr-4 text-right font-medium">IPs</th>
+                <th class="py-2 pr-4 font-medium">Last attempt</th>
+                <th class="py-2 text-right font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="a in failedLogins"
+                :key="a.actor_user_id ?? a.actor_email ?? 'unknown'"
+                class="border-b border-border/40 last:border-0"
+              >
+                <td class="py-2 pr-4 font-medium">
+                  {{ a.actor_email ?? "(unknown)" }}
+                </td>
+                <td class="py-2 pr-4 text-right tabular-nums">{{ a.attempts }}</td>
+                <td class="py-2 pr-4 text-right tabular-nums">{{ a.distinct_ips }}</td>
+                <td class="py-2 pr-4 type-meta">
+                  {{ new Date(a.last_seen).toLocaleString() }}
+                </td>
+                <td class="py-2 text-right">
+                  <div class="flex justify-end gap-1">
+                    <UiButton
+                      variant="ghost"
+                      size="sm"
+                      title="Revoke all sessions for this account"
+                      @click="revokeFailedAccountSessions(a)"
+                    >
+                      Revoke sessions
+                    </UiButton>
+                    <UiButton
+                      variant="ghost"
+                      size="sm"
+                      title="Send a one-time password reset link"
+                      @click="sendResetToFailedAccount(a)"
+                    >
+                      Reset link
+                    </UiButton>
+                    <UiButton
+                      v-if="auth.isAdmin && a.actor_user_id"
+                      variant="ghost"
+                      size="sm"
+                      title="Freeze this account"
+                      @click="freezeFailedAccount(a)"
+                    >
+                      Freeze
+                    </UiButton>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="type-meta mt-2">
+            Actions need the administrator role; the full event trail lives in
+            Audit logs (action `auth.login_failed`).
+          </p>
+        </div>
+      </div>
     </section>
 
     <!-- Per-app ranking + recent logins -->
