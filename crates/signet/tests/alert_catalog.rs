@@ -160,6 +160,9 @@ fn the_credential_surface_is_covered() {
         "api_token.create",
         "oauth.consent_grant",
         "oauth.refresh_reuse",
+        "auth.identity.link",
+        "auth.identity.unlink",
+        "directory.user.disabled",
         "user.disable",
         "user.enable",
     ] {
@@ -184,6 +187,7 @@ fn the_control_plane_is_covered() {
         "client.delete",
         "scim.token_rotate",
         "scim.token_revoke",
+        "directory.conflict.opened",
     ] {
         assert!(
             signet::notify::catalog::notifies(action),

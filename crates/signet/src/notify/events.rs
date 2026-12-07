@@ -145,3 +145,76 @@ pub fn admin_action(label: &str, actor: &str, facts: &[(&str, String)]) -> Email
 pub fn settings_changed(label: &str, actor: &str, detail: &serde_json::Value) -> Email {
     admin_action(label, actor, &[("Change", detail.to_string())])
 }
+
+/// The directory suspended the account (sync no longer lists it).
+pub fn directory_suspended(account: &str, source: &str, reason: &str) -> Email {
+    Email::new(
+        format!("Your account was suspended ({account})"),
+        Audience::Account,
+    )
+    .lead(
+        "Your account was suspended automatically: the directory no longer lists it, so the \
+         periodic sync suspended it.",
+    )
+    .fact("Account", account)
+    .fact("Directory", source)
+    .fact("Reason", reason)
+    .fact("When", now_line())
+    .advice(
+        "Data and history are kept. If you should still be listed, contact your administrator - \
+         restoration happens through the directory, not here.",
+    )
+}
+
+/// A third-party sign-in identity was linked to the account.
+pub fn identity_linked(account: &str, provider: &str) -> Email {
+    Email::new(
+        format!("A sign-in identity was linked to {account}"),
+        Audience::Account,
+    )
+    .lead("A third-party sign-in identity was just linked to your account.")
+    .fact("Account", account)
+    .fact("Provider", provider)
+    .fact("When", now_line())
+    .advice(
+        "That identity can now sign in as you. If this was not you, remove it and change your \
+         password immediately.",
+    )
+}
+
+/// A third-party sign-in identity was removed from the account.
+pub fn identity_unlinked(account: &str, provider: &str) -> Email {
+    Email::new(
+        format!("A sign-in identity was unlinked from {account}"),
+        Audience::Account,
+    )
+    .lead("A third-party sign-in identity was removed from your account.")
+    .fact("Account", account)
+    .fact("Provider", provider)
+    .fact("When", now_line())
+    .advice(
+        "That identity can no longer sign in as you. If this was not you, check your active \
+         sessions and contact your administrator.",
+    )
+}
+
+/// One digest for the conflicts a sync run newly opened.
+pub fn sync_conflicts(source: &str, run_lines: &[String]) -> Email {
+    let mut email = Email::new(
+        format!("Signet: {source} sync opened new conflicts"),
+        Audience::AdminsExceptActor,
+    )
+    .lead(format!(
+        "The {source} directory sync opened {} new conflict{} that need a decision. Nothing was \
+         written; the entries are held.",
+        run_lines.len(),
+        if run_lines.len() == 1 { "" } else { "s" },
+    ))
+    .fact("Source", source);
+    for line in run_lines {
+        email = email.fact("Conflict", line.clone());
+    }
+    email
+        .fact("When", now_line())
+        .advice("Decide on the Directory sync page; the entries stay held until then.")
+}

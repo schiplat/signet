@@ -188,6 +188,22 @@ pub const ALERTS: &[AlertSpec] = &[
         "A personal access token was issued for the account.",
     ),
     account(
+        "identity_link",
+        "auth.identity.link",
+        true,
+        false,
+        "Sign-in identity linked",
+        "A third-party sign-in identity was linked to the account.",
+    ),
+    account(
+        "identity_unlink",
+        "auth.identity.unlink",
+        true,
+        false,
+        "Sign-in identity unlinked",
+        "A third-party sign-in identity was removed from the account.",
+    ),
+    account(
         "consent_grant",
         "oauth.consent_grant",
         true,
@@ -233,6 +249,14 @@ pub const ALERTS: &[AlertSpec] = &[
         true,
         "Account suspended",
         "An administrator suspended the account.",
+    ),
+    account(
+        "directory_suspended",
+        "directory.user.disabled",
+        true,
+        false,
+        "Suspended by directory sync",
+        "The directory no longer lists this account, so sync suspended it.",
     ),
     account(
         "account_enabled",
@@ -425,6 +449,14 @@ pub const ALERTS: &[AlertSpec] = &[
         "Which email domains may sign in was edited.",
     ),
     admins(
+        "sync_conflicts_opened",
+        "directory.conflict.opened",
+        false,
+        "New sync conflicts",
+        "A sync run opened conflicts that need a decision. Off by default: the sync page and
+        the Overview banner carry the same list.",
+    ),
+    admins(
         "alerts_settings",
         "settings.alerts_update",
         false,
@@ -473,8 +505,6 @@ pub const SILENT_ACTIONS: &[&str] = &[
     // an internet-facing instance; the count is in the audit log.
     "auth.sign_in_blocked",
     // Federation lifecycle: the account's own flows handle what matters.
-    "auth.identity.link",
-    "auth.identity.unlink",
     "auth.directory_unavailable",
     // User and group management detail.
     "user.create",
@@ -505,15 +535,13 @@ pub const SILENT_ACTIONS: &[&str] = &[
     "settings.branding_logo_remove",
     // SMTP test messages are the admin's own action, answered inline.
     "settings.smtp_test",
-    // Directory sync emits one event per entry; the run summary is the
-    // delivery (see `directory::is_summary_only_action`), and the first driver
-    // here is the operational webhook rather than mail.
+    // Directory sync run lifecycle and per-entry creates; suspensions and
+    // new conflicts have their own alerts, the rest is the run summary's job
+    // (see `directory::is_summary_only_action`).
     "directory.sync.started",
     "directory.sync.finished",
     "directory.sync.failed",
     "directory.user.created",
-    "directory.user.disabled",
-    "directory.conflict.opened",
     "directory.link",
     "directory.unlink",
     "directory.conflict.resolved",

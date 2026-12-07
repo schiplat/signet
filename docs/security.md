@@ -156,12 +156,18 @@ application layer** rather than stored in plaintext:
   address change (the old address is told), TOTP enroll/disable, admin MFA
   reset, recovery-code regeneration and use, passkey add/remove, authenticator
   re-bind, API token creation, application authorisation, refresh-token reuse,
-  and account suspend/restore.
+  account suspend/restore, **suspension by directory sync** (naming the source
+  and the reason), and **third-party sign-in identities being linked or
+  unlinked** - a linked identity can sign in as the account, so the owner hears
+  at once.
 - Alerted to the other administrators: administrator creation, issuer / HTTPS /
   repeat-change policy edits, email relay and CAPTCHA edits and resets, runtime
   policy edits, public sign-up and federation switches, sign-in allowlist
   changes, account deletion, client secret rotation and deletion, SCIM token
-  rotation and revocation, and changes to the alert switches themselves.
+  rotation and revocation, changes to the alert switches themselves, and **new
+  sync conflicts** - one digest per run, only for conflicts the run newly
+  opened (off by default; the sync page and the Overview banner carry the same
+  list).
 - Two properties are deliberate. The alert-switch notice **ignores the
   switches** (a hijacker turns alerts off first; that notice must still
   arrive) and, on a single-administrator instance where no peer exists, it goes

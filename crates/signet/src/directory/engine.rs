@@ -829,6 +829,9 @@ async fn reconcile_conflicts(
         .collect();
 
     let mut opened: Vec<AuditEvent> = Vec::new();
+    // Reader-facing one-liners for the administrator digest, kept beside the
+    // audit events so the two can never disagree about what was opened.
+    let mut opened_lines: Vec<String> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
 
     for change in plan
@@ -890,6 +893,13 @@ async fn reconcile_conflicts(
                             "owner_user_id": info.owner_user_id,
                             "email": fields.email,
                         }),
+                    ));
+                    opened_lines.push(format!(
+                        "{} - {} on {}: \"{}\"",
+                        fields.email,
+                        info.kind.as_str(),
+                        info.field,
+                        info.value,
                     ));
                 }
             }
@@ -990,6 +1000,29 @@ async fn reconcile_conflicts(
     if opened_any {
         crate::directory::conflicts::refresh_open_gauge(&state.pool).await;
     }
+
+    // Newly opened conflicts are one digest per run, not one mail per conflict
+    // and not a repeat for conflicts already open from earlier runs. Off by
+    // default: the sync page and the Overview banner carry the same list.
+    if !opened_lines.is_empty() {
+        const MAX_LINES: usize = 50;
+        let mut lines = opened_lines.clone();
+        lines.truncate(MAX_LINES);
+        if opened_lines.len() > MAX_LINES {
+            lines.push(format!(
+                "... and {} more (the sync page has the full list)",
+                opened_lines.len() - MAX_LINES
+            ));
+        }
+        crate::notify::dispatch(
+            state,
+            "sync_conflicts_opened",
+            None,
+            actor.as_ref().map(|u| u.id),
+            crate::notify::events::sync_conflicts(&row.code, &lines),
+        )
+        .await;
+    }
     Ok(())
 }
 
@@ -1078,6 +1111,7 @@ async fn apply_disables(
         });
     }
 
+    let disabled_ids: Vec<Uuid> = disabled.clone();
     let events: Vec<AuditEvent> = held
         .iter()
         .map(|user_id| {
@@ -1110,6 +1144,34 @@ async fn apply_disables(
         }))
         .collect();
     crate::audit::record_many(state, events).await;
+
+    // Each suspended person is told, one message each - the same split as an
+    // administrator disable (administrators hear once, the affected person
+    // always). The reason names the directory, so the mail does not read as an
+    // operator's decision. A switched-off preference or the master switch
+    // silences it per person; a mass offboarding is still one mail per address,
+    // which is the honest shape: every recipient is individually affected.
+    let disabled_pairs: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, email FROM users WHERE id = ANY($1)")
+            .bind(&disabled_ids)
+            .fetch_all(&state.pool)
+            .await
+            .unwrap_or_default();
+    for (user_id, email) in disabled_pairs {
+        // The audit keeps the machine reason; the mail gets the reader's words.
+        let reason = match reasons.get(&user_id).copied() {
+            Some(plan::REASON_OUT_OF_SCOPE) => "outside this sync's scope",
+            _ => "no longer listed in the directory",
+        };
+        crate::notify::dispatch(
+            state,
+            "directory_suspended",
+            Some(user_id),
+            None,
+            crate::notify::events::directory_suspended(&email, &row.code, reason),
+        )
+        .await;
+    }
     Ok(())
 }
 

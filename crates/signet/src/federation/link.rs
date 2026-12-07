@@ -226,10 +226,21 @@ pub async fn confirm_pending_link(
             resource_type: "user",
             resource_id: Some(user.id.to_string()),
             detail: json!({ "provider": provider_code, "via": "pending_confirmed" }),
-            ip,
+            ip: ip.clone(),
             user_agent: None,
             client_id: None,
         },
+    )
+    .await;
+
+    // A linked identity can sign in as this account: the owner hears at once,
+    // because a link they did not make is a takeover in progress.
+    crate::notify::dispatch(
+        state,
+        "identity_link",
+        Some(user.id),
+        Some(user.id),
+        crate::notify::events::identity_linked(&user.email, &provider_code),
     )
     .await;
 

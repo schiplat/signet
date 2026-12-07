@@ -214,14 +214,24 @@ async fn unlink_identity(
         &state,
         AuditEvent {
             resource_id: Some(user.id.to_string()),
-            actor: Some(user),
+            actor: Some(user.clone()),
             action: "auth.identity.unlink",
             resource_type: "user",
             detail: json!({ "provider": provider_code }),
-            ip,
+            ip: ip.clone(),
             user_agent: None,
             client_id: None,
         },
+    )
+    .await;
+    // Losing a linked identity means losing that sign-in path: the owner hears
+    // whether they did it or someone else did.
+    crate::notify::dispatch(
+        &state,
+        "identity_unlink",
+        Some(user.id),
+        Some(user.id),
+        crate::notify::events::identity_unlinked(&user.email, &provider_code),
     )
     .await;
     Ok(Json(json!({ "ok": true })))

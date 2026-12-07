@@ -111,11 +111,13 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
     address is told), TOTP enroll/disable, admin MFA reset, recovery-code
     regeneration and use, passkey add/remove, authenticator re-bind, API token
     creation, application authorisation, refresh-token reuse, account
-    suspend/restore.
+    suspend/restore, suspension by directory sync (naming the source and the
+    reason), and third-party sign-in identities linked or unlinked.
   - To the other administrators: administrator creation, issuer and HTTPS
     policy, email relay, CAPTCHA, runtime policy, public sign-up, federation,
     sign-in allowlist, account deletion, client secret rotation/deletion, SCIM
-    token rotation/revocation, and changes to the alert switches themselves.
+    token rotation/revocation, changes to the alert switches themselves, and
+    newly opened sync conflicts (one digest per run, off by default).
   - The alert-switch notice deliberately ignores the switches (it reports
     them) and falls back to the actor on a single-administrator instance; a
     bulk suspend sends one digest per administrator, not one per account.
