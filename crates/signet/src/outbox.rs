@@ -124,14 +124,30 @@ struct OutboxRow {
 }
 
 async fn drain_due(state: &AppState) -> Result<()> {
+    // Claim, then deliver. The claim is one atomic UPDATE whose row selector
+    // takes `FOR UPDATE SKIP LOCKED`, so two replicas polling together each
+    // get disjoint rows - the plain SELECT this used to be would let both
+    // workers take the same batch and deliver every webhook and email twice.
+    // The claim itself counts the attempt and pushes `next_attempt_at` two
+    // minutes out: a worker that dies mid-delivery leaves the row to be
+    // retried, and a row poisoned enough to crash the worker every pass still
+    // runs out of attempts and drops like any other failure.
     let rows: Vec<OutboxRow> = sqlx::query_as(
         r#"
-            SELECT id, kind, webhook_id, event_id, payload,
-                   email_to, email_subject, email_body_enc, email_log_body, attempts
-            FROM outbox
-            WHERE attempts < 5 AND next_attempt_at <= NOW()
-            ORDER BY next_attempt_at
-            LIMIT 200
+            WITH due AS (
+                SELECT id FROM outbox
+                WHERE attempts < 5 AND next_attempt_at <= NOW()
+                ORDER BY next_attempt_at
+                LIMIT 200
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE outbox o
+            SET attempts = o.attempts + 1, next_attempt_at = NOW() + INTERVAL '2 minutes'
+            FROM due
+            WHERE o.id = due.id
+            RETURNING o.id, o.kind, o.webhook_id, o.event_id, o.payload,
+                      o.email_to, o.email_subject, o.email_body_enc,
+                      o.email_log_body, o.attempts
             "#,
     )
     .fetch_all(&state.pool)
@@ -173,20 +189,21 @@ async fn drain_due(state: &AppState) -> Result<()> {
                     .await?;
             }
             Err(e) => {
-                let attempts = row.attempts + 1;
-                if let Some(backoff) = BACKOFF.get(row.attempts as usize) {
+                // `attempts` was already counted at claim time, so this is the
+                // attempt number that just failed: schedule the retry after the
+                // matching backoff, or drop when the last one failed.
+                if let Some(backoff) = BACKOFF.get((row.attempts - 1) as usize) {
                     sqlx::query(
-                        "UPDATE outbox SET attempts = $2, next_attempt_at = NOW() + $3::interval, \
-                         last_error = $4 WHERE id = $1",
+                        "UPDATE outbox SET next_attempt_at = NOW() + $2::interval, \
+                         last_error = $3 WHERE id = $1",
                     )
                     .bind(row.id)
-                    .bind(attempts)
                     .bind(backoff.as_secs().to_string() + " seconds")
                     .bind(e.to_string())
                     .execute(&state.pool)
                     .await?;
                 } else {
-                    tracing::warn!(error = %e, row = %row.id, attempts, "outbox row dropped after final attempt");
+                    tracing::warn!(error = %e, row = %row.id, attempts = row.attempts, "outbox row dropped after final attempt");
                     sqlx::query("DELETE FROM outbox WHERE id = $1")
                         .bind(row.id)
                         .execute(&state.pool)

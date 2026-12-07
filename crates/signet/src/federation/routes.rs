@@ -770,10 +770,14 @@ async fn callback(
             }
 
             if let Some(session_user_id) = session_user_id {
-                sqlx::query(
+                // A concurrent callback for the same subject can win the unique
+                // race; DO NOTHING turns that 500 into a re-read, and the
+                // re-read keeps a foreign bind from slipping through as ours.
+                let inserted = sqlx::query(
                     "INSERT INTO user_identities \
                          (id, user_id, provider_code, subject, email, raw, last_login_at) \
-                     VALUES ($1, $2, $3, $4, $5, $6, NOW())",
+                     VALUES ($1, $2, $3, $4, $5, $6, NOW()) \
+                     ON CONFLICT (provider_code, subject) DO NOTHING",
                 )
                 .bind(uuid::Uuid::new_v4())
                 .bind(session_user_id)
@@ -784,6 +788,54 @@ async fn callback(
                 .execute(&state.pool)
                 .await
                 .map_err(AppError::from)?;
+                if inserted.rows_affected() == 0 {
+                    let owner: Option<uuid::Uuid> = sqlx::query_scalar(
+                        "SELECT user_id FROM user_identities \
+                         WHERE provider_code = $1 AND subject = $2",
+                    )
+                    .bind(&provider_code)
+                    .bind(&profile.subject)
+                    .fetch_optional(&state.pool)
+                    .await
+                    .map_err(AppError::from)?;
+                    if owner != Some(session_user_id) {
+                        return Ok(sso_fail_redirect(
+                            &state,
+                            jar,
+                            &provider_code,
+                            "state_mismatch",
+                            ip,
+                            user_agent,
+                            return_to.as_deref(),
+                        )
+                        .await);
+                    }
+                }
+                // A bind hands a new sign-in path to this account - the same
+                // takeover surface the pending-confirm path alerts on, so all
+                // three bind paths speak (JIT creates the account and its first
+                // identity in one breath; there is no pre-existing owner to
+                // warn, and the creator just performed the sign-in).
+                // The display address for the mail: prefer what the provider
+                // asserted, else the session user's own (WeChat asserts none).
+                let display_email = match profile.email.clone().filter(|e| !e.trim().is_empty()) {
+                    Some(email) => email,
+                    None => sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
+                        .bind(session_user_id)
+                        .fetch_optional(&state.pool)
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
+                };
+                crate::notify::dispatch(
+                    &state,
+                    "identity_link",
+                    Some(session_user_id),
+                    Some(session_user_id),
+                    crate::notify::events::identity_linked(&display_email, &provider_code),
+                )
+                .await;
                 session_user_id
             } else {
                 // 1) Trusted email matches an existing active user → link.
@@ -862,6 +914,24 @@ async fn callback(
                 .execute(&state.pool)
                 .await
                 .map_err(AppError::from)?;
+                // Auto-link attached a new identity to a pre-existing account:
+                // exactly the event the owner must hear about, whether the
+                // match was their own doing or someone else's claim on their
+                // address. JIT-created accounts skip this - the identity IS the
+                // account's first login, performed by its owner.
+                if auto.is_some() {
+                    crate::notify::dispatch(
+                        &state,
+                        "identity_link",
+                        Some(user_id),
+                        Some(user_id),
+                        crate::notify::events::identity_linked(
+                            profile.email.as_deref().unwrap_or(""),
+                            &provider_code,
+                        ),
+                    )
+                    .await;
+                }
                 user_id
             }
         }

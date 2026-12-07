@@ -228,8 +228,9 @@ runtime-settings snapshot (except challenges already persisted) — are not shar
 across replicas. Behind a load balancer this shows up as: the rate-limit budget
 multiplied by the replica count, passkey sign-in failing without sticky sessions,
 and setting changes taking up to 30 seconds to reach other replicas. Everything
-else — sessions, SCIM, audit, sync mutual exclusion — lives in the database and
-is replica-safe.
+else — sessions, SCIM, audit, sync mutual exclusion, and the outbox (its
+worker claims rows with `FOR UPDATE SKIP LOCKED`, so replicas split the queue
+rather than double-deliver) — lives in the database and is replica-safe.
 
 Runtime settings and the signing-key ring both re-read every 30 seconds, so that
 interval bounds cross-replica propagation (`signet keys rotate` also hot-loads

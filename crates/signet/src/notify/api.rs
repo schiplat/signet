@@ -48,18 +48,29 @@ async fn list(
     .fetch_one(&state.pool)
     .await?;
 
-    let filter = if q.unread.unwrap_or(false) { "AND read_at IS NULL" } else { "" };
-    let rows: Vec<(Uuid, String, String, String, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>)> =
-        sqlx::query_as(&format!(
-            "SELECT id, alert_key, subject, body, created_at, read_at \\
+    let filter = if q.unread.unwrap_or(false) {
+        "AND read_at IS NULL"
+    } else {
+        ""
+    };
+    type Row = (
+        Uuid,
+        String,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT id, alert_key, subject, body, created_at, read_at \\
              FROM user_notifications WHERE user_id = $1 {filter} \\
              ORDER BY created_at DESC LIMIT $2 OFFSET $3"
-        ))
-        .bind(actor.id)
-        .bind(page_size)
-        .bind(offset)
-        .fetch_all(&state.pool)
-        .await?;
+    ))
+    .bind(actor.id)
+    .bind(page_size)
+    .bind(offset)
+    .fetch_all(&state.pool)
+    .await?;
 
     let total: i64 = sqlx::query_scalar(&format!(
         "SELECT COUNT(*) FROM user_notifications WHERE user_id = $1 {filter}"

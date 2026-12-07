@@ -39,8 +39,8 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use uuid::Uuid;
 use std::collections::HashMap;
+use uuid::Uuid;
 
 /// Prefix for the `app_settings` keys this module owns.
 const PREFIX: &str = "runtime.";
