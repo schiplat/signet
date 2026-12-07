@@ -2286,16 +2286,45 @@ async fn batch_disable_users(
     let emails: Vec<String> = disabled.iter().map(|(_, email)| email.clone()).collect();
     crate::audit::record_many(&state, events).await;
 
-    // One message per administrator, not one per account: a bulk disable of two
-    // hundred people is one incident, and two hundred mails would be the
-    // fastest way to make every later alert ignorable.
+    // The suspended person is told, one message each, exactly like the
+    // single-user endpoint: "administrators hear once, the affected person
+    // always" is the split, and a bulk action does not change the second half.
+    for (id, email) in &disabled {
+        crate::notify::dispatch(
+            &state,
+            "account_disabled",
+            Some(*id),
+            Some(actor.id),
+            crate::notify::events::account_disabled(email),
+        )
+        .await;
+    }
+
+    // The administrators hear once: one message per administrator, not one per
+    // account. A bulk disable of two hundred people is one incident, and two
+    // hundred mails would be the fastest way to make every later alert
+    // ignorable. The name list in the digest is capped: a five-thousand-row
+    // import is exactly when nobody reads a five-thousand-line mail, and the
+    // audit log holds the full list.
     if !emails.is_empty() {
+        const MAX_NAMES: usize = 50;
+        let mut list = String::new();
+        for email in emails.iter().take(MAX_NAMES) {
+            list.push_str(email);
+            list.push('\n');
+        }
+        if emails.len() > MAX_NAMES {
+            list.push_str(&format!(
+                "… and {} more (the audit log has the full list)\n",
+                emails.len() - MAX_NAMES
+            ));
+        }
         let digest = format!(
-            "{} account{} suspended in one action.\n\n{}\n\n\
+            "{} account{} suspended in one action.\n\n{}\n\
              If you did not expect this, review the administrators and the audit log immediately.",
             count,
             if count == 1 { " was" } else { "s were" },
-            emails.join("\n"),
+            list,
         );
         for address in crate::notify::admin_peers(&state, &actor).await {
             if let Err(e) = crate::outbox::enqueue_email(
