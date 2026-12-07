@@ -128,6 +128,27 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
     Settings -> Security alerts (administrator-only).
   - Common events are listed; the long tail folds into **Advanced**, whose
     header states how many folded switches are off.
+  - **Two delivery channels per recipient**: an in-app notification (the bell
+    in the top bar, `user_notifications`) and the email as before. The in-app
+    channel needs no relay, so alerts remain visible when the mail path is
+    down - the outage case is when an administrator most needs them. A
+    per-recipient hourly cap (20 per alert type) bounds both channels.
+  - **Fix: all identity binds alert.** The identity-link notice fired only on
+    the pending-confirm path; an authenticated session attaching a new
+    sign-in identity (the persistence move of a stolen session) and an
+    email auto-link onto a pre-existing account were silent. All binds of a
+    pre-existing account now alert; JIT provisioning does not, since the
+    identity and the account are born in the same login the owner performed.
+
+### Fixed
+
+- **The outbox worker is replica-safe.** It claimed due rows with a plain
+  SELECT, so two replicas polling together delivered every webhook and email
+  twice. Rows are now claimed atomically (`FOR UPDATE SKIP LOCKED`, attempt
+  counted at claim, two-minute claim guard), which also bounds a
+  crash-looping worker's retries. The deploy doc's topology section names
+  the outbox as replica-safe; the in-memory trio (rate limits, passkey
+  challenges, settings snapshot) remains the scaling boundary.
   - Routine traffic (sign-ins, failures, MFA verifications, profile edits, SCIM
     push, per-entry sync events) stays silent by explicit classification: a
     test requires every audit action in the source to be either catalogued or
