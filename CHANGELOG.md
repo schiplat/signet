@@ -99,6 +99,106 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
 - **`sync run --force`** overrides the directory-sync mass-disable circuit
   breakers, deliberately; dashboard triggers never set it.
 
+### Added
+
+- **SCIM completeness.** `PATCH /Users` now writes `userName` and `emails`
+  (primary address wins), and `filter` is supported on the Users and Groups
+  list endpoints - the comparison subset (`eq`, `ne`, `co`, `sw`, `ew`, `pr`)
+  with `and`/`or`/`not` and parentheses; an unsupported operator answers 400
+  by name instead of returning the whole directory. Uniqueness conflicts on
+  SCIM writes answer **409** (RFC 7644) rather than 400. SCIM group
+  membership now rides `directory_groups` instead of the locally-managed
+  `users.groups` column, so an IdP pushing groups and an administrator
+  editing the tree no longer write the same array blindly; the directory
+  sync preserves SCIM-owned group ids when it rewrites the column, and every
+  membership reader (claim, counts, listings, deletes) sees the union.
+- **Per-webhook event subscription.** A webhook can now carry an `events`
+  list (`POST` sets it, `PATCH /admin/webhooks/{id}` changes it); empty keeps
+  the old all-events behaviour, so existing receivers change nothing. Unknown
+  action names are refused by name. `webhook.update` is audited (and alerts,
+  off by default).
+- **Public OAuth clients** (RFC 8252): a client can register as
+  `client_type: public` - self-service (`client_type: spa`), admin-created, or
+  RFC 7591 dynamic registration with `token_endpoint_auth_method: none`. A
+  public client authenticates as "none" at the token endpoint (mandatory PKCE
+  was already universal), carries the sentinel secret hash in the NOT NULL
+  column, and secret rotation is refused for it. The registration response
+  omits `client_secret` and declares `token_endpoint_auth_method: none`.
+- **In-app notification history** on My security: the full alert list with
+  paging, unread count and mark-all-read, matching the bell's data. In-app
+  notifications now follow the audit retention window (read ones always, old
+  unread ones past it), so the table does not grow forever.
+- **Mapping probe.** `POST /admin/directory/sources/{code}/probe` fetches one
+  live entry through the same connector a sync uses and returns it
+  normalized - the fields a run would read - so the mapping page can be
+  checked against the real directory instead of a pasted guess. Audited.
+- **Alertmanager rules** ship in `deploy/prometheus-alerts.yml`: sync
+  staleness, open conflicts, outbox backlog and drops, sync failures.
+  `signet_outbox_pending` and `signet_outbox_dropped_total` are new metrics.
+
+- **Security-alert email, catalogue-driven and configurable.** A single
+  catalogue (`notify::catalog`) maps audit actions to a recipient audience and
+  a default; Settings -> Security alerts renders one switch per entry from the
+  server's list, plus a master switch, so a new event needs no dashboard
+  change. Alerts go through the durable outbox and never fail the operation
+  they describe.
+  - To the account: new device/IP, password change, address change (the old
+    address is told), TOTP enroll/disable, admin MFA reset, recovery-code
+    regeneration and use, passkey add/remove, authenticator re-bind, API token
+    creation, application authorisation, refresh-token reuse, account
+    suspend/restore, suspension by directory sync (naming the source and the
+    reason), and third-party sign-in identities linked or unlinked.
+  - To the other administrators: administrator creation, issuer and HTTPS
+    policy, email relay, CAPTCHA, runtime policy, public sign-up, federation,
+    sign-in allowlist, account deletion, client secret rotation/deletion, SCIM
+    token rotation/revocation, changes to the alert switches themselves, and
+    newly opened sync conflicts (one digest per run, off by default).
+  - The alert-switch notice deliberately ignores the switches (it reports
+    them) and falls back to the actor on a single-administrator instance; a
+    bulk suspend sends one digest per administrator, not one per account.
+  - **The audience decides who owns the switch.** Account alerts are per-user
+    preferences (`/api/v1/me/alerts`, `user_alert_preferences`, migration 049):
+    any signed-in user switches their own, a member cannot touch the
+    administrator set. Administrator alerts stay instance configuration under
+    Settings -> Security alerts (administrator-only).
+  - Common events are listed; the long tail folds into **Advanced**, whose
+    header states how many folded switches are off.
+  - **Two delivery channels per recipient**: an in-app notification (the bell
+    in the top bar, `user_notifications`) and the email as before. The in-app
+    channel needs no relay, so alerts remain visible when the mail path is
+    down - the outage case is when an administrator most needs them. A
+    per-recipient hourly cap (20 per alert type) bounds both channels.
+  - **Fix: all identity binds alert.** The identity-link notice fired only on
+    the pending-confirm path; an authenticated session attaching a new
+    sign-in identity (the persistence move of a stolen session) and an
+    email auto-link onto a pre-existing account were silent. All binds of a
+    pre-existing account now alert; JIT provisioning does not, since the
+    identity and the account are born in the same login the owner performed.
+
+### Breaking
+
+- **SCIM uniqueness conflicts answer 409, not 400** (`userName`, `email`,
+  `externalId` on create/PUT/PATCH). RFC 7644 defines a conflict with another
+  resource as a conflict; IdPs that matched on the 400 text may need to match
+  on the code instead.
+
+### Fixed
+
+- **The outbox worker is replica-safe.** It claimed due rows with a plain
+  SELECT, so two replicas polling together delivered every webhook and email
+  twice. Rows are now claimed atomically (`FOR UPDATE SKIP LOCKED`, attempt
+  counted at claim, two-minute claim guard), which also bounds a
+  crash-looping worker's retries. The deploy doc's topology section names
+  the outbox as replica-safe; the in-memory trio (rate limits, passkey
+  challenges, settings snapshot) remains the scaling boundary.
+  - Routine traffic (sign-ins, failures, MFA verifications, profile edits, SCIM
+    push, per-entry sync events) stays silent by explicit classification: a
+    test requires every audit action in the source to be either catalogued or
+    listed silent.
+- **`oauth.consent_grant` is audited.** Granting an application access to an
+  account wrote no audit row (only revocation did); it now records the client,
+  the scopes and whether the grant widened, and alerts the account when it did.
+
 ### Removed
 
 - **The product name is no longer configurable in the dashboard.** Settings →

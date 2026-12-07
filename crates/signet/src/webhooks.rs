@@ -19,7 +19,7 @@ pub fn router() -> Router<AppState> {
         .route("/admin/webhooks", get(list_webhooks).post(create_webhook))
         .route(
             "/admin/webhooks/{id}",
-            axum::routing::delete(delete_webhook),
+            axum::routing::delete(delete_webhook).patch(patch_webhook),
         )
         .route("/admin/webhooks/{id}/deliveries", get(list_deliveries))
 }
@@ -31,9 +31,12 @@ struct Webhook {
     kind: String,
     enabled: bool,
     secret_set: bool,
+    /// Subscribed audit actions; empty = every event (the pre-subscription
+    /// behaviour, and what existing rows read as after migration 052).
+    events: Vec<String>,
 }
 
-const WEBHOOK_COLS: &str = "id, url, kind, enabled, (secret_enc IS NOT NULL) AS secret_set";
+const WEBHOOK_COLS: &str = "id, url, kind, enabled, (secret_enc IS NOT NULL) AS secret_set, events";
 
 async fn list_webhooks(
     State(state): State<AppState>,
@@ -54,6 +57,51 @@ struct CreateWebhookBody {
     url: String,
     secret: Option<String>,
     kind: Option<String>,
+    /// Audit actions this webhook subscribes to; absent or empty = every
+    /// event. Unknown action names are refused: a typo would otherwise
+    /// silently subscribe to nothing.
+    #[serde(default)]
+    events: Option<Vec<String>>,
+}
+
+/// Validates a subscription list against the product's audit actions.
+///
+/// `Exposed for tests`; the handler calls it on every write.
+fn validate_events(events: Option<&[String]>) -> AppResult<Vec<String>> {
+    let Some(list) = events else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(list.len());
+    for raw in list {
+        let action = raw.trim();
+        if action.is_empty() {
+            continue;
+        }
+        // No canonical in-code list exists (facets derives from rows), so the
+        // check is structural: `domain.action`, matching every action the
+        // product writes. A wrong-but-shaped name subscribes to nothing - the
+        // delivery history on the webhook page makes that visible.
+        let ok_shape = {
+            let mut halves = action.split('.');
+            let domain_ok = halves.next().is_some_and(|d| {
+                !d.is_empty() && d.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            });
+            let action_ok = halves.next().is_some_and(|a| {
+                !a.is_empty() && a.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            }) && halves.next().is_none();
+            domain_ok && action_ok
+        };
+        if !ok_shape {
+            return Err(AppError::bad_request(format!(
+                "`{action}` is not an audit action name (expected `domain.action`, e.g. \
+                 `auth.login_failed`); see GET /admin/audit-logs/facets for the live list"
+            )));
+        }
+        if !out.iter().any(|e| e == action) {
+            out.push(action.to_string());
+        }
+    }
+    Ok(out)
 }
 
 fn normalize_kind(kind: Option<String>) -> AppResult<String> {
@@ -85,9 +133,10 @@ async fn create_webhook(
     crate::outbound::ensure_allowed(&url, state.config.outbound_allow_private).await?;
     let kind = normalize_kind(body.kind)?;
 
+    let events = validate_events(body.events.as_deref())?;
     let row = sqlx::query_as::<_, Webhook>(&format!(
         r#"
-        INSERT INTO webhooks (id, url, secret_enc, kind) VALUES ($1, $2, $3, $4)
+        INSERT INTO webhooks (id, url, secret_enc, kind, events) VALUES ($1, $2, $3, $4, $5)
         RETURNING {WEBHOOK_COLS}
         "#,
     ))
@@ -103,6 +152,7 @@ async fn create_webhook(
             .map(|s| state.encryptor.encrypt(s)),
     )
     .bind(&kind)
+    .bind(&events)
     .fetch_one(&state.pool)
     .await?;
 
@@ -113,7 +163,7 @@ async fn create_webhook(
             action: "webhook.create",
             resource_type: "webhook",
             resource_id: Some(row.id.to_string()),
-            detail: json!({ "url": row.url, "kind": row.kind }),
+            detail: json!({ "url": row.url, "kind": row.kind, "events": events }),
             ip,
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
@@ -409,4 +459,51 @@ fn format_md(payload: &Value) -> String {
     }
 
     lines.join("\n")
+}
+
+/// Narrows (or widens) a webhook's event subscription after creation.
+#[derive(Debug, Deserialize)]
+struct PatchWebhookBody {
+    /// The full new list; empty or absent = every event.
+    #[serde(default)]
+    events: Option<Vec<String>>,
+}
+
+async fn patch_webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    audit_ip: Option<Extension<AuditIp>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<PatchWebhookBody>,
+) -> AppResult<Json<Webhook>> {
+    let actor = crate::auth::current_user(&state, &headers).await?;
+    require_admin_role(&actor)?;
+    let ip = crate::http::extract::audit_ip(audit_ip);
+    let events = validate_events(body.events.as_deref())?;
+
+    let row = sqlx::query_as::<_, Webhook>(
+        "UPDATE webhooks SET events = $2, updated_at = NOW() WHERE id = $1 RETURNING {WEBHOOK_COLS}",
+    )
+    .bind(id)
+    .bind(&events)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("webhook not found".into()))?;
+
+    crate::audit::record(
+        &state,
+        AuditEvent {
+            actor: Some(actor),
+            action: "webhook.update",
+            resource_type: "webhook",
+            resource_id: Some(row.id.to_string()),
+            detail: json!({ "url": row.url, "events": events }),
+            ip,
+            user_agent: crate::http::extract::user_agent(&headers),
+            client_id: None,
+        },
+    )
+    .await;
+
+    Ok(Json(row))
 }

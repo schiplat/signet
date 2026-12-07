@@ -829,6 +829,9 @@ async fn reconcile_conflicts(
         .collect();
 
     let mut opened: Vec<AuditEvent> = Vec::new();
+    // Reader-facing one-liners for the administrator digest, kept beside the
+    // audit events so the two can never disagree about what was opened.
+    let mut opened_lines: Vec<String> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
 
     for change in plan
@@ -890,6 +893,13 @@ async fn reconcile_conflicts(
                             "owner_user_id": info.owner_user_id,
                             "email": fields.email,
                         }),
+                    ));
+                    opened_lines.push(format!(
+                        "{} - {} on {}: \"{}\"",
+                        fields.email,
+                        info.kind.as_str(),
+                        info.field,
+                        info.value,
                     ));
                 }
             }
@@ -990,6 +1000,29 @@ async fn reconcile_conflicts(
     if opened_any {
         crate::directory::conflicts::refresh_open_gauge(&state.pool).await;
     }
+
+    // Newly opened conflicts are one digest per run, not one mail per conflict
+    // and not a repeat for conflicts already open from earlier runs. Off by
+    // default: the sync page and the Overview banner carry the same list.
+    if !opened_lines.is_empty() {
+        const MAX_LINES: usize = 50;
+        let mut lines = opened_lines.clone();
+        lines.truncate(MAX_LINES);
+        if opened_lines.len() > MAX_LINES {
+            lines.push(format!(
+                "... and {} more (the sync page has the full list)",
+                opened_lines.len() - MAX_LINES
+            ));
+        }
+        crate::notify::dispatch(
+            state,
+            "sync_conflicts_opened",
+            None,
+            actor.as_ref().map(|u| u.id),
+            crate::notify::events::sync_conflicts(&row.code, &lines),
+        )
+        .await;
+    }
     Ok(())
 }
 
@@ -1078,6 +1111,7 @@ async fn apply_disables(
         });
     }
 
+    let disabled_ids: Vec<Uuid> = disabled.clone();
     let events: Vec<AuditEvent> = held
         .iter()
         .map(|user_id| {
@@ -1110,6 +1144,34 @@ async fn apply_disables(
         }))
         .collect();
     crate::audit::record_many(state, events).await;
+
+    // Each suspended person is told, one message each - the same split as an
+    // administrator disable (administrators hear once, the affected person
+    // always). The reason names the directory, so the mail does not read as an
+    // operator's decision. A switched-off preference or the master switch
+    // silences it per person; a mass offboarding is still one mail per address,
+    // which is the honest shape: every recipient is individually affected.
+    let disabled_pairs: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, email FROM users WHERE id = ANY($1)")
+            .bind(&disabled_ids)
+            .fetch_all(&state.pool)
+            .await
+            .unwrap_or_default();
+    for (user_id, email) in disabled_pairs {
+        // The audit keeps the machine reason; the mail gets the reader's words.
+        let reason = match reasons.get(&user_id).copied() {
+            Some(plan::REASON_OUT_OF_SCOPE) => "outside this sync's scope",
+            _ => "no longer listed in the directory",
+        };
+        crate::notify::dispatch(
+            state,
+            "directory_suspended",
+            Some(user_id),
+            None,
+            crate::notify::events::directory_suspended(&email, &row.code, reason),
+        )
+        .await;
+    }
     Ok(())
 }
 
@@ -1218,9 +1280,34 @@ async fn update_user(
             display_name = CASE WHEN scim_managed THEN display_name ELSE $4 END,
             directory_disabled = FALSE,
             status = CASE WHEN local_disabled OR scim_disabled THEN 'disabled' ELSE 'active' END,
+            -- SCIM-owned groups ride this column too (a SCIM push writes
+            -- `directory_groups`, not `users.groups`), so the sync's own
+            -- resolved set keeps its order and any SCIM-owned id the row
+            -- already carries is appended after it - otherwise an IdP pushing
+            -- memberships and a directory owning them would erase each other
+            -- on alternate runs. Order matters: the fingerprint compares it,
+            -- and a reshuffle would turn an unchanged run into an Update.
             directory_groups = CASE WHEN scim_managed THEN directory_groups
                                     WHEN $5::text[] IS NULL THEN directory_groups
-                                    ELSE signet_group_ids($5, 'directory', $6) END,
+                                    ELSE (
+                                        SELECT COALESCE(array_agg(gid ORDER BY ord), '{}')
+                                        FROM (
+                                            SELECT t.gid, t.ord
+                                            FROM unnest(signet_group_ids($5, 'directory', $6))
+                                                 WITH ORDINALITY AS t(gid, ord)
+                                            UNION ALL
+                                            SELECT e.gid, 100000 + e.ord
+                                            FROM unnest(directory_groups)
+                                                 WITH ORDINALITY AS e(gid, ord)
+                                            WHERE e.gid IN (
+                                                SELECT id FROM scim_groups
+                                                WHERE source = 'scim' AND deleted_at IS NULL
+                                            )
+                                              AND e.gid NOT IN (
+                                                SELECT unnest(signet_group_ids($5, 'directory', $6))
+                                            )
+                                        ) merged
+                                    ) END,
             updated_at = NOW()
         WHERE id = $1
         RETURNING (SELECT was FROM before), status

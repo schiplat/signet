@@ -35,6 +35,10 @@ Route guards: `meta.staff` / `meta.admin`.
   and the response includes `summary`)
 - Paged, with IP / browser / OS and time; the empty state explains why
 - Positioned as the personal view, as opposed to Overview's operational one
+- **Security alert emails** below it: the account-side alerts are this person's
+  own preferences (`GET/PATCH /api/v1/me/alerts`), common events first and the
+  rest under **Advanced**. The instance master switch and the administrator
+  alerts are not editable here; the section says when either silences delivery
 
 ### Sign-up (public, `/signup`)
 
@@ -165,6 +169,15 @@ same pane:
   applies without a hard refresh. The product name is not editable here: it comes
   from the deployment (`SIGNET_BRAND_NAME`, default "Signet")
 - **Security**: the global **Require MFA for all users**
+- **Security alerts**: which **administrator** events send mail (administrator
+  actions: new administrator, issuer/relay/CAPTCHA/runtime edits, secret
+  rotation, deletion, SCIM, and the alert switches themselves) plus the instance
+  master switch. Common events are listed; the rest fold into **Advanced**, whose
+  header states how many folded switches are off. Each person's own account
+  alerts live on My security, not here. The list comes from the server's event
+  catalogue, so new events appear without a dashboard change. A warning appears
+  when no relay is configured (alerts would only reach the log) and when no other
+  active administrator exists (administrator alerts would reach nobody)
 - **Email domains**: the sign-in / provisioning domain allowlist (warns when saving
   would lock the acting administrator out)
 - **Public sign-up**: off by default. A single **Preflight** list shows every

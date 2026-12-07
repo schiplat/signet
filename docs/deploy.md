@@ -228,8 +228,9 @@ runtime-settings snapshot (except challenges already persisted) — are not shar
 across replicas. Behind a load balancer this shows up as: the rate-limit budget
 multiplied by the replica count, passkey sign-in failing without sticky sessions,
 and setting changes taking up to 30 seconds to reach other replicas. Everything
-else — sessions, SCIM, audit, sync mutual exclusion — lives in the database and
-is replica-safe.
+else — sessions, SCIM, audit, sync mutual exclusion, and the outbox (its
+worker claims rows with `FOR UPDATE SKIP LOCKED`, so replicas split the queue
+rather than double-deliver) — lives in the database and is replica-safe.
 
 Runtime settings and the signing-key ring both re-read every 30 seconds, so that
 interval bounds cross-replica propagation (`signet keys rotate` also hot-loads
@@ -246,6 +247,17 @@ The two in-process caches are deliberate trade-offs, not oversights:
 - **Rate-limit buckets** stay in memory. Shared storage (DB counters, Redis) is
   possible but adds a dependency or per-request write amplification, with no
   benefit for a single instance.
+
+
+## 4.8 Alerting (Alertmanager)
+
+`deploy/prometheus-alerts.yml` ships a rule set for the metrics the instance
+exposes on the metrics socket: sync staleness, open conflicts, outbox backlog
+and drops, and sync failures. Copy it into your Prometheus rules and reference
+it from `rule_files`; the expressions assume a `signet` job label. The dropped
+and backlog alerts are the ones that matter for security alerts specifically —
+they fire when notifications stop arriving, which no in-app signal can tell
+you.
 
 ---
 

@@ -249,17 +249,15 @@ async function onCopyDetails(c: DirectoryConflict) {
           class="border-b border-border/40 last:border-0 hover:bg-muted/40"
         >
           <td class="py-3 pl-6 pr-3 align-top">
-            <div class="font-medium">{{ c.entry_display_name }}</div>
-            <div class="type-meta">
-              {{ c.entry_email }} ·
-              <button
-                class="underline decoration-dotted hover:text-foreground"
-                :title="`Show source details for ${c.source}`"
-                @click="openReview(c)"
-              >
+            <div class="flex items-center gap-2">
+              <span class="font-medium">{{ c.entry_display_name }}</span>
+              <!-- The sync source: conflicts from several sources share this
+                   panel, so every row names its own. -->
+              <span class="chip chip-info" :title="`Sync source: ${c.source}`">
                 {{ c.source }}
-              </button>
+              </span>
             </div>
+            <div class="type-meta">{{ c.entry_email }}</div>
           </td>
           <td class="px-3 py-3 align-top">
             <div>{{ blockedLine(c) }}</div>
@@ -312,8 +310,13 @@ async function onCopyDetails(c: DirectoryConflict) {
         <tbody>
           <tr v-for="entry in ignored" :key="entry.id" class="border-t border-border/40">
             <td class="py-2 pr-3 align-top">
-              <div class="font-medium">{{ entry.entry_display_name }}</div>
-              <div class="type-meta">{{ entry.entry_email }} · {{ entry.source }}</div>
+              <div class="flex items-center gap-2">
+                <span class="font-medium">{{ entry.entry_display_name }}</span>
+                <span class="chip chip-info" :title="`Sync source: ${entry.source}`">
+                  {{ entry.source }}
+                </span>
+              </div>
+              <div class="type-meta">{{ entry.entry_email }}</div>
             </td>
             <td class="py-2 text-right align-top">
               <UiButton

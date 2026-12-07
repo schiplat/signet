@@ -18,6 +18,11 @@ use uuid::Uuid;
 #[derive(Debug, Deserialize)]
 pub struct RegisterBody {
     pub redirect_uris: Vec<String>,
+    /// RFC 7591 §2: `none` registers a public client, which authenticates
+    /// with PKCE alone and receives no secret. Any other value (or absence)
+    /// registers confidential.
+    #[serde(rename = "token_endpoint_auth_method", default)]
+    pub token_endpoint_auth_method: Option<String>,
     #[serde(rename = "client_name")]
     pub client_name: Option<String>,
     #[allow(dead_code)]
@@ -30,6 +35,15 @@ pub struct RegisterBody {
     pub scope: Option<String>,
     #[serde(rename = "initial_access_token")]
     pub initial_access_token: Option<String>,
+}
+
+impl RegisterBody {
+    fn is_public(&self) -> bool {
+        self.token_endpoint_auth_method
+            .as_deref()
+            .map(|s| s.trim().eq_ignore_ascii_case("none"))
+            .unwrap_or(false)
+    }
 }
 
 pub async fn register(
@@ -60,6 +74,7 @@ pub async fn register(
     }
 
     let redirect_uris = normalize_uris(&body.redirect_uris)?;
+    let is_public = body.is_public();
     let requested_scopes = body.scopes.or_else(|| {
         body.scope
             .map(|raw| raw.split_whitespace().map(str::to_string).collect())
@@ -82,7 +97,13 @@ pub async fn register(
     }
 
     let client_id = prefixed_token("sgn_cl", 12);
-    let secret = prefixed_token("sgn_cs", 32);
+    // A public client gets the sentinel hash of an empty secret: the column is
+    // NOT NULL and the token endpoint never verifies it for this type.
+    let secret = if is_public {
+        String::new()
+    } else {
+        prefixed_token("sgn_cs", 32)
+    };
     let secret_hash = crate::auth::client_secret::digest(&state.client_secret_key, &secret);
     let id = Uuid::new_v4();
     let issued_at = chrono::Utc::now().timestamp();
@@ -90,19 +111,20 @@ pub async fn register(
     sqlx::query(
         r#"
         INSERT INTO client_apps (
-            id, client_id, client_secret_hash, redirect_uris, post_logout_redirect_uris,
+            id, client_id, client_type, client_secret_hash, redirect_uris, post_logout_redirect_uris,
             grant_types, pkce_required, scopes, enabled,
             ip_allowlist_enabled, allowed_cidrs, client_name
         )
         VALUES (
-            $1, $2, $3, $4, ARRAY[]::text[],
+            $1, $2, $3, $4, $5, ARRAY[]::text[],
             ARRAY['authorization_code', 'refresh_token'],
-            TRUE, $5, TRUE, FALSE, ARRAY[]::text[], $6
+            TRUE, $6, TRUE, FALSE, ARRAY[]::text[], $7
         )
         "#,
     )
     .bind(id)
     .bind(&client_id)
+    .bind(if is_public { "public" } else { "confidential" })
     .bind(secret_hash)
     .bind(&redirect_uris)
     .bind(&scopes)
@@ -135,21 +157,29 @@ pub async fn register(
     )
     .await;
 
-    Ok(Json(json!({
-        "client_id": client_id,
-        "client_secret": secret,
-        "client_id_issued_at": issued_at,
-        "client_secret_expires_at": 0,
-        // No `registration_access_token` / `registration_client_uri`: RFC 7591
-        // §5.1/§5.3 make those a promise of a client-management API, and there
-        // is no `GET/PUT /oauth/register/{client_id}` here. Advertising them
-        // sent conformant clients to a 404 with a token that could never
-        // authenticate. Managing a registered client is a dashboard operation.
-        "redirect_uris": redirect_uris,
-        "grant_types": ["authorization_code", "refresh_token"],
-        "response_types": ["code"],
-        "token_endpoint_auth_method": "client_secret_basic",
-    })))
+    // A public client omits `client_secret` entirely and declares auth method
+    // "none" - shipping an empty string would read as a copyable credential.
+    Ok(Json(if is_public {
+        json!({
+            "client_id": client_id,
+            "client_id_issued_at": issued_at,
+            "redirect_uris": redirect_uris,
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        })
+    } else {
+        json!({
+            "client_id": client_id,
+            "client_secret": secret,
+            "client_id_issued_at": issued_at,
+            "client_secret_expires_at": 0,
+            "redirect_uris": redirect_uris,
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "client_secret_basic",
+        })
+    }))
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<String> {

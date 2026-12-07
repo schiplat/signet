@@ -99,8 +99,11 @@ async fn patch_members(
 
 /// The users carrying `name`, as the database sees it.
 async fn carriers(pool: &PgPool, name: &str) -> Vec<Uuid> {
+    // Membership lives in `directory_groups` now; the local column only has
+    // members an administrator added by hand, which a SCIM-replaced group has
+    // none of.
     sqlx::query_scalar(
-        "SELECT u.id FROM users u JOIN scim_groups g ON g.id = ANY(u.groups) \
+        "SELECT u.id FROM users u JOIN scim_groups g ON g.id = ANY(u.directory_groups) \
          WHERE g.display_name = $1 AND g.deleted_at IS NULL ORDER BY u.email",
     )
     .bind(name)

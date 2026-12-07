@@ -34,11 +34,17 @@ const POLL: Duration = Duration::from_secs(10);
 
 /// One webhook delivery, enqueued durably.
 pub async fn enqueue_webhook(state: &AppState, event_id: Uuid, payload: &Value) -> Result<()> {
-    let rows: Vec<(Uuid,)> =
-        sqlx::query_as("SELECT id FROM webhooks WHERE enabled AND kind IS NOT NULL")
-            .fetch_all(&state.pool)
-            .await
-            .unwrap_or_default();
+    // Only webhooks subscribed to this action - or to everything (an empty
+    // `events` array is the pre-subscription behaviour, and what existing
+    // rows read as).
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM webhooks WHERE enabled AND kind IS NOT NULL \
+         AND (events = '{}' OR $1::text = ANY(events))",
+    )
+    .bind(payload.get("action").and_then(|a| a.as_str()).unwrap_or(""))
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
     if rows.is_empty() {
         return Ok(());
     }
@@ -124,14 +130,42 @@ struct OutboxRow {
 }
 
 async fn drain_due(state: &AppState) -> Result<()> {
+    // Queue depth for the alerting gauge, read at the top of every pass.
+    // Computed before the claim so a wedged worker (one that stops draining)
+    // leaves the number high instead of hiding behind its own successful
+    // claims.
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM outbox WHERE attempts < 5 AND next_attempt_at <= NOW()",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(0);
+    crate::metrics::set_outbox_pending(pending);
+
+    // Claim, then deliver. The claim is one atomic UPDATE whose row selector
+    // takes `FOR UPDATE SKIP LOCKED`, so two replicas polling together each
+    // get disjoint rows - the plain SELECT this used to be would let both
+    // workers take the same batch and deliver every webhook and email twice.
+    // The claim itself counts the attempt and pushes `next_attempt_at` two
+    // minutes out: a worker that dies mid-delivery leaves the row to be
+    // retried, and a row poisoned enough to crash the worker every pass still
+    // runs out of attempts and drops like any other failure.
     let rows: Vec<OutboxRow> = sqlx::query_as(
         r#"
-            SELECT id, kind, webhook_id, event_id, payload,
-                   email_to, email_subject, email_body_enc, email_log_body, attempts
-            FROM outbox
-            WHERE attempts < 5 AND next_attempt_at <= NOW()
-            ORDER BY next_attempt_at
-            LIMIT 200
+            WITH due AS (
+                SELECT id FROM outbox
+                WHERE attempts < 5 AND next_attempt_at <= NOW()
+                ORDER BY next_attempt_at
+                LIMIT 200
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE outbox o
+            SET attempts = o.attempts + 1, next_attempt_at = NOW() + INTERVAL '2 minutes'
+            FROM due
+            WHERE o.id = due.id
+            RETURNING o.id, o.kind, o.webhook_id, o.event_id, o.payload,
+                      o.email_to, o.email_subject, o.email_body_enc,
+                      o.email_log_body, o.attempts
             "#,
     )
     .fetch_all(&state.pool)
@@ -173,20 +207,22 @@ async fn drain_due(state: &AppState) -> Result<()> {
                     .await?;
             }
             Err(e) => {
-                let attempts = row.attempts + 1;
-                if let Some(backoff) = BACKOFF.get(row.attempts as usize) {
+                // `attempts` was already counted at claim time, so this is the
+                // attempt number that just failed: schedule the retry after the
+                // matching backoff, or drop when the last one failed.
+                if let Some(backoff) = BACKOFF.get((row.attempts - 1) as usize) {
                     sqlx::query(
-                        "UPDATE outbox SET attempts = $2, next_attempt_at = NOW() + $3::interval, \
-                         last_error = $4 WHERE id = $1",
+                        "UPDATE outbox SET next_attempt_at = NOW() + $2::interval, \
+                         last_error = $3 WHERE id = $1",
                     )
                     .bind(row.id)
-                    .bind(attempts)
                     .bind(backoff.as_secs().to_string() + " seconds")
                     .bind(e.to_string())
                     .execute(&state.pool)
                     .await?;
                 } else {
-                    tracing::warn!(error = %e, row = %row.id, attempts, "outbox row dropped after final attempt");
+                    tracing::warn!(error = %e, row = %row.id, attempts = row.attempts, "outbox row dropped after final attempt");
+                    crate::metrics::inc_outbox_dropped();
                     sqlx::query("DELETE FROM outbox WHERE id = $1")
                         .bind(row.id)
                         .execute(&state.pool)

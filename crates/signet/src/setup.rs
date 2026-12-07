@@ -226,6 +226,27 @@ async fn setup_admin(
         state.rt().session_ttl_hours,
     ));
 
+    // The founder is the only administrator, so the control-plane audience
+    // resolves to nobody: tell the actor. This is the exception the `Actor`
+    // audience exists for.
+    crate::notify::dispatch(
+        &state,
+        "setup_complete",
+        Some(user.id),
+        Some(user.id),
+        crate::notify::composer::Email::new(
+            "Signet: instance initialised",
+            crate::notify::catalog::Audience::Actor,
+        )
+        .lead("This instance is now initialised and your administrator account is active.")
+        .fact("Administrator", &user.email)
+        .fact("When", crate::notify::composer::now_line())
+        .advice(
+            "Add a second administrator from the Dashboard so recovery does not depend on one              mailbox, and review Settings -> Security alerts.",
+        ),
+    )
+    .await;
+
     tracing::info!(email = %user.email, "first-run admin created via setup; instance initialised");
     Ok((
         jar,

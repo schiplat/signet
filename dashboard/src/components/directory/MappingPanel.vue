@@ -12,7 +12,8 @@
 import { computed, ref, watch } from "vue";
 import { ChevronDown } from "@lucide/vue";
 import type { DirectorySourceKind, MappingPreview, MappingPreviewField, MappingRow } from "../../lib/api";
-import { previewDirectoryMapping } from "../../lib/api";
+import UiButton from "@/components/ui/UiButton.vue";
+import { previewDirectoryMapping, probeDirectorySource } from "../../lib/api";
 import { arrayPaths, entryCounts, entryOptions, parseSample, resolvePath, preview } from "../../lib/jsonPath";
 import type { MappingOption } from "../../lib/jsonPath";
 import { mappedProgress, mappingRows } from "../../lib/directoryMapping";
@@ -31,11 +32,40 @@ const props = defineProps<{
    */
   config: Record<string, unknown>;
   syncGroups: boolean;
+  /**
+   * The saved source's code, when the panel edits one. Presenting it enables
+   * the live probe: fetch one real entry through the same connector a run
+   * uses, instead of a paste.
+   */
+  sourceCode?: string | null;
 }>();
 const emit = defineEmits<{ "update:modelValue": [value: Record<string, unknown>] }>();
 
 const sample = ref("");
 const busy = ref(false);
+// ── Live probe ────────────────────────────────────────────────────────────
+const probing = ref(false);
+const probeFailure = ref("");
+const probeEntry = ref<Record<string, unknown> | null>(null);
+
+async function onProbe() {
+  if (!props.sourceCode) return;
+  probing.value = true;
+  probeFailure.value = "";
+  probeEntry.value = null;
+  try {
+    const res = await probeDirectorySource(props.sourceCode);
+    if (!res.found) {
+      probeFailure.value = "The directory answered, but returned no entries.";
+      return;
+    }
+    probeEntry.value = res.entry;
+  } catch (e) {
+    probeFailure.value = e instanceof Error ? e.message : "The probe could not reach the source.";
+  } finally {
+    probing.value = false;
+  }
+}
 const failure = ref("");
 const result = ref<MappingPreview | null>(null);
 
@@ -312,6 +342,19 @@ watch(
       <div class="flex items-baseline justify-between gap-2">
         <label class="type-label text-[10px]">Sample from the source</label>
         <span class="text-[10px] text-muted-foreground">read in memory, never saved</span>
+      </div>
+
+      <!-- The saved source can be probed live: one entry through the same
+           connector a run uses, shown normalized - what the sync would read. -->
+      <div v-if="sourceCode" class="space-y-1.5">
+        <UiButton size="sm" variant="secondary" :disabled="probing" @click="onProbe">
+          {{ probing ? "Fetching…" : "Fetch a live entry" }}
+        </UiButton>
+        <p v-if="probeFailure" class="field-error text-[11px]">{{ probeFailure }}</p>
+        <div v-if="probeEntry" class="surface-inset p-2">
+          <p class="type-label text-[10px]">Live entry (normalized)</p>
+          <pre class="mt-1 overflow-x-auto font-mono text-[10px] leading-4">{{ JSON.stringify(probeEntry, null, 2) }}</pre>
+        </div>
       </div>
       <textarea
         v-model="sample"

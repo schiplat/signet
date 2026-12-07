@@ -145,12 +145,15 @@ fn a_schema_qualified_path_resolves_to_its_attribute() {
 #[test]
 fn a_sub_attribute_path_resolves_to_its_leading_attribute() {
     // `emails[type eq "work"].value` must not be mistaken for a top-level
-    // attribute named after the filter, and must not error either.
+    // attribute named after the filter. It resolves to the `emails` root,
+    // whose value is the address the IdP is pushing for this selection.
     let attrs = interpreted(json!([
         { "op": "replace", "path": "emails[type eq \"work\"].value", "value": "a@b.c" }
     ]));
 
-    assert_eq!(attrs, UserAttrs::default());
+    assert_eq!(attrs.email.as_deref(), Some("a@b.c"));
+    assert_eq!(attrs.active, None);
+    assert_eq!(attrs.display_name, None);
 }
 
 #[test]

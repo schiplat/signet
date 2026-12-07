@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { X } from "@lucide/vue";
+import { ChevronRight, X } from "@lucide/vue";
 import { useRoute, useRouter } from "vue-router";
 import BrandLogo from "@/components/ui/BrandLogo.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
@@ -16,6 +16,7 @@ import {
   fetchSignInSettings,
   fetchSignupSettings,
   fetchSmtpSettings,
+  fetchAlertSettings,
   fetchSsoSettings,
   me,
   removeBrandingLogo,
@@ -24,6 +25,7 @@ import {
   resetSmtpSettings,
   revokeApiToken,
   testSmtp,
+  updateAlertSettings,
   updateCaptchaSettings,
   updateMfaSettings,
   updateRuntimeSettings,
@@ -33,6 +35,7 @@ import {
   uploadBrandingLogo,
   updateSmtpSettings,
   updateSsoSettings,
+  type AlertSettings,
   type ApiToken,
   type RuntimeSettings,
   type ServerSettings,
@@ -400,6 +403,11 @@ onMounted(async () => {
   }
   try {
     await refreshServer();
+  } catch {
+    /* surfaced when the operator interacts with the section */
+  }
+  try {
+    await refreshAlerts();
   } catch {
     /* surfaced when the operator interacts with the section */
   }
@@ -821,6 +829,77 @@ async function onRemoveLogo() {
   }
 }
 
+// --- Security alerts ---
+//
+// The list is the server's catalogue: every row, its default and its audience
+// come from `GET /admin/settings/alerts`, so a new alert event appears here
+// with no change to this file.
+
+const alertSettings = ref<AlertSettings | null>(null);
+const alertMasterDraft = ref(true);
+const alertSaving = ref(false);
+const alertSaved = ref(false);
+const alertError = ref("");
+
+// Local edits, keyed by alert key, applied on Save.
+const alertDraft = ref<Record<string, boolean>>({});
+
+function applyAlerts(res: AlertSettings) {
+  alertSettings.value = res;
+  alertMasterDraft.value = res.enabled;
+  alertDraft.value = Object.fromEntries(res.alerts.map((a) => [a.key, a.enabled]));
+}
+
+async function refreshAlerts() {
+  applyAlerts(await fetchAlertSettings());
+}
+
+const adminAlerts = computed(() => alertSettings.value?.alerts ?? []);
+// Common first, the rest folded away. Order inside each group is the
+// catalogue's (the server decides; the page does not invent one).
+const prominentAlerts = computed(() => adminAlerts.value.filter((a) => a.prominent));
+const advancedAlerts = computed(() => adminAlerts.value.filter((a) => !a.prominent));
+// The fold's header states how many hidden switches are off: a silenced alert
+// must not disappear into a collapsed section.
+const advancedOffCount = computed(
+  () => advancedAlerts.value.filter((a) => !alertOn(a.key)).length,
+);
+const showAdvanced = ref(false);
+
+const alertsDirty = computed(() => {
+  const current = alertSettings.value;
+  if (!current) return false;
+  if (current.enabled !== alertMasterDraft.value) return true;
+  return current.alerts.some((a) => (alertDraft.value[a.key] ?? a.enabled) !== a.enabled);
+});
+
+function alertOn(key: string): boolean {
+  return alertDraft.value[key] ?? false;
+}
+
+function setAlert(key: string, on: boolean) {
+  alertDraft.value = { ...alertDraft.value, [key]: on };
+}
+
+async function onSaveAlerts() {
+  alertError.value = "";
+  alertSaved.value = false;
+  alertSaving.value = true;
+  try {
+    applyAlerts(
+      await updateAlertSettings({
+        enabled: alertMasterDraft.value,
+        alerts: Object.entries(alertDraft.value).map(([key, enabled]) => ({ key, enabled })),
+      }),
+    );
+    alertSaved.value = true;
+  } catch (e) {
+    alertError.value = e instanceof Error ? e.message : "Could not save the alert settings";
+  } finally {
+    alertSaving.value = false;
+  }
+}
+
 // --- Section navigation ----------------------------------------------------
 //
 // Ten settings sections do not fit one scroll column; the left sub-nav keeps
@@ -831,6 +910,7 @@ type SettingsSection =
   | "server"
   | "branding"
   | "security"
+  | "alerts"
   | "domains"
   | "signup"
   | "sso"
@@ -848,6 +928,7 @@ const SECTION_KEYS = [
   "server",
   "branding",
   "security",
+  "alerts",
   "domains",
   "signup",
   "sso",
@@ -902,6 +983,11 @@ const settingsNav = computed<NavGroup[]>(() => [
         key: "security",
         label: "Security",
         badge: requiredGlobally.value ? "on" : null,
+      },
+      {
+        key: "alerts",
+        label: "Security alerts",
+        badge: alertSettings.value?.enabled === false ? "off" : null,
       },
       {
         key: "domains",
@@ -1289,6 +1375,121 @@ function scrollSettingsTop() {
             {{ mfaSaving ? "Saving…" : "Save" }}
           </UiButton>
           <span v-if="mfaSaved" class="text-xs text-muted-foreground">Saved</span>
+        </div>
+      </section>
+
+      <section v-if="section === 'alerts'" class="surface-card space-y-5 p-6">
+        <div>
+          <h2 class="text-sm font-semibold tracking-tight">Security alerts</h2>
+          <p class="mt-1 text-xs text-muted-foreground">
+            Who hears about control-plane changes: a new administrator, an issuer or relay edit, a
+            secret rotation, a deletion. These are instance-wide and go to the other
+            administrators. Each person's own account alerts are on My security.
+          </p>
+        </div>
+
+        <p
+          v-if="alertSettings && !alertSettings.smtp_configured"
+          class="notice notice-warning text-xs"
+        >
+          No email relay is configured, so alerts are written to the log instead of being
+          delivered. Configure one under Email relay.
+        </p>
+
+        <label class="flex items-start gap-3 rounded-xl border border-border px-4 py-3">
+          <input v-model="alertMasterDraft" type="checkbox" class="mt-0.5 rounded" />
+          <span>
+            <span class="block text-sm font-medium">Send security alerts</span>
+            <span class="mt-0.5 block text-xs text-muted-foreground">
+              The master switch: off silences every alert, for everyone. The notice about this
+              switch being changed is always sent.
+            </span>
+          </span>
+        </label>
+
+        <template v-if="alertSettings">
+          <p v-if="alertSettings.admin_recipients?.length === 0" class="notice notice-warning text-xs">
+            No other active administrator exists, so these alerts would reach nobody. Add a second
+            administrator from the Directory page.
+          </p>
+          <p v-else class="type-meta">
+            Sent to {{ alertSettings.admin_recipients?.join(", ") }}. The administrator who makes
+            the change is not mailed.
+          </p>
+
+          <ul :class="['divide-y divide-border/40 rounded-xl border border-border', alertMasterDraft ? '' : 'opacity-50']">
+            <li v-for="a in prominentAlerts" :key="a.key" class="flex items-start gap-3 px-4 py-3">
+              <input
+                :id="`alert-${a.key}`"
+                type="checkbox"
+                class="mt-0.5 rounded"
+                :checked="alertOn(a.key)"
+                :disabled="!alertMasterDraft"
+                @change="setAlert(a.key, ($event.target as HTMLInputElement).checked)"
+              />
+              <label :for="`alert-${a.key}`" class="min-w-0">
+                <span class="block text-sm font-medium">{{ a.label }}</span>
+                <span class="mt-0.5 block text-xs text-muted-foreground">{{ a.description }}</span>
+              </label>
+            </li>
+          </ul>
+
+          <!-- The fold keeps the long tail reachable without burying the page.
+               Its header carries the count of switched-off entries inside. -->
+          <div class="rounded-xl border border-border">
+            <button
+              type="button"
+              class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+              :aria-expanded="showAdvanced"
+              @click="showAdvanced = !showAdvanced"
+            >
+              <span class="flex items-center gap-2 text-sm font-medium">
+                <ChevronRight
+                  class="h-4 w-4 text-muted-foreground transition-transform"
+                  :class="showAdvanced ? 'rotate-90' : ''"
+                />
+                Advanced
+                <span class="type-meta">· {{ advancedAlerts.length }}</span>
+                <span
+                  v-if="advancedOffCount > 0"
+                  class="chip chip-warning"
+                >
+                  {{ advancedOffCount }} off
+                </span>
+              </span>
+              <span class="type-meta">
+                {{ showAdvanced ? "Hide" : "Show" }}
+              </span>
+            </button>
+            <ul
+              v-if="showAdvanced"
+              :class="['divide-y divide-border/40 border-t border-border/40', alertMasterDraft ? '' : 'opacity-50']"
+            >
+              <li v-for="a in advancedAlerts" :key="a.key" class="flex items-start gap-3 px-4 py-3">
+                <input
+                  :id="`alert-${a.key}`"
+                  type="checkbox"
+                  class="mt-0.5 rounded"
+                  :checked="alertOn(a.key)"
+                  :disabled="!alertMasterDraft"
+                  @change="setAlert(a.key, ($event.target as HTMLInputElement).checked)"
+                />
+                <label :for="`alert-${a.key}`" class="min-w-0">
+                  <span class="block text-sm font-medium">{{ a.label }}</span>
+                  <span class="mt-0.5 block text-xs text-muted-foreground">{{ a.description }}</span>
+                </label>
+              </li>
+            </ul>
+          </div>
+        </template>
+
+        <p v-if="alertError" class="field-error">{{ alertError }}</p>
+
+        <div class="flex items-center gap-3">
+          <UiButton size="sm" :disabled="alertSaving || !alertsDirty" @click="onSaveAlerts">
+            {{ alertSaving ? "Saving…" : "Save" }}
+          </UiButton>
+          <span v-if="alertSaved" class="text-xs text-muted-foreground">Saved</span>
         </div>
       </section>
 

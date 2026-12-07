@@ -104,7 +104,7 @@ async fn patch_sso_settings(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "settings.sso_update",
             resource_type: "settings",
             resource_id: Some("sso.jit_provision".into()),
@@ -113,6 +113,18 @@ async fn patch_sso_settings(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "settings_sso",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "Federation settings changed",
+            &actor.email,
+            &[("JIT provisioning", body.jit_provision.to_string())],
+        ),
     )
     .await;
     Ok(Json(json!({ "jit_provision": body.jit_provision })))

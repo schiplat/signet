@@ -7,6 +7,8 @@ use crate::crypto::util::{b64url_encode, random_token};
 use crate::error::{AppError, AppResult};
 use crate::http::extract::AuditIp;
 use crate::models::{active_user_by_id, PublicUser};
+use crate::notify::catalog::Audience;
+use crate::notify::composer::{now_line, Email};
 use crate::state::AppState;
 use axum::extract::{ConnectInfo, Extension, Path, State};
 use axum::http::HeaderMap;
@@ -296,20 +298,18 @@ async fn register_finish(
     // A passkey is a login credential: the account's address is told one was
     // added, so a hijacked session enrolling an attacker's authenticator is
     // visible to the victim even if they only check their inbox.
-    if crate::email::configured(&state).await {
-        let _ = crate::outbox::enqueue_email(
-            &state,
-            &user.email,
-            "A passkey was added to your account",
-            &format!(
-                "A passkey named \"{}\" was just enrolled on your Signet account. \
-                 If this was not you, sign in and remove it, then change your password.",
-                display_name
-            ),
-            state.config.dev_log_links,
-        )
-        .await;
-    }
+    crate::notify::dispatch(
+        &state,
+        "passkey_enroll",
+        Some(id),
+        Some(user.id),
+        Email::new("A passkey was added to your account", Audience::Account)
+            .lead("A passkey was just enrolled on your account.")
+            .fact("Passkey", &display_name)
+            .fact("When", now_line())
+            .advice("If this was not you, sign in, remove the passkey, and change your password."),
+    )
+    .await;
 
     Ok(Json(json!({ "ok": true, "id": id })))
 }
@@ -343,18 +343,20 @@ async fn remove_passkey(
     )
     .await;
 
-    if crate::email::configured(&state).await {
-        let _ = crate::outbox::enqueue_email(
-            &state,
-            &user.email,
-            "A passkey was removed from your account",
-            "A passkey was just removed from your Signet account. \
-             If this was not you, sign in, change your password, and check the \
+    crate::notify::dispatch(
+        &state,
+        "passkey_remove",
+        Some(user.id),
+        Some(user.id),
+        Email::new("A passkey was removed from your account", Audience::Account)
+            .lead("A passkey was just removed from your account.")
+            .fact("When", now_line())
+            .advice(
+                "If this was not you, sign in, change your password, and review the \
              account's active sessions.",
-            state.config.dev_log_links,
-        )
-        .await;
-    }
+            ),
+    )
+    .await;
 
     Ok(Json(json!({ "ok": true })))
 }

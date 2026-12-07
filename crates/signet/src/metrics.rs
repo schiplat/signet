@@ -43,6 +43,15 @@ static DIRECTORY_CONFLICTS_OPEN: AtomicU64 = AtomicU64::new(0);
 /// thing that notices. Deliberately not advanced by `partial` runs — those need a
 /// human, so treating them as fresh would hide the problem they are reporting.
 static DIRECTORY_SYNC_LAST_SUCCESS_SECONDS: AtomicU64 = AtomicU64::new(0);
+/// Outbox rows currently due (or overdue): claimed-and-stuck rows, relay
+/// outages and a wedged worker all show up here. The one to alert on - it is
+/// zero exactly when every delivery has gone out on schedule.
+static OUTBOX_PENDING: AtomicU64 = AtomicU64::new(0);
+/// Outbox rows dropped after their final attempt. A growing counter means a
+/// receiver or relay is down long enough to exhaust five tries - each increment
+/// is a notification that was composed and never arrived.
+static OUTBOX_DROPPED_TOTAL: AtomicU64 = AtomicU64::new(0);
+
 static TOKENS_ISSUED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static MFA_VERIFY_TOTAL: AtomicU64 = AtomicU64::new(0);
 static MFA_VERIFY_FAILURES_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -132,6 +141,14 @@ pub fn record_directory_sync_outcome(status: &str, conflicts: i64) {
 /// right after a restart too, where a counter would have to be rebuilt.
 pub fn set_directory_conflicts_open(open: i64) {
     DIRECTORY_CONFLICTS_OPEN.store(open.max(0) as u64, Ordering::Relaxed);
+}
+
+pub fn set_outbox_pending(pending: i64) {
+    OUTBOX_PENDING.store(pending.max(0) as u64, Ordering::Relaxed);
+}
+
+pub fn inc_outbox_dropped() {
+    OUTBOX_DROPPED_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 pub fn inc_tokens_issued() {
     TOKENS_ISSUED_TOTAL.fetch_add(1, Ordering::Relaxed);
@@ -271,6 +288,20 @@ fn render() -> String {
     out.push_str(&format!(
         "signet_directory_sync_last_success_timestamp_seconds {}\n",
         DIRECTORY_SYNC_LAST_SUCCESS_SECONDS.load(Ordering::Relaxed)
+    ));
+
+    out.push_str("# HELP signet_outbox_pending Outbox rows currently due for delivery (webhooks and emails).\n");
+    out.push_str("# TYPE signet_outbox_pending gauge\n");
+    out.push_str(&format!(
+        "signet_outbox_pending {}\n",
+        OUTBOX_PENDING.load(Ordering::Relaxed)
+    ));
+
+    out.push_str("# HELP signet_outbox_dropped_total Outbox rows dropped after their final delivery attempt.\n");
+    out.push_str("# TYPE signet_outbox_dropped_total counter\n");
+    out.push_str(&format!(
+        "signet_outbox_dropped_total {}\n",
+        OUTBOX_DROPPED_TOTAL.load(Ordering::Relaxed)
     ));
 
     out.push_str("# HELP signet_tokens_issued_total OIDC token responses issued.\n");

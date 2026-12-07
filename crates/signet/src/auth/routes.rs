@@ -11,6 +11,8 @@ use crate::error::{AppError, AppResult};
 use crate::http::extract::{client_ip, AuditIp};
 use crate::mfa::{begin_login_mfa_flow, force_password_change};
 use crate::models::{PublicUser, User, USER_COLS};
+use crate::notify::catalog::Audience;
+use crate::notify::composer::{now_line, Email};
 use crate::state::AppState;
 use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::HeaderMap;
@@ -809,10 +811,26 @@ async fn change_password(
                 "revoked_sessions": revoked_sessions,
                 "revoked_refresh_tokens": revoked_tokens,
             }),
-            ip,
+            ip: ip.clone(),
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+
+    // A password change is the moment old credentials stop working; the owner
+    // is told so a change they did not make is visible at once.
+    crate::notify::dispatch(
+        &state,
+        "password_change",
+        Some(user.id),
+        Some(user.id),
+        Email::new("Your Signet password was changed", Audience::Account)
+            .lead("The password of your account was changed.")
+            .fact("Account", &user.email)
+            .fact("When", now_line())
+            .fact("Signed-out sessions", revoked_sessions.to_string())
+            .advice("If this was not you, reset your password from the sign-in page immediately."),
     )
     .await;
 
@@ -1022,18 +1040,26 @@ async fn email_change_confirm(
 
     // The old address learns about the move: it is the notification channel a
     // hijacker cannot intercept, and it is how the real owner discovers the
-    // change without watching the dashboard.
+    // change without watching the dashboard. Addressed to the OLD mailbox, so
+    // it bypasses the dispatcher's account lookup (which reads the new one).
     if crate::email::configured(&state).await {
         let _ = crate::outbox::enqueue_email(
             &state,
             &old_email,
             "Your Signet email address was changed",
-            &format!(
-                "The email address of your Signet account ({old_email}) was changed to \
-                 {new_email}, and all sessions were signed out. \
-                 If this was not you, contact your administrator immediately - \
-                 the account's recovery channel has moved."
-            ),
+            &Email::new(
+                "Your Signet email address was changed",
+                crate::notify::catalog::Audience::Account,
+            )
+            .lead("The login address of your account was changed.")
+            .fact("Previous address", &old_email)
+            .fact("New address", &new_email)
+            .fact("When", crate::notify::composer::now_line())
+            .advice(
+                "All sessions were signed out. If this was not you, contact your \
+                 administrator immediately - the account's recovery channel has moved.",
+            )
+            .render(),
             state.config.dev_log_links,
         )
         .await;

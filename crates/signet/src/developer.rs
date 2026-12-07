@@ -59,6 +59,9 @@ pub fn router() -> Router<AppState> {
 pub struct SelfClient {
     pub id: Uuid,
     pub client_id: String,
+    /// `confidential` or `public`; a public client has no secret and
+    /// authenticates with PKCE alone.
+    pub client_type: String,
     pub client_name: String,
     pub redirect_uris: Vec<String>,
     pub scopes: Vec<String>,
@@ -68,7 +71,7 @@ pub struct SelfClient {
 }
 
 const SELF_CLIENT_RETURNING: &str = "
-    id, client_id, client_name, redirect_uris, scopes, enabled, created_at, updated_at
+    id, client_id, client_type, client_name, redirect_uris, scopes, enabled, created_at, updated_at
 ";
 
 /// Create/rotate response: the plaintext secret travels to the dashboard
@@ -85,6 +88,10 @@ struct CreateSelfClientBody {
     client_name: String,
     redirect_uris: Vec<String>,
     scopes: Option<Vec<String>>,
+    /// `spa` registers a public client: no secret is issued, the token
+    /// endpoint authenticates it as "none", and mandatory PKCE carries the
+    /// proof. Anything else (or absent) registers a confidential client.
+    client_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,27 +132,38 @@ async fn create_my_client(
     )?;
 
     let client_id = prefixed_token("sgn_cl", 12);
-    let secret = prefixed_token("sgn_cs", 32);
+    let is_public = matches!(
+        body.client_type.as_deref().map(str::trim),
+        Some("public") | Some("spa")
+    );
+    // A public client gets the sentinel hash of an empty secret: the column is
+    // NOT NULL, and the value is never verified for this client type.
+    let secret = if is_public {
+        String::new()
+    } else {
+        prefixed_token("sgn_cs", 32)
+    };
     let secret_hash = crate::auth::client_secret::digest(&state.client_secret_key, &secret);
     let id = Uuid::new_v4();
 
     let client = sqlx::query_as::<_, SelfClient>(&format!(
         r#"
         INSERT INTO client_apps (
-            id, client_id, client_secret_hash, redirect_uris, post_logout_redirect_uris,
+            id, client_id, client_type, client_secret_hash, redirect_uris, post_logout_redirect_uris,
             grant_types, pkce_required, scopes, enabled,
             ip_allowlist_enabled, allowed_cidrs, client_name, owner_id
         )
         VALUES (
-            $1, $2, $3, $4, ARRAY[]::text[],
+            $1, $2, $3, $4, $5, ARRAY[]::text[],
             ARRAY['authorization_code', 'refresh_token'],
-            TRUE, $5, TRUE, FALSE, ARRAY[]::text[], $6, $7
+            TRUE, $6, TRUE, FALSE, ARRAY[]::text[], $7, $8
         )
         RETURNING {SELF_CLIENT_RETURNING}
         "#
     ))
     .bind(id)
     .bind(&client_id)
+    .bind(if is_public { "public" } else { "confidential" })
     .bind(&secret_hash)
     .bind(&redirect_uris)
     .bind(&scopes)
@@ -181,6 +199,9 @@ async fn create_my_client(
 
     Ok(Json(ClientSecretIssued {
         client,
+        // A public client gets an empty secret: the field stays in the shape
+        // (clients read it positionally in TS), and the absence is documented
+        // by the client_type on the returned client.
         client_secret: secret,
     }))
 }
@@ -263,6 +284,21 @@ async fn rotate_my_client_secret(
     let user = current_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
 
+    // Public clients carry no secret (see the token endpoint): refuse rather
+    // than minting a credential the protocol will never check.
+    let client_type: String =
+        sqlx::query_scalar("SELECT client_type FROM client_apps WHERE id = $1 AND owner_id = $2")
+            .bind(id)
+            .bind(user.id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("client not found".into()))?;
+    if client_type == "public" {
+        return Err(AppError::bad_request(
+            "a public client authenticates with PKCE alone and has no secret to rotate",
+        ));
+    }
+
     let secret = prefixed_token("sgn_cs", 32);
     let secret_hash = crate::auth::client_secret::digest(&state.client_secret_key, &secret);
 
@@ -312,7 +348,7 @@ async fn delete_my_client(
     let ip = crate::http::extract::audit_ip(audit_ip);
 
     let existing = sqlx::query_as::<_, SelfClient>(
-        "SELECT id, client_id, client_name, redirect_uris, scopes, enabled, created_at, updated_at \
+        "SELECT id, client_id, client_type, client_name, redirect_uris, scopes, enabled, created_at, updated_at \
          FROM client_apps WHERE id = $1 AND owner_id = $2",
     )
     .bind(id)

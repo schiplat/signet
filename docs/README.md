@@ -48,11 +48,9 @@ yet and are listed here so no page promises them:
 | Item | Detail |
 |---|---|
 | SMS-verified phone binding | `phone` is unverified contact information; binding needs an SMS gateway plus sending rate limits and replay protection |
-| Alertmanager integration | Metrics are exposed on `/metrics`; feeding them into Alertmanager is not built |
-| SCIM `PATCH /Users` writing `userName` / `emails` | Requires deciding what a uniqueness conflict means for a pushing client (409 or merge); `active` and `displayName` are supported |
-| SCIM `filter` | Requests carrying `filter` are rejected with 400 rather than silently returning the whole directory |
-| SCIM groups in `directory_groups` | SCIM group membership still writes the local `users.groups` column |
-| Upstream sample probe | The mapping preview takes a pasted sample; fetching one from the directory (which would make the LDAP group column exact) is not built |
+| SCIM groups in `directory_groups`: dashboard tree membership editing | SCIM membership rides `directory_groups` and shows in counts and the claim, but the tree's member editor writes the local column for SCIM-owned groups; removing a SCIM member from the tree clears it from either column |
+| Upstream sample probe: raw-attribute view | The probe returns the normalized entry (what a run reads); the raw upstream attribute document still comes from a paste |
+| Webhook receiver management | Subscription is set at creation and via `PATCH /admin/webhooks/{id}`; a full webhook edit form (URL/kind rotation in place) is not built |
 
 Deliberately out of scope: SAML, DingTalk/WeCom connectors, horizontal scaling
 with multiple active instances, and hierarchical department-prefix matching.

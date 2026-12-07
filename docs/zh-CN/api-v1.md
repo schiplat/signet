@@ -195,6 +195,8 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
 | `POST` | `/api/v1/admin/settings/smtp/test` | **admin**：经当前生效中继发送测试邮件 `{ "to": "…" }`；返回 `{ ok, error? }`，transport 错误原样呈现（这是本端点存在的意义） |
 | `GET/PATCH/DELETE` | `/api/v1/admin/settings/captcha` | **admin**：登录/重置页 CAPTCHA（Turnstile/hCaptcha），**优先级 DB > 环境变量**；PATCH 三态同 SMTP；`secret_key` 只写不读（加密落库）；provider/site_key/secret 三要素齐备才启用，半配置状态=关闭。审计 `settings.captcha_update` / `settings.captcha_reset` |
 | `GET/PATCH/DELETE` | `/api/v1/admin/settings/server` | **admin**：issuer（token 的 `iss`、discovery 与所有客户端配置的基准）。优先级 **DB > `SIGNET_ISSUER` > 默认**：保存过的值优先生效，环境变量只在首次保存前作为初始值。PATCH `{issuer?, allow_repeat_changes?, require_https?}`：issuer 只接受纯 origin（http/https + host + 可选端口，无 path/query/fragment），并以**规范化形式落库**（scheme 与 host 小写、IDN 转 punycode、省略默认端口、去掉末尾斜杠），同一 origin 的多种写法只会产生一个 `iss`；**首次保存后锁定**，再次修改需先把 `allow_repeat_changes` 置为 true（解锁动作单独审计）。**强制 HTTPS**（`require_https`，默认关闭；即 Dashboard → Settings → Server identity 的开关）：开启后拒绝保存 http issuer，**Delete 也不得回退到 http 的** `SIGNET_ISSUER`/默认值——开启前需先保存 https issuer。**HSTS**（`Strict-Transport-Security: max-age=15552000`）在 issuer 为 https 时随所有响应发送，与开关无关。**DELETE**（Reset override）：清除 `server.issuer` 与重复修改开关，回退到环境变量/默认，审计 `settings.issuer_reset`。保存即生效（本进程），对端副本 30s 内收敛；改 issuer 会使已发 token 失效、客户端与第三方 SSO 回调需同步更新。审计 `settings.issuer_update` / `settings.https_policy` / `settings.issuer_repeat_policy` |
+| `GET/PATCH` | `/api/v1/admin/settings/alerts` | **admin**：实例总开关与**管理侧**告警开关。GET 返回 `{enabled, smtp_configured, admin_recipients, alerts: [{key, action, audience, label, description, default, prominent, enabled}]}`——清单来自服务端目录（仅管理侧受众），不是前端硬编码。PATCH `{enabled?, alerts?: [{key, enabled}]}`，账户侧 key 或未知 key 一律拒绝。修改通知不受开关约束（它正是报告开关变化的消息），发给其余管理员；没有其他管理员时发给操作者本人。审计 `settings.alerts_update` |
+| `GET/PATCH` | `/api/v1/me/alerts` | **任意已登录用户**：自己的**账户侧**告警偏好。GET 返回同样结构，限定账户侧事件，并附带实例总开关状态（此处只读）。PATCH `{alerts: [{key, enabled}]}` 只写调用者自己的 `user_alert_preferences`；写管理员 key 返回 403。不写审计（属个人偏好而非控制面变更） |
 | `GET` | `/api/v1/admin/settings/branding` | **admin**：生效中的产品名（登录页/初始化向导/侧栏/标签页标题；`SIGNET_BRAND_NAME` > "Signet"，只读——产品名是部署决策而非设置项）与 logo 状态。无写操作 |
 | `POST/DELETE` | `/api/v1/admin/settings/branding/logo` | **admin**：上传/移除 logo。POST `{"data_url":"data:image/png;base64,…"}`，仅 PNG/JPEG/WebP（**拒绝 SVG**，避免同源脚本执行），校验 magic bytes，≤256 KiB；返回 `{logo_set, logo_url}`。审计 `settings.branding_logo_update` / `settings.branding_logo_remove` |
 | `GET` | `/api/v1/branding` | **公开**：`{"name": …, "logo_url": …}`，登录/重置/初始化/同意页无需认证读取产品名与 logo |
@@ -410,8 +412,9 @@ SMTP 中继与 CAPTCHA，否则 PATCH 返回 409；请求路径每次都会复�
 
 | 方法/路径 | 认证 | 说明 |
 |-----------|------|------|
-| `GET /api/v1/admin/webhooks` | admin | 列出 webhook（含 `kind`、`secret_set`） |
-| `POST /api/v1/admin/webhooks` | admin | body `{ url, secret?, kind? }`，`kind` 为 `generic`（默认）或 `feishu` |
+| `GET /api/v1/admin/webhooks` | admin | 列出 webhook（含 `kind`、`secret_set`、`events`） |
+| `POST /api/v1/admin/webhooks` | admin | body `{ url, secret?, kind?, events? }`；`kind` 为 `generic`（默认）或 `feishu`；`events` 为订阅的审计动作列表（空/缺省 = 全部） |
+| `PATCH /api/v1/admin/webhooks/{id}` | admin | body `{ events? }`：替换订阅（空/缺省 = 全部） |
 | `DELETE /api/v1/admin/webhooks/{id}` | admin | 删除 |
 | `GET /api/v1/admin/webhooks/{id}/deliveries` | admin | 最近 50 条投递结果 |
 

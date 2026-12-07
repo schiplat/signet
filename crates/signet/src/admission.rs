@@ -389,7 +389,7 @@ async fn patch_sign_in_settings(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: AUDIT_SETTING_UPDATE,
             resource_type: "settings",
             resource_id: Some(SETTING_KEY.into()),
@@ -401,6 +401,20 @@ async fn patch_sign_in_settings(
             user_agent: user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    // The allowlist decides who can sign in at all; a change to it is exactly
+    // the kind of control-plane edit the other administrators must see.
+    crate::notify::dispatch(
+        &state,
+        "settings_sign_in_allowlist",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "Sign-in allowlist changed",
+            &actor.email,
+            &[("Domains", effective["allowed_email_domains"].to_string())],
+        ),
     )
     .await;
 

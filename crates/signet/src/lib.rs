@@ -19,6 +19,7 @@ pub mod maintenance;
 pub mod metrics;
 pub mod mfa;
 pub mod models;
+pub mod notify;
 pub mod oidc;
 pub mod otel;
 pub mod outbound;
@@ -26,6 +27,7 @@ pub mod outbox;
 pub mod recovery;
 pub mod roles;
 pub mod scim;
+pub mod scim_filter;
 pub mod settings;
 pub mod setup;
 pub mod signup;
@@ -143,6 +145,7 @@ pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
         .merge(webhooks::router())
         .merge(directory::api::router())
         .merge(directory::conflicts::router())
+        .merge(notify::api::router())
         .merge(admission::router())
         .merge(settings::router())
         .merge(signup::router())

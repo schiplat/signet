@@ -1,5 +1,7 @@
 use crate::audit::{record, AuditEvent};
 use crate::models::User;
+use crate::notify::catalog::Audience;
+use crate::notify::composer::{now_line, Email};
 use crate::state::AppState;
 use serde_json::json;
 use sqlx::PgPool;
@@ -46,26 +48,24 @@ pub async fn track_login(
     )
     .await;
 
-    // Best effort, via the outbox: a failed alert must never fail the sign-in
-    // it describes, and the worker owns retrying a flaky relay.
-    if let Err(e) = crate::outbox::enqueue_email(
+    // Best effort, via the alert dispatcher: a failed message must never fail
+    // the sign-in it describes, and the outbox owns retrying a flaky relay.
+    crate::notify::dispatch(
         state,
-        &user.email,
-        "Signet new sign-in device",
-        &format!(
-            "A sign-in from a new device/IP was detected for {}.\n\nIP: {}\nDevice: {}\n\nIf this was you, no action is needed. If not, change your password and review active sessions immediately.",
-            user.email,
-            ip,
-            user_agent.unwrap_or("unknown"),
-        ),
-        // No one-time credentials in an alert body; keeping it visible in the
-        // logs is what makes the log fallback usable at all.
-        true,
+        "new_device",
+        Some(user.id),
+        Some(user.id),
+        Email::new("Signet new sign-in device", Audience::Account)
+            .lead("A sign-in from an address this account has not used before was detected.")
+            .fact("Account", &user.email)
+            .fact("IP", ip)
+            .fact("Device", user_agent.unwrap_or("unknown"))
+            .fact("When", now_line())
+            .advice(
+                "If this was not you, change your password and review active sessions immediately.",
+            ),
     )
-    .await
-    {
-        tracing::warn!(error = %e, email = %user.email, "new-device alert enqueue failed");
-    }
+    .await;
 }
 
 /// Returns `true` when this (user, ip) pair was seen for the first time.

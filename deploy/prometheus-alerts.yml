@@ -1,0 +1,87 @@
+# Alertmanager rules for a Signet instance.
+#
+# Copy into your Prometheus rules directory and reference it from
+# `rule_files`; the recording expressions assume the instance's metrics are
+# scraped with a job label of `signet` (adjust to your setup). The metrics
+# themselves are served on the dedicated metrics socket (default
+# `127.0.0.1:9464/metrics`) — keep that port off the client-facing network.
+#
+# Two things here are deliberately NOT alerting rules:
+#
+# * `signet_directory_sync_conflicts_total` keeps growing while one problem
+#   sits unsolved; alert on `signet_directory_conflicts_open` instead, which
+#   is zero exactly when nothing is waiting.
+# * Certificate expiry, disk pressure, process liveness — deployment-level
+#   concerns you already cover with generic rules.
+groups:
+  - name: signet
+    rules:
+      # A silent scheduler is the failure mode of background sync: nothing
+      # logs, nothing errors, sign-ins just drift out of date. This is the
+      # only alert that notices.
+      - alert: SignetDirectorySyncStale
+        expr: time() - signet_directory_sync_last_success_timestamp_seconds > 86400
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Signet directory sync has not fully succeeded in over 24h"
+          description: >-
+            The last fully successful sync run was more than a day ago
+            ({{ $value | humanizeDuration }}). Partial runs do not refresh this
+            timestamp on purpose: a partial run means entries are being held
+            for a decision, which SignetDirectorySyncConflictsOpen covers.
+
+      # Conflicts wait for a human; sync will not guess for them.
+      - alert: SignetDirectorySyncConflictsOpen
+        expr: signet_directory_conflicts_open > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Signet has {{ $value }} directory sync conflict(s) waiting"
+          description: >-
+            Entries are held, nothing was written. Decide on the Directory
+            sync page; the run summary and the audit log carry the details.
+
+      # Deliveries composed but never sent: webhook receivers or the mail
+      # relay failing long enough to exhaust five attempts. Security alerts
+      # ride this queue, so a sustained burn means the incident channel is
+      # going blind.
+      - alert: SignetOutboxDropped
+        expr: increase(signet_outbox_dropped_total[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Signet dropped {{ $value }} outbox delivery/ies in the last hour"
+          description: >-
+            Notifications were composed but exhausted their retries. Check the
+            webhook receiver(s) and the email relay; the outbox `last_error`
+            column names the failure.
+
+      # Due rows piling up faster than the worker drains them: a relay going
+      # slow, a receiver timing out, or a wedged worker. Distinct from drops —
+      # this fires while recovery is still possible.
+      - alert: SignetOutboxBacklog
+        expr: signet_outbox_pending > 50
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Signet outbox backlog is {{ $value }} rows"
+          description: >-
+            Due deliveries are accumulating. If the worker were healthy the
+            backlog would drain within a poll interval (10s); a sustained
+            backlog points at the relay or a receiver.
+
+      # Failed sync runs are the engine throwing, as opposed to partial runs
+      # (which completed and need a human for conflicts).
+      - alert: SignetDirectorySyncFailures
+        expr: increase(signet_directory_sync_failures_total[1h]) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "Signet directory sync failed {{ $value }} time(s) in the last hour"
+          description: >-
+            The engine is erroring rather than reporting conflicts. Check the
+            directory source is reachable and the bind credentials still work.

@@ -15,6 +15,8 @@ use uuid::Uuid;
 const USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
 const GROUP_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:Group";
 
+use crate::scim_filter;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/scim/v2/Users", get(list_users).post(create_user))
@@ -238,13 +240,15 @@ struct ListQuery {
     pub filter: Option<String>,
 }
 
-fn reject_filter(q: &ListQuery) -> AppResult<()> {
-    if q.filter.as_deref().is_some_and(|f| !f.trim().is_empty()) {
-        return Err(AppError::bad_request(
-            "SCIM filter is not supported; use startIndex/count",
-        ));
+/// Filtered lists evaluate a bounded fetch in memory: the same ceiling the CSV
+/// exports carry, so a filter cannot turn a paged request into unbounded work.
+const FILTER_SCAN_CAP: i64 = 50_000;
+
+fn parse_filter(q: &ListQuery) -> AppResult<Option<scim_filter::Filter>> {
+    match q.filter.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        Some(f) => Ok(Some(scim_filter::parse(f)?)),
+        None => Ok(None),
     }
-    Ok(())
 }
 
 async fn list_users(
@@ -253,19 +257,55 @@ async fn list_users(
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Value>> {
     authorize(&state, &headers).await?;
-    reject_filter(&q)?;
-    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
-        .fetch_one(&state.pool)
-        .await?;
-    let rows = sqlx::query_as::<_, ScimUserRow>(&format!(
-        "SELECT {USER_SELECT} FROM users ORDER BY created_at ASC LIMIT $1 OFFSET $2"
-    ))
-    .bind(q.count.unwrap_or(100).clamp(1, 1000))
-    .bind(q.start_index.unwrap_or(1).max(1) - 1)
-    .fetch_all(&state.pool)
-    .await?;
-
+    let filter = parse_filter(&q)?;
     let group_ids = group_id_map(&state).await?;
+
+    // Unfiltered lists page in SQL as before. A filter has to see every row to
+    // be correct, so it is evaluated over a bounded fetch (the same 50k cap
+    // the CSV exports carry) and paginated in memory.
+    let (rows, total) = if filter.is_none() {
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&state.pool)
+            .await?;
+        let rows = sqlx::query_as::<_, ScimUserRow>(&format!(
+            "SELECT {USER_SELECT} FROM users ORDER BY created_at ASC LIMIT $1 OFFSET $2"
+        ))
+        .bind(q.count.unwrap_or(100).clamp(1, 1000))
+        .bind(q.start_index.unwrap_or(1).max(1) - 1)
+        .fetch_all(&state.pool)
+        .await?;
+        (rows, total)
+    } else {
+        let f = filter.clone().expect("checked above");
+        let rows = sqlx::query_as::<_, ScimUserRow>(&format!(
+            "SELECT {USER_SELECT} FROM users ORDER BY created_at ASC LIMIT $1"
+        ))
+        .bind(FILTER_SCAN_CAP)
+        .fetch_all(&state.pool)
+        .await?;
+        let matched: Vec<ScimUserRow> = rows
+            .into_iter()
+            .filter(|u| {
+                scim_filter::matches(&f, &|attr: &str| {
+                    scim_filter::user_attribute(
+                        attr,
+                        u.username.as_deref(),
+                        Some(u.email.as_str()),
+                        u.display_name.as_str(),
+                        u.status == "active",
+                        u.external_id.as_deref(),
+                    )
+                    .map(str::to_string)
+                })
+            })
+            .collect();
+        let total = matched.len() as i64;
+        let start = (q.start_index.unwrap_or(1).max(1) - 1) as usize;
+        let count = q.count.unwrap_or(100).clamp(1, 1000) as usize;
+        let page: Vec<ScimUserRow> = matched.into_iter().skip(start).take(count).collect();
+        (page, total)
+    };
+
     Ok(Json(json!({
         "schemas": ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
         "totalResults": total,
@@ -276,6 +316,28 @@ async fn list_users(
             .map(|u| user_resource(u, &group_ids))
             .collect::<Vec<_>>(),
     })))
+}
+
+/// The address a PATCH carries for `emails`, from any of its three shapes: a
+/// bare string, a `value` sub-attribute string, or the full array (primary
+/// wins).
+fn email_from_value(value: &Value) -> AppResult<Option<String>> {
+    match value {
+        Value::String(s) => Ok(Some(s.trim().to_lowercase()).filter(|s| !s.is_empty())),
+        Value::Array(list) => {
+            let parsed: Vec<EmailAttr> = serde_json::from_value(value.clone()).map_err(|_| {
+                AppError::bad_request("`emails` must be an array of {value, primary, type}")
+            })?;
+            Ok(primary_email(&parsed).or_else(|| {
+                list.first()
+                    .and_then(|e| e.get("value"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+            }))
+        }
+        other => Err(not_a_string("emails", other)),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -354,7 +416,7 @@ async fn create_user(
             .fetch_one(&state.pool)
             .await?;
     if username_exists > 0 {
-        return Err(AppError::bad_request("userName already exists"));
+        return Err(AppError::conflict("userName already exists"));
     }
     if email != username {
         let email_exists: i64 =
@@ -363,7 +425,7 @@ async fn create_user(
                 .fetch_one(&state.pool)
                 .await?;
         if email_exists > 0 {
-            return Err(AppError::bad_request("email already exists"));
+            return Err(AppError::conflict("email already exists"));
         }
     }
 
@@ -406,13 +468,13 @@ async fn create_user(
         .await
         .map_err(|e| match e {
             sqlx::Error::Database(db) if db.constraint() == Some("users_email_key") => {
-                AppError::bad_request("email already exists")
+                AppError::conflict("email already exists")
             }
             sqlx::Error::Database(db) if db.constraint() == Some("users_username_key") => {
-                AppError::bad_request("userName already exists")
+                AppError::conflict("userName already exists")
             }
             sqlx::Error::Database(db) if db.constraint() == Some("users_external_id_key") => {
-                AppError::bad_request("externalId already exists")
+                AppError::conflict("externalId already exists")
             }
             other => AppError::from(other),
         })?;
@@ -557,6 +619,8 @@ async fn apply_patch<'c, E>(
     id: Uuid,
     scim_disabled: Option<bool>,
     display_name: &str,
+    username: Option<&str>,
+    email: Option<&str>,
 ) -> Result<ScimUserRow, sqlx::Error>
 where
     E: sqlx::PgExecutor<'c>,
@@ -565,6 +629,8 @@ where
         r#"
         UPDATE users SET
             display_name = $3,
+            username = COALESCE($4, username),
+            email = COALESCE($5, email),
             scim_disabled = COALESCE($2, scim_disabled),
             -- See `put_user`: any SCIM write claims ownership.
             scim_managed = TRUE,
@@ -579,6 +645,8 @@ where
     .bind(id)
     .bind(scim_disabled)
     .bind(display_name)
+    .bind(username)
+    .bind(email)
     .fetch_one(executor)
     .await
 }
@@ -658,7 +726,7 @@ async fn put_user(
             .fetch_one(&state.pool)
             .await?;
             if n > 0 {
-                return Err(AppError::bad_request("userName already exists"));
+                return Err(AppError::conflict("userName already exists"));
             }
         }
     }
@@ -672,7 +740,7 @@ async fn put_user(
             .fetch_one(&state.pool)
             .await?;
             if n > 0 {
-                return Err(AppError::bad_request("email already exists"));
+                return Err(AppError::conflict("email already exists"));
             }
         }
     }
@@ -713,13 +781,13 @@ async fn put_user(
     }
     .map_err(|e| match e {
         sqlx::Error::Database(db) if db.constraint() == Some("users_email_key") => {
-            AppError::bad_request("email already exists")
+            AppError::conflict("email already exists")
         }
         sqlx::Error::Database(db) if db.constraint() == Some("users_username_key") => {
-            AppError::bad_request("userName already exists")
+            AppError::conflict("userName already exists")
         }
         sqlx::Error::Database(db) if db.constraint() == Some("users_external_id_key") => {
-            AppError::bad_request("externalId already exists")
+            AppError::conflict("externalId already exists")
         }
         other => AppError::from(other),
     })?;
@@ -880,6 +948,12 @@ pub struct UserAttrs {
     pub active: Option<bool>,
     /// `None` leaves `display_name` as it is.
     pub display_name: Option<String>,
+    /// `None` leaves `username` as it is. Uniqueness conflicts answer 409
+    /// (RFC 7644: a conflict with another resource is a conflict, not a
+    /// malformed request).
+    pub username: Option<String>,
+    /// The primary email the body carried, `None` leaves it as it is.
+    pub email: Option<String>,
     /// How `active` was expressed, as `<op> active` — `replace active`,
     /// `remove active`, or `add active`.
     ///
@@ -935,6 +1009,21 @@ pub fn user_attrs_from_patch(ops: &[PatchOp]) -> AppResult<UserAttrs> {
                     "remove" => {}
                     _ => attrs.display_name = Some(scalar_string(&op.value, "displayName")?),
                 },
+                "username" => match name {
+                    // Same NOT NULL reasoning as `displayName`.
+                    "remove" => {}
+                    _ => {
+                        attrs.username =
+                            Some(scalar_string(&op.value, "userName")?.trim().to_lowercase())
+                    }
+                },
+                "emails" => match name {
+                    "remove" => {
+                        // No column to clear: leaving the stored address in
+                        // place beats failing the whole sync over it.
+                    }
+                    _ => attrs.email = email_from_value(&op.value)?,
+                },
                 // An attribute this route does not store (`name.givenName`,
                 // `emails`, …). Ignored rather than rejected: a PATCH routinely
                 // carries attributes we have no column for, and 400ing the whole
@@ -951,6 +1040,13 @@ pub fn user_attrs_from_patch(ops: &[PatchOp]) -> AppResult<UserAttrs> {
                     if let Some(v) = obj.get("displayName") {
                         let s = v.as_str().ok_or_else(|| not_a_string("displayName", v))?;
                         attrs.display_name = Some(s.trim().to_string());
+                    }
+                    if let Some(v) = obj.get("userName") {
+                        let s = v.as_str().ok_or_else(|| not_a_string("userName", v))?;
+                        attrs.username = Some(s.trim().to_lowercase());
+                    }
+                    if let Some(v) = obj.get("emails") {
+                        attrs.email = email_from_value(v)?;
                     }
                 }
             }
@@ -1051,12 +1147,72 @@ async fn patch_user(
         .display_name
         .unwrap_or_else(|| existing.display_name.clone());
 
+    // Uniqueness across both identifier namespaces, answered as 409: RFC 7644
+    // defines a conflict with another resource as a conflict, and an IdP that
+    // sees 409 knows to re-provision rather than to fix its payload.
+    if let Some(u) = &attrs.username {
+        if existing.username.as_deref() != Some(u.as_str()) {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM users WHERE (username = $1 OR email = $1) AND id <> $2",
+            )
+            .bind(u)
+            .bind(existing.id)
+            .fetch_one(&state.pool)
+            .await?;
+            if n > 0 {
+                return Err(AppError::conflict("userName already exists"));
+            }
+        }
+    }
+    if let Some(e) = &attrs.email {
+        if existing.email != *e {
+            crate::admission::ensure_provision_allowed(
+                &state,
+                e,
+                crate::admission::via::SCIM,
+                crate::http::extract::user_agent(&headers),
+                None,
+            )
+            .await?;
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM users WHERE (email = $1 OR username = $1) AND id <> $2",
+            )
+            .bind(e)
+            .bind(existing.id)
+            .fetch_one(&state.pool)
+            .await?;
+            if n > 0 {
+                return Err(AppError::conflict("email already exists"));
+            }
+        }
+    }
+
     let account = require_writable(&state, existing.id).await?;
     let mut guard = guard_last_admin(&state, &account, scim_disabled == Some(true)).await?;
 
     let row = match guard.as_mut() {
-        Some(tx) => apply_patch(&mut **tx, existing.id, scim_disabled, &display_name).await,
-        None => apply_patch(&state.pool, existing.id, scim_disabled, &display_name).await,
+        Some(tx) => {
+            apply_patch(
+                &mut **tx,
+                existing.id,
+                scim_disabled,
+                &display_name,
+                attrs.username.as_deref(),
+                attrs.email.as_deref(),
+            )
+            .await
+        }
+        None => {
+            apply_patch(
+                &state.pool,
+                existing.id,
+                scim_disabled,
+                &display_name,
+                attrs.username.as_deref(),
+                attrs.email.as_deref(),
+            )
+            .await
+        }
     }?;
     if let Some(tx) = guard {
         tx.commit().await?;
@@ -1175,8 +1331,12 @@ fn group_resource(g: &ScimGroupRow, members: Vec<Value>) -> Value {
 }
 
 async fn group_members(state: &AppState, group_id: Uuid) -> AppResult<Vec<Value>> {
+    // Either column: the claim unions them, so the SCIM view of "who is in
+    // this group" has to match.
     let rows: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, email FROM users WHERE groups @> ARRAY[$1::uuid] ORDER BY email",
+        "SELECT id, email FROM users \
+         WHERE groups @> ARRAY[$1::uuid] OR directory_groups @> ARRAY[$1::uuid] \
+         ORDER BY email",
     )
     .bind(group_id)
     .fetch_all(&state.pool)
@@ -1199,7 +1359,7 @@ async fn members_of_all_groups(state: &AppState) -> AppResult<HashMap<String, Ve
     let rows: Vec<(String, Option<Uuid>, Option<String>)> = sqlx::query_as(
         "SELECT g.display_name, u.id, u.email \
          FROM scim_groups g \
-         LEFT JOIN users u ON u.groups @> ARRAY[g.id] \
+         LEFT JOIN users u ON u.groups @> ARRAY[g.id] OR u.directory_groups @> ARRAY[g.id] \
          WHERE g.deleted_at IS NULL AND g.source = 'scim' \
          ORDER BY g.display_name, u.email",
     )
@@ -1216,14 +1376,28 @@ async fn members_of_all_groups(state: &AppState) -> AppResult<HashMap<String, Ve
     Ok(members)
 }
 
-async fn list_groups(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Json<Value>> {
+async fn list_groups(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Value>> {
     authorize(&state, &headers).await?;
-    let rows = sqlx::query_as::<_, ScimGroupRow>(
+    let filter = parse_filter(&q)?;
+    let mut rows = sqlx::query_as::<_, ScimGroupRow>(
         "SELECT id, display_name, external_id, created_at, updated_at FROM scim_groups \
          WHERE deleted_at IS NULL AND source = 'scim' ORDER BY display_name",
     )
     .fetch_all(&state.pool)
     .await?;
+    if let Some(f) = &filter {
+        rows.retain(|g| {
+            scim_filter::matches(f, &|attr: &str| match attr {
+                "displayname" => Some(g.display_name.clone()),
+                "externalid" => g.external_id.clone(),
+                _ => None,
+            })
+        });
+    }
 
     let mut members = members_of_all_groups(&state).await?;
     let mut resources = Vec::new();
@@ -1550,10 +1724,18 @@ async fn patch_group(
     Ok(Json(group_resource(&group, members)))
 }
 
-/// Adds `group_id` to each of `user_ids` in a single statement.
+/// Adds `group_id` to each of `user_ids` in a single statement — writing the
+/// `directory_groups` column, not the local one.
 ///
 /// One statement per member made a 500-member replace a 500-statement request,
 /// each its own round trip and its own lock on `users`.
+///
+/// The column switch is the ownership fix: SCIM-managed membership used to land
+/// in `users.groups`, where locally-managed membership lives, so an IdP pushing
+/// groups and an administrator editing the tree wrote the same array without
+/// either seeing the other. `directory_groups` is already unioned into the
+/// `groups` claim, and the directory sync leaves it alone on SCIM-managed
+/// accounts — the column has exactly the ownership this writes needs.
 async fn add_group_to_users<'e, E>(executor: E, user_ids: &[Uuid], group_id: Uuid) -> AppResult<()>
 where
     E: sqlx::PgExecutor<'e>,
@@ -1562,8 +1744,9 @@ where
         return Ok(());
     }
     sqlx::query(
-        "UPDATE users SET groups = ARRAY(SELECT DISTINCT unnest(array_append(groups, $2::uuid))), \
-         updated_at = NOW() WHERE id = ANY($1::uuid[])",
+        "UPDATE users SET \
+             directory_groups = ARRAY(SELECT DISTINCT unnest(array_append(directory_groups, $2::uuid))), \
+             updated_at = NOW() WHERE id = ANY($1::uuid[])",
     )
     .bind(user_ids)
     .bind(group_id)
@@ -1584,8 +1767,8 @@ where
         return Ok(());
     }
     sqlx::query(
-        "UPDATE users SET groups = array_remove(groups, $2::uuid), updated_at = NOW() \
-         WHERE id = ANY($1::uuid[])",
+        "UPDATE users SET directory_groups = array_remove(directory_groups, $2::uuid), \
+         updated_at = NOW() WHERE id = ANY($1::uuid[])",
     )
     .bind(user_ids)
     .bind(group_id)
@@ -1594,14 +1777,19 @@ where
     Ok(())
 }
 
-/// Drops `group_id` from every user that carries it.
+/// Drops `group_id` from every user that carries it, on either column: a group
+/// created by SCIM but with members added locally (the claim unions both
+/// columns) must stop granting from both.
 async fn clear_group<'e, E>(executor: E, group_id: Uuid) -> AppResult<()>
 where
     E: sqlx::PgExecutor<'e>,
 {
     sqlx::query(
-        "UPDATE users SET groups = array_remove(groups, $1::uuid), updated_at = NOW() \
-         WHERE groups @> ARRAY[$1::uuid]",
+        "UPDATE users SET \
+             groups = array_remove(groups, $1::uuid), \
+             directory_groups = array_remove(directory_groups, $1::uuid), \
+             updated_at = NOW() \
+         WHERE groups @> ARRAY[$1::uuid] OR directory_groups @> ARRAY[$1::uuid]",
     )
     .bind(group_id)
     .execute(executor)
@@ -1625,11 +1813,14 @@ async fn delete_group(
     // `groups` claim is built from, so a deleted group must stop granting — but
     // the membership has to survive somewhere or a mistaken delete is
     // unrecoverable, which is the whole point of D3.
-    let members: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM users WHERE groups @> ARRAY[$1::uuid] ORDER BY email")
-            .bind(group.id)
-            .fetch_all(&mut *tx)
-            .await?;
+    let members: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM users \
+         WHERE groups @> ARRAY[$1::uuid] OR directory_groups @> ARRAY[$1::uuid] \
+         ORDER BY email",
+    )
+    .bind(group.id)
+    .fetch_all(&mut *tx)
+    .await?;
 
     clear_group(&mut *tx, group.id).await?;
 
@@ -1691,7 +1882,10 @@ async fn service_provider_config(
         "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
         "patch": { "supported": true },
         "bulk": { "supported": false, "maxOperations": 0, "maxPayloadSize": 0 },
-        "filter": { "supported": false, "maxResults": 100 },
+        // The comparison subset (eq/ne/co/sw/ew/pr) with and/or/not; see
+        // `scim_filter`. Unsupported operators answer 400 by name, never by
+        // returning everything.
+        "filter": { "supported": true, "maxResults": 1000 },
         "changePassword": { "supported": false },
         "sort": { "supported": false },
         "etag": { "supported": false },

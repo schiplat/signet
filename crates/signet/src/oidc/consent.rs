@@ -36,7 +36,7 @@ pub async fn consent(
 
     let client = sqlx::query_as::<_, ClientApp>(
         r#"
-        SELECT id, client_id, client_secret_hash, redirect_uris, post_logout_redirect_uris,
+        SELECT id, client_id, client_secret_hash, client_type, redirect_uris, post_logout_redirect_uris,
                grant_types, extra_claims, backchannel_logout_uri, pkce_required, scopes, enabled,
                ip_allowlist_enabled, allowed_cidrs
         FROM client_apps
@@ -47,6 +47,20 @@ pub async fn consent(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::bad_request("unknown client_id"))?;
+
+    // The display name is what the person reads in the consent screen and in
+    // the alert; `ClientApp` does not map it, and an empty one falls back to
+    // the id.
+    let stored_name: Option<String> =
+        sqlx::query_scalar("SELECT client_name FROM client_apps WHERE client_id = $1")
+            .bind(&client.client_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+    let client_name = stored_name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| client.client_id.clone());
 
     if !client.enabled {
         return Err(AppError::bad_request("client disabled"));
@@ -92,6 +106,16 @@ pub async fn consent(
             granted.push(s);
         }
     }
+    // Was this address already granted? The alert is about NEW access, so an
+    // re-consent to the same scopes should not mail twice on every sign-in.
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT scopes FROM oauth_consents WHERE user_id = $1 AND client_id = $2",
+    )
+    .bind(user.id)
+    .bind(&body.client_id)
+    .fetch_optional(&state.pool)
+    .await?;
+
     granted.sort_unstable();
     granted.dedup();
     let granted = granted.join(" ");
@@ -110,6 +134,52 @@ pub async fn consent(
     .bind(&granted)
     .execute(&state.pool)
     .await?;
+
+    // The grant is the moment an application gains standing access to the
+    // account, and until now it left no trace: revoking did, granting did not.
+    // Audited on every allow (the record is the consent history), but the alert
+    // only fires when the scopes actually widen — a repeat consent is the same
+    // access.
+    let widened = existing.as_deref() != Some(granted.as_str());
+    crate::audit::record(
+        &state,
+        crate::audit::AuditEvent {
+            actor: Some(user.clone()),
+            action: "oauth.consent_grant",
+            resource_type: "client",
+            resource_id: Some(client.client_id.clone()),
+            detail: serde_json::json!({
+                "client_id": client.client_id,
+                "client_name": client_name,
+                "scopes": granted,
+                "widened": widened,
+            }),
+            ip: None,
+            user_agent: crate::http::extract::user_agent(&headers),
+            client_id: Some(client.client_id.clone()),
+        },
+    )
+    .await;
+
+    // Only when the application gained access it did not already have.
+    if widened {
+        crate::notify::dispatch(
+            &state,
+            "consent_grant",
+            Some(user.id),
+            Some(user.id),
+            crate::notify::composer::Email::new("An application was granted access to your account", crate::notify::catalog::Audience::Account)
+                .lead(format!(
+                    "{} was granted access to your account.",
+                    client_name
+                ))
+                .fact("Application", &client_name)
+                .fact("Scopes", &granted)
+                .fact("When", crate::notify::composer::now_line())
+                .advice("If this was not you, revoke the application in your account's connected apps and change your password."),
+        )
+        .await;
+    }
 
     // Return to authorize with the REQUESTED scope only — optional grants are
     // persisted for future requests but do not widen this token exchange.

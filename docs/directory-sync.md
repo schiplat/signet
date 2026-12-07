@@ -1274,7 +1274,23 @@ picker.
   saved configuration (`directory.source.*`). Samples are **not persisted**
   either.
 
-### 13.1.4 One deliberate approximation
+### 13.1.4 `POST /admin/directory/sources/{code}/probe` (admin-only, live)
+
+Fetches **one entry** through the same connector a sync uses (LDAP search or
+HTTP JSON with the stored credential, `limit 1`), and returns it normalized -
+`{ external_id, external_dn, email, username, display_name, department, groups }`
+- which is exactly what a run would read. The mapping page's **Fetch a live
+entry** button (shown once the source is saved) drives it.
+
+- The credential is decrypted in memory only; the entry goes to the caller and
+  is never persisted or logged.
+- Audited as `directory.source.probe` with `{ found }` - unlike the paste
+  preview this opens a connection and reads a stored credential, and that act
+  belongs in the trail.
+- Errors surface verbatim (source unreachable, bind refused), which is the
+  point: connectivity is the thing being checked.
+
+### 13.1.5 One deliberate approximation
 
 In a real sync, LDAP groups come from the **group side** (`fetch_group_membership`
 runs a server-side search on `group_base_dn` with `group_filter`). A pasted LDIF
