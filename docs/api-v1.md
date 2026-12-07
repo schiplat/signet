@@ -475,7 +475,7 @@ unaffected.
   capped 60s) / `expired_token` (15 min) / `access_denied` and then the token
   set. Codes live in `device_codes`, swept by the retention task. Requires
   the client to carry the device grant.
-| `GET /api/v1/verify` | **session cookie only** — forward-auth for nginx `auth_request`, Traefik `ForwardAuth`, Caddy. Valid session: 200 + `X-Forwarded-User` / `X-Forwarded-Email` / `X-Forwarded-Groups` / `X-Forwarded-Name`. No session: 401, or with `?rd=` a 302 into the sign-in page carrying a **signed** bounce target (`forward_rd`/`forward_exp`/`forward_sig`, HMAC, host must live under `SIGNET_SESSION_COOKIE_DOMAIN`, 10-minute expiry; the SPA re-validates it via `GET /api/v1/verify/rd` after login). Requires `SIGNET_SESSION_COOKIE_DOMAIN` for the cross-host flow. Deliberately unaudited (per-request traffic) |
+| `GET /api/v1/verify` | **session cookie only** — forward-auth for nginx `auth_request`, Traefik `ForwardAuth`, Caddy. Valid session: 200 + `X-Forwarded-User` / `X-Forwarded-Email` / `X-Forwarded-Groups` / `X-Forwarded-Name`. No session: 401, or with `?rd=` a 302 into the sign-in page carrying a **signed** bounce target (`forward_rd`/`forward_exp`/`forward_sig`, HMAC, host must live under the cookie domain, 10-minute expiry; the SPA re-validates it via `GET /api/v1/verify/rd` after login). The cookie domain is configured under Settings → Server identity (`SIGNET_SESSION_COOKIE_DOMAIN` as the default). Deliberately unaudited (per-request traffic) |
 
 **Additional authorization-code parameters**
 

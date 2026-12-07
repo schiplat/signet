@@ -700,6 +700,8 @@ export type ServerSettings = {
   allow_repeat_changes: boolean;
   /** While on, an http issuer cannot be saved or fallen back to via Reset. */
   require_https: boolean;
+  /** The session cookie's Domain attribute (forward-auth); empty = host-only. */
+  cookie_domain: string;
   /** A value is saved and repeated changes are not allowed. */
   locked: boolean;
   /** Absolute links keep using this origin when set. */
@@ -717,6 +719,7 @@ export async function updateServerSettings(body: {
   issuer?: string;
   allow_repeat_changes?: boolean;
   require_https?: boolean;
+  cookie_domain?: string;
 }) {
   const res = await fetch("/api/v1/admin/settings/server", {
     method: "PATCH",

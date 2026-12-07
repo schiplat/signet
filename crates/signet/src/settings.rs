@@ -205,6 +205,37 @@ pub struct RuntimePatch {
 /// fine for operational policy, and per-request DB reads on the token-mint
 /// path would cost far more than they could ever buy. A failed re-read keeps
 /// the previous snapshot — stale policy beats an unavailable IdP.
+/// The effective session cookie `Domain` attribute for forward-auth:
+/// `session.cookie_domain` row over `SIGNET_SESSION_COOKIE_DOMAIN`, empty =
+/// host-only. Published on the state so cookie issuance and the verify
+/// endpoint read a snapshot rather than the database per login.
+pub async fn effective_cookie_domain(pool: &PgPool, cfg: &crate::config::Config) -> String {
+    let row: Option<Value> =
+        sqlx::query_scalar("SELECT value FROM app_settings WHERE key = 'session.cookie_domain'")
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+    let stored = row
+        .and_then(|v| v.as_str().map(str::to_string))
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    stored.unwrap_or_else(|| cfg.session_cookie_domain.clone().unwrap_or_default())
+}
+
+/// True when the value is a plain host shape (lowercase letters/digits/hyphens
+/// with dots, no scheme, no path, no wildcard). Empty is allowed = clear.
+pub(crate) fn valid_cookie_domain(value: &str) -> bool {
+    !value.is_empty()
+        && !value.contains("://")
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && !value.starts_with('.')
+        && !value.ends_with('.')
+        && !value.contains("..")
+}
+
 pub fn spawn_refresher(state: AppState) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(REFRESH_INTERVAL);
@@ -232,6 +263,9 @@ pub fn spawn_refresher(state: AppState) {
                     tracing::warn!(error = %e, "require_https refresh failed; keeping the last value")
                 }
             }
+            // The cookie domain rides it too: forward-auth's rd validation and
+            // cookie issuance both read the snapshot.
+            state.publish_cookie_domain(effective_cookie_domain(&state.pool, &state.config).await);
         }
     });
 }
@@ -742,6 +776,9 @@ const REQUIRE_HTTPS_KEY: &str = "server.require_https";
 
 #[derive(Debug, Serialize)]
 struct ServerSettings {
+    /// The session cookie's `Domain` attribute for forward-auth (empty =
+    /// host-only). Web-managed like the issuer: DB row over the env default.
+    cookie_domain: String,
     issuer: String,
     /// Where the effective value came from: `environment`, `database` or
     /// `default`. The UI uses it for the badge.
@@ -766,7 +803,13 @@ struct ServerPatch {
     issuer: Option<String>,
     allow_repeat_changes: Option<bool>,
     require_https: Option<bool>,
+    /// The session cookie's `Domain` attribute for forward-auth. Empty string
+    /// clears it (back to host-only). Changing it does not invalidate existing
+    /// sessions; new logins carry the new attribute.
+    cookie_domain: Option<String>,
 }
+
+const COOKIE_DOMAIN_KEY: &str = "session.cookie_domain";
 
 async fn stored_issuer(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar("SELECT value #>> '{}' FROM app_settings WHERE key = $1")
@@ -824,6 +867,7 @@ async fn server_settings(state: &AppState) -> AppResult<ServerSettings> {
         None => (state.config.issuer.clone(), "default"),
     };
     Ok(ServerSettings {
+        cookie_domain: effective_cookie_domain(&state.pool, &state.config).await,
         issuer,
         source,
         env_fallback,
@@ -929,6 +973,31 @@ async fn patch_server(
     // set an https issuer and turn enforcement on together.
     let require_https_after = body.require_https.unwrap_or(before.require_https);
 
+    // Cookie domain: empty string clears (host-only again). Validated to a
+    // plain host shape; a scheme or path would silently produce a cookie no
+    // browser would match.
+    let mut cookie_domain_change: Option<(String, String)> = None;
+    if let Some(raw) = body.cookie_domain.as_deref() {
+        let next = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+        if !valid_cookie_domain(&next) {
+            return Err(AppError::bad_request(
+                "cookie_domain must be empty or a plain host like corp.example",
+            ));
+        }
+        if next != before.cookie_domain {
+            sqlx::query(
+                "INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, NOW()) \
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+            )
+            .bind(COOKIE_DOMAIN_KEY)
+            .bind(json!(next))
+            .execute(&state.pool)
+            .await?;
+            cookie_domain_change = Some((before.cookie_domain.clone(), next.clone()));
+            state.publish_cookie_domain(next);
+        }
+    }
+
     let mut issuer_change: Option<(String, String)> = None;
     if let Some(raw) = body.issuer.as_deref() {
         if before.locked {
@@ -1015,7 +1084,7 @@ async fn patch_server(
                 resource_type: "settings",
                 resource_id: Some("issuer".into()),
                 detail: detail.clone(),
-                ip,
+                ip: ip.clone(),
                 user_agent: crate::http::extract::user_agent(&headers),
                 client_id: None,
             },
@@ -1030,6 +1099,38 @@ async fn patch_server(
                 label,
                 &actor.email,
                 &[("Change", detail.to_string())],
+            ),
+        )
+        .await;
+    }
+
+    // The cookie domain is its own event: it decides which hosts forward-auth
+    // can protect, and widening it has the subdomain-injection trade-off the
+    // docs spell out.
+    if let Some((old_domain, new_domain)) = cookie_domain_change {
+        record(
+            &state,
+            AuditEvent {
+                actor: Some(actor.clone()),
+                action: "settings.cookie_domain_update",
+                resource_type: "settings",
+                resource_id: Some("session.cookie_domain".into()),
+                detail: json!({ "before": old_domain, "after": new_domain }),
+                ip: ip.clone(),
+                user_agent: crate::http::extract::user_agent(&headers),
+                client_id: None,
+            },
+        )
+        .await;
+        crate::notify::dispatch(
+            &state,
+            "settings_cookie_domain",
+            None,
+            Some(actor.id),
+            crate::notify::events::admin_action(
+                "Session cookie domain changed",
+                &actor.email,
+                &[("Before", old_domain), ("After", new_domain)],
             ),
         )
         .await;

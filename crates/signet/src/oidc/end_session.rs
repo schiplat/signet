@@ -104,7 +104,10 @@ async fn finish(
             });
         }
         destroy_session(&state.pool, &token).await?;
-        jar.add(clear_session_cookie(state.cookie_secure()))
+        jar.add(clear_session_cookie(
+            state.cookie_secure(),
+            Some(state.cookie_domain_str().as_str()),
+        ))
     } else {
         jar
     };

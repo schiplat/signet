@@ -220,6 +220,7 @@ async function refreshServer() {
   server.value = res;
   serverIssuer.value = res.issuer;
   requireHttpsDraft.value = res.require_https;
+  cookieDomainDraft.value = res.cookie_domain;
 }
 
 function markServerSaved() {
@@ -266,6 +267,29 @@ async function onSaveServerIssuer() {
 
 /** The checkbox mirrors the saved policy until its own change lands. */
 const requireHttpsDraft = ref(false);
+
+// Session cookie domain (forward-auth). A dedicated save: it is a hosting
+// decision with its own warnings, not part of the issuer flow.
+const cookieDomainDraft = ref("");
+const cookieDomainSaving = ref(false);
+const cookieDomainSaved = ref(false);
+
+async function onSaveCookieDomain() {
+  if (!server.value) return;
+  error.value = "";
+  cookieDomainSaved.value = false;
+  cookieDomainSaving.value = true;
+  try {
+    const res = await updateServerSettings({ cookie_domain: cookieDomainDraft.value.trim() });
+    server.value = res;
+    cookieDomainDraft.value = res.cookie_domain;
+    cookieDomainSaved.value = true;
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "Cookie domain save failed";
+  } finally {
+    cookieDomainSaving.value = false;
+  }
+}
 
 async function onToggleRequireHttps() {
   if (!server.value) return;
@@ -1293,6 +1317,43 @@ function scrollSettingsTop() {
             </span>
           </span>
         </label>
+
+        <!-- Session cookie domain (forward-auth): its own card + save, so the
+             issuer flow (confirm, lock, unlock) stays untouched. -->
+        <div class="rounded-xl border border-border space-y-2 p-4">
+          <div class="space-y-1">
+            <label class="type-label" for="cookie-domain">Session cookie domain</label>
+            <input
+              id="cookie-domain"
+              v-model="cookieDomainDraft"
+              class="field-input"
+              placeholder="empty = host-only (default)"
+              @keydown.enter="onSaveCookieDomain"
+            />
+            <p class="type-meta">
+              The <code>Domain</code> attribute on the session cookie. Set it to the parent
+              domain (e.g. <code>corp.example</code> when Signet lives on
+              <code>sso.corp.example</code>) to protect sibling hosts through
+              <code>/api/v1/verify</code> (forward-auth).
+            </p>
+            <p class="notice notice-warning mt-1 text-[11px]">
+              A domain cookie is readable by <em>every</em> subdomain — only widen it when you
+              control all of them, and make sure the proxy strips client-supplied
+              <code>X-Forwarded-*</code> headers. Existing sessions keep their old cookie until
+              they sign in again.
+            </p>
+          </div>
+          <div class="flex items-center gap-3">
+            <UiButton
+              size="sm"
+              :disabled="cookieDomainSaving || cookieDomainDraft === (server?.cookie_domain ?? '')"
+              @click="onSaveCookieDomain"
+            >
+              {{ cookieDomainSaving ? "Saving…" : "Save cookie domain" }}
+            </UiButton>
+            <span v-if="cookieDomainSaved" class="text-xs text-muted-foreground">Saved</span>
+          </div>
+        </div>
 
         <div class="flex flex-wrap items-center gap-3">
           <UiButton

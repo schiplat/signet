@@ -1112,6 +1112,7 @@ async fn finish_sign_in(
         &token,
         state.cookie_secure(),
         state.rt().session_ttl_hours,
+        Some(state.cookie_domain_str().as_str()),
     );
 
     crate::auth::login_alert::track_login(&state, &user, ip.as_deref(), user_agent.as_deref())

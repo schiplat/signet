@@ -29,6 +29,10 @@ pub struct AppState {
     /// dashboard; read it through [`Self::issuer`], never from `config.issuer`
     /// (that is only the boot-time fallback).
     pub(crate) issuer: Arc<RwLock<String>>,
+    /// The session cookie's `Domain` attribute for forward-auth (empty =
+    /// host-only). Published by the settings handlers and converged by the
+    /// 30s refresher, like the issuer.
+    pub(crate) cookie_domain: Arc<RwLock<String>>,
     /// `server.require_https`: while on, the dashboard refuses to save an http
     /// issuer and Reset cannot fall back to an http one (see
     /// [`crate::settings`]). Cached like [`Self::issuer`]: a PATCH publishes
@@ -118,6 +122,23 @@ impl AppState {
             .public_base_url
             .clone()
             .unwrap_or_else(|| self.issuer())
+    }
+
+    /// The session cookie's `Domain` attribute (empty = host-only). Published
+    /// by the settings refresher like the issuer: forward-auth reads it per
+    /// verify, and issuance per login, so the 30s convergence applies.
+    pub fn cookie_domain_str(&self) -> String {
+        self.cookie_domain
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn publish_cookie_domain(&self, next: String) {
+        *self
+            .cookie_domain
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
     }
 
     pub fn publish_settings(&self, next: RuntimeSettings) {

@@ -379,6 +379,13 @@ pub const ALERTS: &[AlertSpec] = &[
         "Sign-in behaviour for third-party providers was switched.",
     ),
     admins(
+        "settings_cookie_domain",
+        "settings.cookie_domain_update",
+        false,
+        "Session cookie domain changed",
+        "Forward-auth reaches protected hosts through this domain; widening it has the subdomain-injection trade-off.",
+    ),
+    admins(
         "settings_runtime",
         "settings.runtime_update",
         false,

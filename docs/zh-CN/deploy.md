@@ -202,11 +202,12 @@ Signet 提供 `GET /api/v1/verify`，让反向代理用 Signet 的会话保护�
 
 配置：
 
-1. 设置 `SIGNET_SESSION_COOKIE_DOMAIN` 为部署的父域（Signet 位于
-   `sso.corp.example` 时即 `corp.example`）。会话 Cookie 必须能到达受保护
-   的兄弟主机，其校验才能看到它。**这会把 Cookie 放宽到所有子域 —— 仅在你
-   掌控全部子域时启用。** 未设置时端点照常存在，但兄弟主机永远看不到会话，
-   `rd` 跳转保持关闭。
+1. 设置会话 Cookie 域：Settings → Server identity → **Session cookie
+   domain**（默认取 `SIGNET_SESSION_COOKIE_DOMAIN`）—— Signet 位于
+   `sso.corp.example` 时即 `corp.example`。会话 Cookie 必须能到达受保护的
+   兄弟主机，其校验才能看到它。**这会把 Cookie 放宽到所有子域 —— 仅在你
+   掌控全部子域时启用。** 空（仅限本机域）时端点照常存在，但兄弟主机永远
+   看不到会话，`rd` 跳转保持关闭。
 2. 将代理指向 `https://<signet>/api/v1/verify`。nginx 示例：
 
    ```nginx

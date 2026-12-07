@@ -224,6 +224,7 @@ async fn setup_admin(
         &token,
         state.cookie_secure(),
         state.rt().session_ttl_hours,
+        Some(state.cookie_domain_str().as_str()),
     ));
 
     // The founder is the only administrator, so the control-plane audience

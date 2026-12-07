@@ -88,13 +88,13 @@ fn unauthorized(state: &AppState, rd: Option<&str>, return_to: Option<String>) -
 /// never carry the session anyway, so there is nothing to bounce into — the
 /// answer stays a bare 401.
 fn login_redirect(state: &AppState, rd: &str) -> Option<String> {
-    let domain = crate::auth::session::cookie_domain()?;
+    let domain = state.cookie_domain_str();
     let parsed = url::Url::parse(rd).ok()?;
     if parsed.scheme() != "https" && parsed.scheme() != "http" {
         return None;
     }
     let host = parsed.host_str()?.to_ascii_lowercase();
-    let host_ok = host == domain || host.ends_with(&format!(".{domain}"));
+    let host_ok = !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")));
     if !host_ok {
         return None;
     }

@@ -274,12 +274,13 @@ bounce-back.
 
 Setup:
 
-1. Set `SIGNET_SESSION_COOKIE_DOMAIN` to the deployment's parent domain
-   (e.g. `corp.example` when Signet lives on `sso.corp.example`). The session
-   cookie must reach protected sibling hosts for their lookups to see it.
-   **This widens the cookie to every subdomain — only do it when you control
-   them all.** Unset, the endpoint stays up but a sibling host can never see
-   a session, so `rd` redirects stay off.
+1. Set the session cookie's domain: Settings → Server identity → **Session
+   cookie domain** (default from `SIGNET_SESSION_COOKIE_DOMAIN`) — e.g.
+   `corp.example` when Signet lives on `sso.corp.example`. The session cookie
+   must reach protected sibling hosts for their lookups to see it. **This
+   widens the cookie to every subdomain — only do it when you control them
+   all.** Empty (host-only), the endpoint stays up but a sibling host can
+   never see a session, so `rd` redirects stay off.
 2. Point the proxy at `https://<signet>/api/v1/verify`. nginx sketch:
 
    ```nginx

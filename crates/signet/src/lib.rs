@@ -52,11 +52,11 @@ use std::sync::Arc;
 pub const API_PREFIX: &str = "/api/v1";
 
 pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
-    // Boot-time: the session cookie's Domain attribute. Everything downstream
-    // (issuance AND clearing) reads the same value via the session module's
-    // setter, so logout keeps matching what login wrote.
-    crate::auth::session::set_cookie_domain(cfg.session_cookie_domain.as_deref());
+    // Boot publishes the env value; the refresher corrects to the DB row (if
+    // any) on its first tick, matching runtime-policy semantics.
+    let cookie_domain_at_boot = cfg.session_cookie_domain.clone().unwrap_or_default();
     let state = build_state(cfg).await?;
+    state.publish_cookie_domain(cookie_domain_at_boot);
 
     // Server startup only (the CLI and tests want build_state without policy):
     // refuse to serve when this instance's encryption key is not the one the
@@ -262,6 +262,7 @@ pub async fn build_state(cfg: Config) -> anyhow::Result<AppState> {
         config: Arc::new(cfg),
         settings: Arc::new(std::sync::RwLock::new(runtime)),
         issuer: Arc::new(std::sync::RwLock::new(issuer.clone())),
+        cookie_domain: Arc::new(std::sync::RwLock::new(String::new())),
         require_https: Arc::new(std::sync::atomic::AtomicBool::new(require_https)),
         runtime_overridden: Arc::new(std::sync::RwLock::new(overridden)),
         keys: Arc::new(arc_swap::ArcSwap::from_pointee(keys)),

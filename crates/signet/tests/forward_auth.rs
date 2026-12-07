@@ -94,7 +94,17 @@ async fn the_forward_auth_lifecycle() {
     assert!(location.is_none() || !location.as_deref().unwrap().contains("forward_rd"));
 
     // ── Phase 2: arm the domain; the redirect path opens. ────────────────
-    signet::auth::session::set_cookie_domain(Some(DOMAIN));
+    // Written through the same store the settings PATCH uses, then published
+    // to the state snapshot — mirroring PATCH /admin/settings/server.
+    sqlx::query(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES ('session.cookie_domain', $1, NOW()) \
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+    )
+    .bind(serde_json::json!(DOMAIN))
+    .execute(&state.pool)
+    .await
+    .expect("arm the cookie domain");
+    state.publish_cookie_domain(DOMAIN.to_string());
 
     // Still 401 without a session, but rd now buys the signed bounce.
     let (status, location, _) =
@@ -216,5 +226,9 @@ async fn the_forward_auth_lifecycle() {
         .expect("router answers");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
+    sqlx::query("DELETE FROM app_settings WHERE key = 'session.cookie_domain'")
+        .execute(&state.pool)
+        .await
+        .expect("clear cookie domain");
     common::delete_user(&state.pool, id).await;
 }

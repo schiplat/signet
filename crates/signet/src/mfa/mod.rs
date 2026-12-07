@@ -258,6 +258,7 @@ async fn issue_session(
             &token,
             state.cookie_secure(),
             state.rt().session_ttl_hours,
+            Some(state.cookie_domain_str().as_str()),
         ))
         .add(clear_mfa_cookie(state.cookie_secure()));
 
@@ -426,6 +427,7 @@ pub async fn begin_login_mfa_flow(
         &token,
         state.cookie_secure(),
         state.rt().session_ttl_hours,
+        Some(state.cookie_domain_str().as_str()),
     ));
     crate::auth::login_alert::track_login(state, &user, ip.as_deref(), user_agent.as_deref()).await;
     record(
@@ -886,6 +888,7 @@ async fn enroll_confirm_challenge(
             &token,
             state.cookie_secure(),
             state.rt().session_ttl_hours,
+            Some(state.cookie_domain_str().as_str()),
         ))
         .add(clear_mfa_cookie(state.cookie_secure()));
 

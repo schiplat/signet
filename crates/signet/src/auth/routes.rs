@@ -394,7 +394,10 @@ async fn logout(
         }
         destroy_session(&state.pool, &token).await?;
     }
-    let jar = jar.add(clear_session_cookie(state.cookie_secure()));
+    let jar = jar.add(clear_session_cookie(
+        state.cookie_secure(),
+        Some(state.cookie_domain_str().as_str()),
+    ));
     Ok((jar, Json(json!({ "ok": true }))))
 }
 

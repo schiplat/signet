@@ -497,6 +497,7 @@ async fn login_finish(
         &token,
         state.cookie_secure(),
         state.rt().session_ttl_hours,
+        Some(state.cookie_domain_str().as_str()),
     ));
 
     crate::auth::login_alert::track_login(
