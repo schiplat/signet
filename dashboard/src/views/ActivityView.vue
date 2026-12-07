@@ -1,9 +1,18 @@
 <script setup lang="ts">
-import { AppWindow, KeyRound, Laptop, LogIn, LogOut, ShieldCheck, ShieldAlert, Smartphone, UserRound } from "@lucide/vue";
+import { AppWindow, ChevronRight, KeyRound, Laptop, LogIn, LogOut, ShieldCheck, ShieldAlert, Smartphone, UserRound } from "@lucide/vue";
 import { computed, onMounted, ref, watch } from "vue";
+import { storeToRefs } from "pinia";
+import { useAuthStore } from "@/stores/auth";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import TablePagination from "@/components/ui/TablePagination.vue";
-import { fetchMyActivity, type ActivityItem } from "@/lib/api";
+import {
+  fetchMyActivity,
+  fetchMyAlertSettings,
+  updateMyAlertSettings,
+  type ActivityItem,
+  type AlertSettings,
+} from "@/lib/api";
+import UiButton from "@/components/ui/UiButton.vue";
 
 type Summary = {
   last_login: { ip: string | null; browser: string | null; os: string | null; at: string } | null;
@@ -12,6 +21,9 @@ type Summary = {
   passkey_count: number;
   consent_count: number;
 };
+
+const auth = useAuthStore();
+const { user: authUser } = storeToRefs(auth);
 
 const loading = ref(true);
 const error = ref("");
@@ -86,7 +98,68 @@ async function load() {
 
 watch([page, pageSize], load);
 
+// ── Account alerts ────────────────────────────────────────────────────────
+//
+// The person's own preferences: the account-side alerts are theirs to switch,
+// the instance master switch is not (it is reported, and an administrator
+// changes it under Settings -> Security alerts).
+
+const alertSettings = ref<AlertSettings | null>(null);
+const alertDraft = ref<Record<string, boolean>>({});
+const alertSaving = ref(false);
+const alertSaved = ref(false);
+const alertError = ref("");
+const showAdvancedAlerts = ref(false);
+
+async function loadAlerts() {
+  try {
+    const res = await fetchMyAlertSettings();
+    alertSettings.value = res;
+    alertDraft.value = Object.fromEntries(res.alerts.map((a) => [a.key, a.enabled]));
+  } catch {
+    /* the section shows its own error on save; a read failure leaves it out */
+  }
+}
+
+const prominentAlerts = computed(
+  () => alertSettings.value?.alerts.filter((a) => a.prominent) ?? [],
+);
+const advancedAlerts = computed(
+  () => alertSettings.value?.alerts.filter((a) => !a.prominent) ?? [],
+);
+const advancedOffCount = computed(
+  () => advancedAlerts.value.filter((a) => !alertDraft.value[a.key]).length,
+);
+const alertsDirty = computed(() => {
+  const current = alertSettings.value;
+  if (!current) return false;
+  return current.alerts.some((a) => (alertDraft.value[a.key] ?? a.enabled) !== a.enabled);
+});
+
+function setAlert(key: string, on: boolean) {
+  alertDraft.value = { ...alertDraft.value, [key]: on };
+}
+
+async function onSaveAlerts() {
+  alertError.value = "";
+  alertSaved.value = false;
+  alertSaving.value = true;
+  try {
+    const res = await updateMyAlertSettings({
+      alerts: Object.entries(alertDraft.value).map(([key, enabled]) => ({ key, enabled })),
+    });
+    alertSettings.value = res;
+    alertDraft.value = Object.fromEntries(res.alerts.map((a) => [a.key, a.enabled]));
+    alertSaved.value = true;
+  } catch (e) {
+    alertError.value = e instanceof Error ? e.message : "Could not save the alert settings";
+  } finally {
+    alertSaving.value = false;
+  }
+}
+
 onMounted(load);
+onMounted(loadAlerts);
 </script>
 
 <template>
@@ -173,6 +246,92 @@ onMounted(load);
         </div>
       </div>
     </div>
+
+    <section v-if="alertSettings" class="surface-card space-y-5 p-6">
+      <div>
+        <h2 class="text-sm font-semibold tracking-tight">Security alert emails</h2>
+        <p class="mt-1 text-xs text-muted-foreground">
+          Which account events send a message to {{ authUser?.email ?? "your address" }}.
+          An administrator controls the instance-wide switch and the administrator alerts under
+          Settings → Security alerts.
+        </p>
+      </div>
+
+      <p v-if="!alertSettings.smtp_configured" class="notice notice-warning text-xs">
+        This instance has no email relay configured, so alerts are only written to the log.
+      </p>
+      <p v-else-if="!alertSettings.enabled" class="notice notice-warning text-xs">
+        An administrator has switched all security alerts off for this instance; nothing below is
+        being delivered.
+      </p>
+
+      <ul :class="['divide-y divide-border/40 rounded-xl border border-border', alertSettings.enabled ? '' : 'opacity-50']">
+        <li v-for="a in prominentAlerts" :key="a.key" class="flex items-start gap-3 px-4 py-3">
+          <input
+            :id="`my-alert-${a.key}`"
+            type="checkbox"
+            class="mt-0.5 rounded"
+            :checked="alertDraft[a.key]"
+            :disabled="!alertSettings.enabled"
+            @change="setAlert(a.key, ($event.target as HTMLInputElement).checked)"
+          />
+          <label :for="`my-alert-${a.key}`" class="min-w-0">
+            <span class="block text-sm font-medium">{{ a.label }}</span>
+            <span class="mt-0.5 block text-xs text-muted-foreground">{{ a.description }}</span>
+          </label>
+        </li>
+      </ul>
+
+      <div v-if="advancedAlerts.length" class="rounded-xl border border-border">
+        <button
+          type="button"
+          class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+          :aria-expanded="showAdvancedAlerts"
+          @click="showAdvancedAlerts = !showAdvancedAlerts"
+        >
+          <span class="flex items-center gap-2 text-sm font-medium">
+            <ChevronRight
+              class="h-4 w-4 text-muted-foreground transition-transform"
+              :class="showAdvancedAlerts ? 'rotate-90' : ''"
+            />
+            Advanced
+            <span class="type-meta">· {{ advancedAlerts.length }}</span>
+            <span v-if="advancedOffCount > 0" class="chip chip-warning">
+              {{ advancedOffCount }} off
+            </span>
+          </span>
+          <span class="type-meta">{{ showAdvancedAlerts ? "Hide" : "Show" }}</span>
+        </button>
+        <ul
+          v-if="showAdvancedAlerts"
+          :class="['divide-y divide-border/40 border-t border-border/40', alertSettings.enabled ? '' : 'opacity-50']"
+        >
+          <li v-for="a in advancedAlerts" :key="a.key" class="flex items-start gap-3 px-4 py-3">
+            <input
+              :id="`my-alert-${a.key}`"
+              type="checkbox"
+              class="mt-0.5 rounded"
+              :checked="alertDraft[a.key]"
+              :disabled="!alertSettings.enabled"
+              @change="setAlert(a.key, ($event.target as HTMLInputElement).checked)"
+            />
+            <label :for="`my-alert-${a.key}`" class="min-w-0">
+              <span class="block text-sm font-medium">{{ a.label }}</span>
+              <span class="mt-0.5 block text-xs text-muted-foreground">{{ a.description }}</span>
+            </label>
+          </li>
+        </ul>
+      </div>
+
+      <p v-if="alertError" class="field-error">{{ alertError }}</p>
+
+      <div class="flex items-center gap-3">
+        <UiButton size="sm" :disabled="alertSaving || !alertsDirty" @click="onSaveAlerts">
+          {{ alertSaving ? "Saving…" : "Save" }}
+        </UiButton>
+        <span v-if="alertSaved" class="text-xs text-muted-foreground">Saved</span>
+      </div>
+    </section>
 
     <section class="space-y-3">
       <div>

@@ -92,7 +92,7 @@ async fn admin_call(
 }
 
 #[tokio::test]
-async fn the_settings_view_is_the_catalogue() {
+async fn the_instance_view_is_the_administrator_catalogue() {
     let _guard = lock().await;
     let Some(state) = common::state().await else {
         return;
@@ -105,8 +105,8 @@ async fn the_settings_view_is_the_catalogue() {
     assert_eq!(body["enabled"], json!(true), "master on by default");
     let rows = body["alerts"].as_array().expect("alerts array");
     assert!(
-        rows.len() >= 30,
-        "the catalogue should carry the whole event set, got {}",
+        rows.len() >= 20,
+        "the administrator catalogue should carry the control-plane set, got {}",
         rows.len()
     );
     for row in rows {
@@ -117,22 +117,73 @@ async fn the_settings_view_is_the_catalogue() {
             "label",
             "description",
             "default",
+            "prominent",
             "enabled",
         ] {
             assert!(row.get(field).is_some(), "row missing {field}: {row}");
         }
+        // The instance view must never carry a per-account alert: those live in
+        // /me/alerts, one row per user.
+        assert_eq!(
+            row["audience"],
+            json!("admins"),
+            "instance view leaked an account alert: {row}"
+        );
     }
-    // A default-off entry reads off with no stored row.
-    let reset = rows
-        .iter()
-        .find(|r| r["key"] == "password_reset_requested")
-        .expect("password_reset_requested in the catalogue");
-    assert_eq!(reset["default"], json!(false));
-    assert_eq!(reset["enabled"], json!(false));
 
     // The admin recipients list is exposed (empty on a single-admin instance,
     // or the peers' addresses).
     assert!(body["admin_recipients"].is_array());
+}
+
+/// The account view is per-user: anyone signed in reaches it, it carries only
+/// account alerts, and a member cannot write an administrator switch through it.
+#[tokio::test]
+async fn the_account_view_is_per_user_and_account_only() {
+    let _guard = lock().await;
+    let Some(state) = common::state().await else {
+        return;
+    };
+    clear(&state.pool).await;
+    let hash = signet::auth::password::hash_password_offloaded("i.psum dolor sit amet")
+        .await
+        .expect("hash");
+    let id = common::create_user(&state.pool, &hash).await;
+    let cookie = common::member_cookie(&state, id).await;
+
+    let (status, body) = admin_call(&state, &cookie, "GET", "/me/alerts", None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a plain member reaches their own view: {body}"
+    );
+    let rows = body["alerts"].as_array().expect("alerts array");
+    assert!(!rows.is_empty());
+    for row in rows {
+        assert_eq!(row["audience"], json!("account"), "{row}");
+        assert!(row.get("prominent").is_some(), "{row}");
+    }
+    // The prominent split exists: some visible by default, some folded away.
+    assert!(rows.iter().any(|r| r["prominent"] == json!(true)));
+    assert!(rows.iter().any(|r| r["prominent"] == json!(false)));
+
+    // A member cannot write an administrator alert through their own endpoint.
+    let (status, _) = admin_call(
+        &state,
+        &cookie,
+        "PATCH",
+        "/me/alerts",
+        Some(json!({ "alerts": [{ "key": "admin_create", "enabled": false }] })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a member must not switch off the administrator alerts"
+    );
+
+    common::delete_user(&state.pool, id).await;
+    clear(&state.pool).await;
 }
 
 #[tokio::test]
@@ -183,7 +234,7 @@ async fn a_switch_round_trips_and_persists() {
         "PATCH",
         "/admin/settings/alerts",
         Some(json!({
-            "alerts": [{ "key": "new_device", "enabled": false }],
+            "alerts": [{ "key": "settings_smtp", "enabled": false }],
         })),
     )
     .await;
@@ -192,8 +243,8 @@ async fn a_switch_round_trips_and_persists() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["key"] == "new_device")
-        .expect("new_device");
+        .find(|r| r["key"] == "settings_smtp")
+        .expect("settings_smtp");
     assert_eq!(row["enabled"], json!(false));
     assert_eq!(row["default"], json!(true), "the default is still reported");
 
@@ -203,7 +254,7 @@ async fn a_switch_round_trips_and_persists() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["key"] == "new_device")
+        .find(|r| r["key"] == "settings_smtp")
         .unwrap();
     assert_eq!(row["enabled"], json!(false));
 
@@ -351,23 +402,6 @@ async fn a_switched_off_alert_sends_nothing() {
     };
     clear(&state.pool).await;
     drain_outbox(&state.pool).await;
-    let (_, cookie) = common::admin_cookie(&state).await;
-
-    // One alert on, one alert off, then exercise both.
-    admin_call(
-        &state,
-        &cookie,
-        "PATCH",
-        "/admin/settings/alerts",
-        Some(json!({
-            "alerts": [
-                { "key": "mfa_disable", "enabled": false },
-                { "key": "passkey_enroll", "enabled": true },
-            ],
-        })),
-    )
-    .await;
-
     let (id, email) = {
         let hash = signet::auth::password::hash_password_offloaded("i.psum dolor sit amet")
             .await
@@ -382,6 +416,24 @@ async fn a_switched_off_alert_sends_nothing() {
                 .expect("read email"),
         )
     };
+
+    // Account alerts are the owner's own preferences: set them through the
+    // account endpoint with the member's own session.
+    let member = common::member_cookie(&state, id).await;
+    let (status, body) = admin_call(
+        &state,
+        &member,
+        "PATCH",
+        "/me/alerts",
+        Some(json!({
+            "alerts": [
+                { "key": "mfa_disable", "enabled": false },
+                { "key": "passkey_enroll", "enabled": true },
+            ],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     // The disabled switch: nothing enqueued.
     signet::notify::dispatch(

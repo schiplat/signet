@@ -104,7 +104,9 @@ const allEntries: NavEntry[] = [
   },
   {
     kind: "link",
-    name: "directory",
+    // The router name for /directory-sync; it used to repeat "directory",
+    // which made :key collide and lit both entries on /directory.
+    name: "directory-sync",
     label: "Directory sync",
     icon: Waypoints,
     to: "/directory-sync",

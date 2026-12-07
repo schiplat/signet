@@ -794,18 +794,27 @@ export type AlertSwitch = {
   description: string;
   /** What the switch reads on a fresh install (no stored row). */
   default: boolean;
+  /** Shown without expanding the advanced section. */
+  prominent: boolean;
   enabled: boolean;
 };
 
 export type AlertSettings = {
-  /** The master switch over every alert. */
+  /** The master switch over every alert (instance level). */
   enabled: boolean;
   smtp_configured: boolean;
   /** Who the administrator alerts would reach right now (empty = nobody). */
-  admin_recipients: string[];
+  admin_recipients?: string[];
   alerts: AlertSwitch[];
 };
 
+/** `GET /me/alerts` — the caller's own account alert preferences. */
+export async function fetchMyAlertSettings() {
+  const res = await fetch("/api/v1/me/alerts", { credentials: "include" });
+  return parseJson<AlertSettings>(res);
+}
+
+/** `GET /admin/settings/alerts` — instance settings and administrator alerts. */
 export async function fetchAlertSettings() {
   const res = await fetch("/api/v1/admin/settings/alerts", {
     credentials: "include",
@@ -813,6 +822,20 @@ export async function fetchAlertSettings() {
   return parseJson<AlertSettings>(res);
 }
 
+/** `PATCH /me/alerts` — own account preferences only. */
+export async function updateMyAlertSettings(
+  body: { alerts?: { key: string; enabled: boolean }[] },
+) {
+  const res = await fetch("/api/v1/me/alerts", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(body),
+  });
+  return parseJson<AlertSettings>(res);
+}
+
+/** `PATCH /admin/settings/alerts` — the master switch and administrator alerts. */
 export async function updateAlertSettings(
   body: { enabled?: boolean; alerts?: { key: string; enabled: boolean }[] },
 ) {

@@ -542,6 +542,14 @@ pub async fn admin_cookie(state: &AppState) -> (Uuid, String) {
     )
 }
 
+/// A signed-in session for an existing (member) account.
+pub async fn member_cookie(state: &AppState, id: Uuid) -> String {
+    let token = signet::auth::session::create_session(&state.pool, id, 1, None, None)
+        .await
+        .expect("create a member session");
+    format!("{}={token}", signet::auth::session::SESSION_COOKIE)
+}
+
 /// Runs `body`, then removes the `sources` and the `users`, even if the body
 /// panics.
 ///

@@ -135,10 +135,20 @@ application layer** rather than stored in plaintext:
 ### 2.7 Security alert mail
 - A catalogue (`notify::catalog`) maps audit actions to an email audience:
   **the account** (its own credentials changed) or **the other
-  administrators** (the control plane changed). Settings -> Security alerts
-  (Access group) renders one switch per entry plus a master switch; a missing
-  `app_settings` row reads the catalogue's default, so an upgrade never
-  silently drops an alert.
+  administrators** (the control plane changed). The audience decides who owns
+  the switch, not just who receives the mail:
+  - **Account alerts are per user**, on My security: each person decides for
+    themselves, stored in `user_alert_preferences` (migration 049), one row per
+    (user, event). A plain member can change their own and nobody else's; the
+    endpoint refuses an administrator key.
+  - **Administrator alerts are instance configuration**, in Settings ->
+    Security alerts (administrator-only), stored in `app_settings` like every
+    other settings row.
+- In both places a missing row reads the catalogue's default, so an upgrade
+  never silently changes what a person receives.
+- The Settings page shows the common events first and folds the long tail into
+  an **Advanced** section; the fold's header states how many folded switches
+  are off, so a silenced alert cannot hide inside a collapsed section.
 - A notification never fails the operation it describes: it is enqueued to the
   outbox and retried with backoff. With no relay configured the outbox records
   it and the log fallback prints the body.

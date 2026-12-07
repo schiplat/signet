@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { X } from "@lucide/vue";
+import { ChevronRight, X } from "@lucide/vue";
 import { useRoute, useRouter } from "vue-router";
 import BrandLogo from "@/components/ui/BrandLogo.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
@@ -854,15 +854,17 @@ async function refreshAlerts() {
   applyAlerts(await fetchAlertSettings());
 }
 
-const accountAlerts = computed(
-  () => alertSettings.value?.alerts.filter((a) => a.audience === "account") ?? [],
+const adminAlerts = computed(() => alertSettings.value?.alerts ?? []);
+// Common first, the rest folded away. Order inside each group is the
+// catalogue's (the server decides; the page does not invent one).
+const prominentAlerts = computed(() => adminAlerts.value.filter((a) => a.prominent));
+const advancedAlerts = computed(() => adminAlerts.value.filter((a) => !a.prominent));
+// The fold's header states how many hidden switches are off: a silenced alert
+// must not disappear into a collapsed section.
+const advancedOffCount = computed(
+  () => advancedAlerts.value.filter((a) => !alertOn(a.key)).length,
 );
-const adminAlerts = computed(
-  () => alertSettings.value?.alerts.filter((a) => a.audience === "admins") ?? [],
-);
-const actorAlerts = computed(
-  () => alertSettings.value?.alerts.filter((a) => a.audience === "actor") ?? [],
-);
+const showAdvanced = ref(false);
 
 const alertsDirty = computed(() => {
   const current = alertSettings.value;
@@ -1380,13 +1382,16 @@ function scrollSettingsTop() {
         <div>
           <h2 class="text-sm font-semibold tracking-tight">Security alerts</h2>
           <p class="mt-1 text-xs text-muted-foreground">
-            Email notices for security events. Alerts go out through the configured email relay;
-            with no relay they are written to the log only. Flow mail (password reset, sign-up
-            verification) is not listed here and cannot be switched off.
+            Who hears about control-plane changes: a new administrator, an issuer or relay edit, a
+            secret rotation, a deletion. These are instance-wide and go to the other
+            administrators. Each person's own account alerts are on My security.
           </p>
         </div>
 
-        <p v-if="alertSettings && !alertSettings.smtp_configured" class="notice notice-warning text-xs">
+        <p
+          v-if="alertSettings && !alertSettings.smtp_configured"
+          class="notice notice-warning text-xs"
+        >
           No email relay is configured, so alerts are written to the log instead of being
           delivered. Configure one under Email relay.
         </p>
@@ -1396,20 +1401,24 @@ function scrollSettingsTop() {
           <span>
             <span class="block text-sm font-medium">Send security alerts</span>
             <span class="mt-0.5 block text-xs text-muted-foreground">
-              The master switch: off silences every alert below. The notice about this switch
-              being changed is always sent.
+              The master switch: off silences every alert, for everyone. The notice about this
+              switch being changed is always sent.
             </span>
           </span>
         </label>
 
-        <div v-if="alertSettings" :class="alertMasterDraft ? '' : 'opacity-50'">
-          <h3 class="type-label mb-2">To the account's own address</h3>
-          <ul class="divide-y divide-border/40 rounded-xl border border-border">
-            <li
-              v-for="a in accountAlerts"
-              :key="a.key"
-              class="flex items-start gap-3 px-4 py-3"
-            >
+        <template v-if="alertSettings">
+          <p v-if="alertSettings.admin_recipients?.length === 0" class="notice notice-warning text-xs">
+            No other active administrator exists, so these alerts would reach nobody. Add a second
+            administrator from the Directory page.
+          </p>
+          <p v-else class="type-meta">
+            Sent to {{ alertSettings.admin_recipients?.join(", ") }}. The administrator who makes
+            the change is not mailed.
+          </p>
+
+          <ul :class="['divide-y divide-border/40 rounded-xl border border-border', alertMasterDraft ? '' : 'opacity-50']">
+            <li v-for="a in prominentAlerts" :key="a.key" class="flex items-start gap-3 px-4 py-3">
               <input
                 :id="`alert-${a.key}`"
                 type="checkbox"
@@ -1425,22 +1434,38 @@ function scrollSettingsTop() {
             </li>
           </ul>
 
-          <template v-if="adminAlerts.length">
-            <h3 class="type-label mb-2 mt-6">To the other administrators</h3>
-            <p v-if="alertSettings?.admin_recipients.length === 0" class="notice notice-warning mb-2 text-xs">
-              No other active administrator exists, so these alerts would reach nobody. Add a
-              second administrator from the Directory page.
-            </p>
-            <p v-else class="type-meta mb-2">
-              Sent to {{ alertSettings?.admin_recipients.join(", ") }}. The administrator who makes
-              the change is not mailed.
-            </p>
-            <ul class="divide-y divide-border/40 rounded-xl border border-border">
-              <li
-                v-for="a in adminAlerts"
-                :key="a.key"
-                class="flex items-start gap-3 px-4 py-3"
-              >
+          <!-- The fold keeps the long tail reachable without burying the page.
+               Its header carries the count of switched-off entries inside. -->
+          <div class="rounded-xl border border-border">
+            <button
+              type="button"
+              class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+              :aria-expanded="showAdvanced"
+              @click="showAdvanced = !showAdvanced"
+            >
+              <span class="flex items-center gap-2 text-sm font-medium">
+                <ChevronRight
+                  class="h-4 w-4 text-muted-foreground transition-transform"
+                  :class="showAdvanced ? 'rotate-90' : ''"
+                />
+                Advanced
+                <span class="type-meta">· {{ advancedAlerts.length }}</span>
+                <span
+                  v-if="advancedOffCount > 0"
+                  class="chip chip-warning"
+                >
+                  {{ advancedOffCount }} off
+                </span>
+              </span>
+              <span class="type-meta">
+                {{ showAdvanced ? "Hide" : "Show" }}
+              </span>
+            </button>
+            <ul
+              v-if="showAdvanced"
+              :class="['divide-y divide-border/40 border-t border-border/40', alertMasterDraft ? '' : 'opacity-50']"
+            >
+              <li v-for="a in advancedAlerts" :key="a.key" class="flex items-start gap-3 px-4 py-3">
                 <input
                   :id="`alert-${a.key}`"
                   type="checkbox"
@@ -1455,32 +1480,8 @@ function scrollSettingsTop() {
                 </label>
               </li>
             </ul>
-          </template>
-
-          <template v-if="actorAlerts.length">
-            <h3 class="type-label mb-2 mt-6">To the acting administrator</h3>
-            <ul class="divide-y divide-border/40 rounded-xl border border-border">
-              <li
-                v-for="a in actorAlerts"
-                :key="a.key"
-                class="flex items-start gap-3 px-4 py-3"
-              >
-                <input
-                  :id="`alert-${a.key}`"
-                  type="checkbox"
-                  class="mt-0.5 rounded"
-                  :checked="alertOn(a.key)"
-                  :disabled="!alertMasterDraft"
-                  @change="setAlert(a.key, ($event.target as HTMLInputElement).checked)"
-                />
-                <label :for="`alert-${a.key}`" class="min-w-0">
-                  <span class="block text-sm font-medium">{{ a.label }}</span>
-                  <span class="mt-0.5 block text-xs text-muted-foreground">{{ a.description }}</span>
-                </label>
-              </li>
-            </ul>
-          </template>
-        </div>
+          </div>
+        </template>
 
         <p v-if="alertError" class="field-error">{{ alertError }}</p>
 

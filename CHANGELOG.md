@@ -119,6 +119,13 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
   - The alert-switch notice deliberately ignores the switches (it reports
     them) and falls back to the actor on a single-administrator instance; a
     bulk suspend sends one digest per administrator, not one per account.
+  - **The audience decides who owns the switch.** Account alerts are per-user
+    preferences (`/api/v1/me/alerts`, `user_alert_preferences`, migration 049):
+    any signed-in user switches their own, a member cannot touch the
+    administrator set. Administrator alerts stay instance configuration under
+    Settings -> Security alerts (administrator-only).
+  - Common events are listed; the long tail folds into **Advanced**, whose
+    header states how many folded switches are off.
   - Routine traffic (sign-ins, failures, MFA verifications, profile edits, SCIM
     push, per-entry sync events) stays silent by explicit classification: a
     test requires every audit action in the source to be either catalogued or

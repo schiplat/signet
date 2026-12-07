@@ -37,24 +37,36 @@ fn switch_key(spec: &AlertSpec) -> String {
 /// Key of the master switch.
 const MASTER_KEY: &str = "alerts.enabled";
 
-/// The effective state of every switch, for the settings API and this module.
+/// The instance master switch state (default on).
+pub async fn master_enabled(pool: &PgPool) -> bool {
+    let master: Option<Value> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = $1")
+        .bind(MASTER_KEY)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    master.and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+/// The effective state of the **administrator** alerts, from `app_settings`.
 ///
-/// A missing row reads its `default_on`, so an upgraded instance keeps every
-/// alert it already had and never silently loses one to a table that predates
-/// the catalogue.
-pub async fn switches(pool: &PgPool) -> Vec<(&'static AlertSpec, bool)> {
-    let rows: Vec<(String, Value)> = sqlx::query_as(
-        "SELECT key, value FROM app_settings WHERE key = 'alerts.enabled' OR key LIKE 'alerts.%'",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+/// Account alerts are not here: they are per-user preferences (see
+/// [`user_switches`]). A missing row reads its `default_on`, so an upgraded
+/// instance keeps every alert it already had and never silently loses one to a
+/// table that predates the catalogue.
+pub async fn admin_switches(pool: &PgPool) -> Vec<(&'static AlertSpec, bool)> {
+    let rows: Vec<(String, Value)> =
+        sqlx::query_as("SELECT key, value FROM app_settings WHERE key LIKE 'alerts.%'")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
     let stored: std::collections::HashMap<&str, bool> = rows
         .iter()
         .filter_map(|(k, v)| v.as_bool().map(|b| (k.as_str(), b)))
         .collect();
     catalog::ALERTS
         .iter()
+        .filter(|spec| spec.audience == Audience::AdminsExceptActor)
         .map(|spec| {
             let on = stored
                 .get(switch_key(spec).as_str())
@@ -65,16 +77,52 @@ pub async fn switches(pool: &PgPool) -> Vec<(&'static AlertSpec, bool)> {
         .collect()
 }
 
-/// True when this alert may send right now: the master switch is on and the
-/// event's own switch is on.
-async fn allowed(pool: &PgPool, spec: &AlertSpec) -> bool {
-    let master: Option<Value> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = $1")
-        .bind(MASTER_KEY)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-    if !master.and_then(|v| v.as_bool()).unwrap_or(true) {
+/// The effective state of this user's **account** alerts, from
+/// `user_alert_preferences`.
+///
+/// A missing row reads the catalogue default, so an upgrade never silently
+/// changes what a person receives.
+pub async fn user_switches(pool: &PgPool, user_id: Uuid) -> Vec<(&'static AlertSpec, bool)> {
+    let rows: Vec<(String, bool)> =
+        sqlx::query_as("SELECT alert_key, enabled FROM user_alert_preferences WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+    let stored: std::collections::HashMap<&str, bool> =
+        rows.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    catalog::ALERTS
+        .iter()
+        .filter(|spec| spec.audience == Audience::Account)
+        .map(|spec| {
+            let on = stored.get(spec.key).copied().unwrap_or(spec.default_on);
+            (spec, on)
+        })
+        .collect()
+}
+
+/// True when this alert may send to this account right now: the instance
+/// master switch is on and the account's own preference is on.
+async fn allowed_for_account(pool: &PgPool, spec: &AlertSpec, account_id: Uuid) -> bool {
+    if !master_enabled(pool).await {
+        return false;
+    }
+    let own: Option<bool> = sqlx::query_scalar(
+        "SELECT enabled FROM user_alert_preferences WHERE user_id = $1 AND alert_key = $2",
+    )
+    .bind(account_id)
+    .bind(spec.key)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    own.unwrap_or(spec.default_on)
+}
+
+/// True when this alert may send to the administrators: the instance master
+/// switch and the instance-level switch are both on.
+async fn allowed_for_admins(pool: &PgPool, spec: &AlertSpec) -> bool {
+    if !master_enabled(pool).await {
         return false;
     }
     let own: Option<Value> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = $1")
@@ -84,6 +132,20 @@ async fn allowed(pool: &PgPool, spec: &AlertSpec) -> bool {
         .ok()
         .flatten();
     own.and_then(|v| v.as_bool()).unwrap_or(spec.default_on)
+}
+
+/// The one gate both dispatch paths use, chosen by the spec's audience.
+async fn allowed(pool: &PgPool, spec: &AlertSpec, account_id: Option<Uuid>) -> bool {
+    match spec.audience {
+        Audience::AdminsExceptActor => allowed_for_admins(pool, spec).await,
+        // Actor-only (setup) and account alerts both follow the account's
+        // preference; setup runs before any preference exists, so the default
+        // applies.
+        Audience::Account | Audience::Actor => match account_id {
+            Some(id) => allowed_for_account(pool, spec, id).await,
+            None => master_enabled(pool).await,
+        },
+    }
 }
 
 /// Resolves the addresses an audience names, excluding `actor_id`.
@@ -173,12 +235,12 @@ pub async fn dispatch_many(
     let Some(spec) = catalog::spec_for_key(key) else {
         return;
     };
-    if !allowed(&state.pool, spec).await {
-        return;
-    }
     let Some(first) = account_ids.first() else {
         return;
     };
+    if !allowed(&state.pool, spec, *first).await {
+        return;
+    }
     let message = build(account_ids);
     let to = recipients(&state.pool, spec.audience, *first, actor_id).await;
     if to.is_empty() {
@@ -206,7 +268,7 @@ async fn send(
     let Some(spec) = catalog::spec_for_key(key) else {
         return;
     };
-    if !allowed(&state.pool, spec).await {
+    if !allowed(&state.pool, spec, account_id).await {
         return;
     }
     let to = recipients(&state.pool, spec.audience, account_id, actor_id).await;
@@ -244,34 +306,53 @@ async fn enqueue(state: &AppState, to: &str, subject: &str, body: &str) {
 
 // ── The settings API ─────────────────────────────────────────────────────
 
-/// The settings payload: the master switch, every alert's state, and who the
-/// administrator alerts would currently reach.
-pub async fn settings_view(state: &AppState) -> Value {
+/// One alert row, in the shape the page renders.
+fn alert_row(spec: &AlertSpec, enabled: bool) -> Value {
+    json!({
+        "key": spec.key,
+        "action": spec.action,
+        "audience": spec.audience.as_str(),
+        "label": spec.label,
+        "description": spec.description,
+        "default": spec.default_on,
+        "prominent": spec.prominent,
+        "enabled": enabled,
+    })
+}
+
+/// The account's own alert settings (any signed-in user).
+///
+/// Account alerts belong to the person they describe: everyone decides for
+/// themselves. The instance master switch is reported (and can silence
+/// everything), but it is not theirs to change — `admin` does.
+pub async fn account_settings_view(state: &AppState, user_id: Uuid) -> Value {
+    let switches = user_switches(&state.pool, user_id).await;
+    let items: Vec<Value> = switches
+        .iter()
+        .map(|(spec, on)| alert_row(spec, *on))
+        .collect();
+    json!({
+        "enabled": master_enabled(&state.pool).await,
+        "smtp_configured": crate::email::configured(state).await,
+        "alerts": items,
+    })
+}
+
+/// The instance settings (administrators only).
+///
+/// Administrator alerts are instance configuration, and this view includes them
+/// plus the master switch and the current recipient list. An account alert is
+/// never in here: it has no instance-level switch to show.
+pub async fn admin_settings_view(state: &AppState) -> Value {
     let pool = &state.pool;
-    let switches = switches(pool).await;
-    let master: Option<Value> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = $1")
-        .bind(MASTER_KEY)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
+    let switches = admin_switches(pool).await;
     let admin_recipients = recipients(pool, Audience::AdminsExceptActor, None, None).await;
     let items: Vec<Value> = switches
         .iter()
-        .map(|(spec, on)| {
-            json!({
-                "key": spec.key,
-                "action": spec.action,
-                "audience": spec.audience.as_str(),
-                "label": spec.label,
-                "description": spec.description,
-                "default": spec.default_on,
-                "enabled": on,
-            })
-        })
+        .map(|(spec, on)| alert_row(spec, *on))
         .collect();
     json!({
-        "enabled": master.and_then(|v| v.as_bool()).unwrap_or(true),
+        "enabled": master_enabled(pool).await,
         "smtp_configured": crate::email::configured(state).await,
         // Named so the page can say "no one would receive these" instead of
         // letting the switches look effective while mailing nobody.
@@ -296,7 +377,7 @@ pub async fn dispatch_cli(
     let Some(spec) = catalog::spec_for_key(key) else {
         return;
     };
-    if !allowed(pool, spec).await {
+    if !allowed_for_admins(pool, spec).await {
         return;
     }
     let to = recipients(pool, spec.audience, None, None).await;
@@ -346,20 +427,69 @@ pub async fn admin_peers(state: &AppState, actor: &crate::models::User) -> Vec<S
     }
 }
 
-/// Applies a patch: the master switch and/or a set of per-alert values.
+/// Applies the **account** alert preferences for one user.
 ///
-/// Unknown keys are refused — a typo must not create a dead settings row that
-/// reads as configured.
-pub async fn apply_settings(
+/// Only account-audience keys are accepted: an administrator alert is instance
+/// configuration and a user must not be able to switch it off for everyone.
+/// Unknown keys are refused — a typo must not create a dead row that reads as
+/// configured.
+pub async fn apply_account_settings(
+    pool: &PgPool,
+    user_id: Uuid,
+    changes: &std::collections::HashMap<String, bool>,
+) -> crate::error::AppResult<()> {
+    for key in changes.keys() {
+        match catalog::spec_for_key(key) {
+            Some(spec) if spec.audience == Audience::Account => {}
+            Some(_) => {
+                return Err(crate::error::AppError::forbidden(
+                    "administrator alerts are instance configuration".to_string(),
+                ))
+            }
+            None => {
+                return Err(crate::error::AppError::bad_request(format!(
+                    "unknown alert key: {key}"
+                )))
+            }
+        }
+    }
+    for (key, on) in changes {
+        sqlx::query(
+            "INSERT INTO user_alert_preferences (user_id, alert_key, enabled, updated_at) \
+             VALUES ($1, $2, $3, NOW()) \
+             ON CONFLICT (user_id, alert_key) DO UPDATE \
+             SET enabled = EXCLUDED.enabled, updated_at = NOW()",
+        )
+        .bind(user_id)
+        .bind(key)
+        .bind(on)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Applies the instance settings: the master switch and/or administrator alert
+/// switches. Administrator-only at the route; account keys are refused here so
+/// the two stores cannot be written through each other.
+pub async fn apply_admin_settings(
     pool: &PgPool,
     master: Option<bool>,
     changes: &std::collections::HashMap<String, bool>,
 ) -> crate::error::AppResult<()> {
     for key in changes.keys() {
-        if catalog::spec_for_key(key).is_none() {
-            return Err(crate::error::AppError::bad_request(format!(
-                "unknown alert key: {key}"
-            )));
+        match catalog::spec_for_key(key) {
+            Some(spec) if spec.audience == Audience::AdminsExceptActor => {}
+            Some(_) => {
+                return Err(crate::error::AppError::bad_request(format!(
+                    "{key} is a per-account preference, not an instance setting"
+                )))
+            }
+            None => {
+                return Err(crate::error::AppError::bad_request(format!(
+                    "unknown alert key: {key}"
+                )))
+            }
         }
     }
     if let Some(on) = master {

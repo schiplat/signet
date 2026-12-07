@@ -264,8 +264,11 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/admin/settings/alerts",
-            get(get_alerts).patch(patch_alerts),
+            get(get_admin_alerts).patch(patch_admin_alerts),
         )
+        // The account's own alert preferences: any signed-in user, own rows
+        // only. Not under /admin — a plain member must be able to reach it.
+        .route("/me/alerts", get(get_my_alerts).patch(patch_my_alerts))
 }
 
 /// `Some(["a","b"])` -> "a, b"; `None` (the reset-all form) -> "all".
@@ -281,10 +284,48 @@ fn fields_label(requested: &Option<Vec<String>>) -> String {
 // The catalogue lives in `crate::notify::catalog`; this handler is the socket
 // the dashboard turns it through, not a second statement of the event list.
 
-async fn get_alerts(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Json<Value>> {
+async fn get_admin_alerts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
     let actor = crate::auth::current_user(&state, &headers).await?;
     require_admin_role(&actor)?;
-    Ok(Json(crate::notify::settings_view(&state).await))
+    Ok(Json(crate::notify::admin_settings_view(&state).await))
+}
+
+async fn get_my_alerts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let actor = crate::auth::current_user(&state, &headers).await?;
+    Ok(Json(
+        crate::notify::account_settings_view(&state, actor.id).await,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct MyAlertsPatch {
+    alerts: Option<Vec<AlertSwitch>>,
+}
+
+/// A user edits their own account-alert preferences. The instance master switch
+/// is not theirs: an unknown or administrator key is refused.
+async fn patch_my_alerts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<MyAlertsPatch>,
+) -> AppResult<Json<Value>> {
+    let actor = crate::auth::current_user(&state, &headers).await?;
+    let changes: HashMap<String, bool> = body
+        .alerts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| (s.key, s.enabled))
+        .collect();
+    crate::notify::apply_account_settings(&state.pool, actor.id, &changes).await?;
+    Ok(Json(
+        crate::notify::account_settings_view(&state, actor.id).await,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -301,7 +342,7 @@ struct AlertsPatch {
     alerts: Option<Vec<AlertSwitch>>,
 }
 
-async fn patch_alerts(
+async fn patch_admin_alerts(
     State(state): State<AppState>,
     headers: HeaderMap,
     audit_ip: Option<Extension<AuditIp>>,
@@ -311,15 +352,15 @@ async fn patch_alerts(
     require_admin_role(&actor)?;
     let ip = crate::http::extract::audit_ip(audit_ip);
 
-    let before = crate::notify::settings_view(&state).await;
+    let before = crate::notify::admin_settings_view(&state).await;
     let changes: HashMap<String, bool> = body
         .alerts
         .unwrap_or_default()
         .into_iter()
         .map(|s| (s.key, s.enabled))
         .collect();
-    crate::notify::apply_settings(&state.pool, body.enabled, &changes).await?;
-    let after = crate::notify::settings_view(&state).await;
+    crate::notify::apply_admin_settings(&state.pool, body.enabled, &changes).await?;
+    let after = crate::notify::admin_settings_view(&state).await;
 
     // Which switches actually moved, in the reader's terms.
     let flipped: Vec<Value> = crate::notify::catalog::ALERTS

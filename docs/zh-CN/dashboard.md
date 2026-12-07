@@ -31,6 +31,7 @@ Vue 3 + Vite + Tailwind CSS v4，构建产物嵌入 Rust（`rust-embed`）。
 - 下方为当前用户自己的登录与账号/安全操作记录（`GET /api/v1/me/activity`，按 `actor_user_id` 过滤，所有角色可用，响应含 `summary`）
 - 分页浏览，含 IP / 浏览器 / 系统与时间；空状态给出提示
 - 定位为「个人视角」，与 Overview 的「全局运营视角」区分
+- 下方为**安全告警邮件**：账户侧告警是本人的偏好（`GET/PATCH /api/v1/me/alerts`），常用项直出、其余在 **Advanced** 下。实例总开关与管理侧告警不在此处编辑；任一因素导致不投递时该分区会说明
 
 ### 注册（公开，`/signup`）
 
@@ -95,7 +96,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 - **Server identity**：issuer（来源标注 `default` / `environment` / `saved here`）。优先级 **数据库 > `SIGNET_ISSUER` > 默认**：本页保存的值覆盖环境变量并即时生效（对端副本 30s 内收敛），首次保存后锁定，需显式 **Unlock to change**（风险确认 + 审计）才能再次修改；**Reset override** 清除保存值、回退到环境变量/默认（审计 `settings.issuer_reset`）。**每次保存前都会弹确认框**，列出影响（旧 token 失效、客户端与第三方 SSO 回调需同步更新）。输入框边输边校验——只接受绝对 http(s) origin，无 path、query、fragment 和凭据，保存值规范化（scheme/host 小写、省略默认端口），`HTTPS://SSO.Example.com` 与 `https://sso.example.com` 落库为同一字符串。允许保存 http issuer 并给出警告；**Require HTTPS**（默认关闭）将其升级为错误，并阻止 Reset 回退到 http 的环境变量/默认值。issuer 为 https 时响应携带 HSTS；Signet 自身不终结 TLS，其前置反向代理应负责重定向明文 http
 - **Branding**：**Logo 上传**（PNG/JPEG/WebP，≤256 KB，拒绝 SVG；显示于侧栏与所有登录/重置/初始化/同意页，未设置时回退为名称首字母）。替换后 URL 带版本号，立即生效无需强刷。产品名不在此配置，由部署环境决定（`SIGNET_BRAND_NAME`，默认 "Signet"）
 - **Security**：全局 **Require MFA for all users**
-- **Security alerts**：哪些安全事件发送邮件，按收件人分组——账号本人（凭证面变化）与其余管理员（控制面）+ 一个总开关。清单来自服务端事件目录，新增事件无需改前端。未配置中继（告警只进日志）与没有其他活跃管理员（管理面告警无人可收）时给出警告
+- **Security alerts**：哪些**管理侧**事件发送邮件（新增管理员、issuer/中继/CAPTCHA/运行时策略、密钥轮换、删除、SCIM，以及告警开关自身）+ 实例总开关。常用项直出，其余折进 **Advanced**，折叠标题标出其中已关闭的条数。个人的账户侧告警在 My security 页，不在此处。清单来自服务端事件目录，新增事件无需改前端。未配置中继（告警只进日志）与没有其他活跃管理员（管理面告警无人可收）时给出警告
 - **Email domains**：登录/开户域名白名单；保存前提示是否会锁死当前管理员
 - **Public sign-up**：默认关闭。单张 **Preflight** 清单展示全部检查：**Email relay**（host、port、可解析的 From）、**CAPTCHA**（provider、site key、secret），以及空域名白名单、验证链接指向 localhost/http 等提醒；每项标注 **Ready** / **Action needed** / **Advisory**，并只给一个去往对应配置分区的链接。存在阻塞项时无法保存为开启。**Re-check** 只重新读取当前配置，不改变开关。开启只会让登录页出现 **Create account** 与注册表单，不改变域名白名单或新账号的角色
 - **SSO / federation**：**JIT provision on SSO**（首次第三方登录且已验证邮箱无本地用户时是否自动开户）
