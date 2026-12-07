@@ -26,6 +26,8 @@ pub struct TokenForm {
     pub client_secret: Option<String>,
     pub code_verifier: Option<String>,
     pub refresh_token: Option<String>,
+    /// Device Authorization Grant (RFC 8628): the device's polling handle.
+    pub device_code: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -135,6 +137,9 @@ pub async fn token(
             .await?
         }
         "client_credentials" => issue_client_credentials(&state, &client, &form).await?,
+        "urn:ietf:params:oauth:grant-type:device_code" => {
+            crate::oidc::device::issue_from_device(&state, &client, &form).await?
+        }
         _ => {
             return Err(AppError::oauth(
                 "unsupported_grant_type",
@@ -353,7 +358,7 @@ async fn issue_client_credentials(
 /// authentication problem: the client authenticated fine, and RFC 6749 §5.2
 /// has a code for "the grant is no longer usable". Other errors (database)
 /// keep their normal mapping.
-async fn active_user_for_grant(state: &AppState, user_id: Uuid) -> AppResult<User> {
+pub(crate) async fn active_user_for_grant(state: &AppState, user_id: Uuid) -> AppResult<User> {
     match active_user_by_id(&state.pool, user_id).await {
         Ok(user) => Ok(user),
         Err(AppError::Unauthorized(_)) | Err(AppError::NotFound(_)) => Err(AppError::oauth(
@@ -578,7 +583,7 @@ async fn revoke_family_on_reuse(
 /// inside the same transaction as the revoke (rotation atomicity). State is
 /// still needed for keys/runtime settings; only the DB writes go through the
 /// executor.
-async fn build_token_response<'c, E>(
+pub(crate) async fn build_token_response<'c, E>(
     executor: E,
     state: &AppState,
     client: &ClientApp,

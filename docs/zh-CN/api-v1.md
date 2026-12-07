@@ -343,7 +343,9 @@ manager 仅见允许的 action 白名单；`user.delete` / `client.delete` / `mf
 - `POST /oauth/revoke`：RFC 7009 吊销端点。表单字段 `token`、可选 `token_type_hint`；客户端须以 Basic 或 `client_id`+`client_secret` 认证。仅吊销 refresh token（access token 为无状态 JWT，无法服务端吊销）。无论 token 是否存在均返回 200。
 - `POST /oauth/register`：RFC 7591 动态客户端注册。需 `Authorization: Bearer <token>` 或表单 `initial_access_token`（单次使用，由管理员签发）。返回 `client_id`/`client_secret`。
 - `POST /oauth/introspect`：RFC 7662 令牌自省。客户端以 Basic 或 `client_id`+`client_secret` 认证；body `{ token }`。返回 `{ active: bool, ... }`：`active=false` 覆盖签名无效、已过期、**用户已禁用/删除**、客户端已禁用——这是本地验签 JWT 给不了的能力。未知 token 不报错（§2.2）。
-- `POST /oauth/token` 的 `grant_type=client_credentials`：机器对机器（M2M）令牌。客户端须在注册时被授予该 grant；无刷新令牌、无用户 claim，`sub` = `client_id`，scope 收敛到客户端登记列表（body `scope` 只能子集）。
+- `POST /oauth/token` 的 `grant_type=client_credentials`：机器对机器（M2M）令牌。客户端须在注册时被授予该 grant；无刷新令牌、无用户 claim，`sub` = `client_id`，scope 收敛到客户端登记列表（body `scope` 只能子集）。完整示例见 `docs/integrations.md` §4。
+- `POST /oauth/device/code` + `urn:ietf:params:oauth:grant-type:device_code` grant（RFC 8628）：设备铸造 `device_code` + 人类可读的 `user_code`（`XXXX-XXXX`，去混淆字母表）；人侧在 `/device` 页确认（需登录，显式 Approve/Deny）；设备轮询 token 端点，应答 `authorization_pending` / `slow_down`（过早轮询每次 +5s，上限 60s）/ `expired_token`（15 分钟）/ `access_denied`，随后获得令牌集。码存于 `device_codes`，由保留任务清扫。要求客户端携带 device grant。
+| `GET /api/v1/verify` | **仅会话 Cookie** —— forward-auth（nginx `auth_request` / Traefik `ForwardAuth` / Caddy）。有效会话：200 + `X-Forwarded-User` / `X-Forwarded-Email` / `X-Forwarded-Groups` / `X-Forwarded-Name`。无会话：401，或带 `?rd=` 时 302 跳转登录页并携带**签名**的回跳目标（`forward_rd`/`forward_exp`/`forward_sig`，HMAC，host 须位于 `SIGNET_SESSION_COOKIE_DOMAIN` 之下，10 分钟有效；SPA 登录后经 `GET /api/v1/verify/rd` 复验）。跨主机流程需要 `SIGNET_SESSION_COOKIE_DOMAIN`。有意不审计（逐请求流量） |
 
 **Authorization Code 附加参数**
 

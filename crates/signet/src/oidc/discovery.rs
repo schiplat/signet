@@ -27,7 +27,13 @@ pub async fn openid_configuration(State(state): State<AppState>) -> Json<Value> 
         "request_parameter_supported": false,
         "request_uri_parameter_supported": false,
         "code_challenge_methods_supported": ["S256"],
-        "grant_types_supported": ["authorization_code", "refresh_token", "client_credentials"],
+        "grant_types_supported": [
+            "authorization_code",
+            "refresh_token",
+            "client_credentials",
+            "urn:ietf:params:oauth:grant-type:device_code",
+        ],
+        "device_authorization_endpoint": format!("{issuer}/oauth/device/code"),
         "claims_supported": ["sub", "iss", "aud", "exp", "iat", "email", "name", "phone_number", "groups"],
     }))
 }

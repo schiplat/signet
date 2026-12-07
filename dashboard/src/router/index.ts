@@ -4,6 +4,7 @@ import ActivityView from "@/views/ActivityView.vue";
 import AuditLogsView from "@/views/AuditLogsView.vue";
 import ClientsView from "@/views/ClientsView.vue";
 import ConsentView from "@/views/ConsentView.vue";
+import DeviceView from "@/views/DeviceView.vue";
 import DirectorySyncView from "@/views/DirectorySyncView.vue";
 import DirectoryView from "@/views/DirectoryView.vue";
 import IntegrationsView from "@/views/IntegrationsView.vue";
@@ -56,6 +57,15 @@ export const router = createRouter({
       name: "consent",
       component: ConsentView,
       meta: { public: true },
+    },
+    {
+      // Device-flow verification. meta.public keeps the SPA guard from
+      // bouncing to login: the page itself renders a sign-in prompt and the
+      // user comes back with the code still in the URL.
+      path: "/device",
+      name: "device",
+      component: DeviceView,
+      meta: { public: true, title: "Device sign-in" },
     },
     {
       path: "/",

@@ -261,6 +261,65 @@ you.
 
 ---
 
+## 4.9 Protecting internal services (forward-auth)
+
+Signet exposes `GET /api/v1/verify` for reverse proxies that gate arbitrary
+internal services (Grafana, Prometheus, Portainer, legacy admin panels) with
+Signet's session — the same pattern Authelia popularized (`nginx auth_request`,
+Traefik `ForwardAuth`, Caddy `forward_auth`). A valid session answers `200`
+with `X-Forwarded-User` / `X-Forwarded-Email` / `X-Forwarded-Groups` /
+`X-Forwarded-Name`; no session answers `401` or, when the proxy passes the
+original URL as `?rd=`, a `302` into the sign-in page with a **signed**
+bounce-back.
+
+Setup:
+
+1. Set `SIGNET_SESSION_COOKIE_DOMAIN` to the deployment's parent domain
+   (e.g. `corp.example` when Signet lives on `sso.corp.example`). The session
+   cookie must reach protected sibling hosts for their lookups to see it.
+   **This widens the cookie to every subdomain — only do it when you control
+   them all.** Unset, the endpoint stays up but a sibling host can never see
+   a session, so `rd` redirects stay off.
+2. Point the proxy at `https://<signet>/api/v1/verify`. nginx sketch:
+
+   ```nginx
+   location /protected/ {
+       auth_request /_signet_verify;
+       auth_request_set $user $upstream_http_x_forwarded_user;
+       auth_request_set $groups $upstream_http_x_forwarded_groups;
+       proxy_set_header X-Forwarded-User $user;
+       proxy_set_header X-Forwarded-Groups $groups;
+       proxy_pass http://grafana.internal:3000/;
+   }
+   location = /_signet_verify {
+       internal;
+       proxy_pass https://sso.corp.example/api/v1/verify;
+       proxy_pass_header X-Forwarded-User;
+       proxy_set_header X-Forwarded-For $remote_addr;
+   }
+   ```
+
+   Traefik (labels):
+
+   ```yaml
+   labels:
+     - "traefik.http.routers.grafana.middlewares=signet@file"
+     - "traefik.http.middlewares.signet.forwardauth.address=https://sso.corp.example/api/v1/verify?rd=%2F"
+     - "traefik.http.middlewares.signet.forwardauth.authResponseHeaders=X-Forwarded-User,X-Forwarded-Email,X-Forwarded-Groups,X-Forwarded-Name"
+   ```
+
+3. **Header hygiene is mandatory**: the proxy must strip any
+   client-supplied `X-Forwarded-User` / `X-Forwarded-Groups` before the
+   upstream sees them — Signet's response headers are only copied onto the
+   *proxy's* upstream request, so a client that forges the header directly
+   would impersonate anyone. nginx's `auth_request` + `auth_request_set`
+   pattern does this by construction; Traefik replaces the listed headers.
+4. The `rd` bounce is signed (HMAC under the application key, 10-minute
+   expiry, host constrained to the cookie domain) and re-validated after
+   login, so a hand-edited URL cannot become an open redirect.
+
+---
+
 ## 5. How this relates to daily development
 
 | Scenario | Recommended path |

@@ -464,7 +464,18 @@ unaffected.
   (M2M) tokens. The client must have been granted `client_credentials` at
   registration; there is no refresh token and no user claim, `sub` is the
   `client_id`, and scopes narrow to the client's registered list (the body
-  `scope` may only be a subset).
+  `scope` may only be a subset). See `docs/integrations.md` §4 for a worked
+  example.
+- `POST /oauth/device/code` + the
+  `urn:ietf:params:oauth:grant-type:device_code` grant (RFC 8628): the device
+  mints a `device_code` + human-friendly `user_code` (`XXXX-XXXX`,
+  unambiguous alphabet); the human approves at `/device` (sign-in required,
+  explicit Approve/Deny); the device polls the token endpoint, which answers
+  `authorization_pending` / `slow_down` (interval grows 5s per early poll,
+  capped 60s) / `expired_token` (15 min) / `access_denied` and then the token
+  set. Codes live in `device_codes`, swept by the retention task. Requires
+  the client to carry the device grant.
+| `GET /api/v1/verify` | **session cookie only** — forward-auth for nginx `auth_request`, Traefik `ForwardAuth`, Caddy. Valid session: 200 + `X-Forwarded-User` / `X-Forwarded-Email` / `X-Forwarded-Groups` / `X-Forwarded-Name`. No session: 401, or with `?rd=` a 302 into the sign-in page carrying a **signed** bounce target (`forward_rd`/`forward_exp`/`forward_sig`, HMAC, host must live under `SIGNET_SESSION_COOKIE_DOMAIN`, 10-minute expiry; the SPA re-validates it via `GET /api/v1/verify/rd` after login). Requires `SIGNET_SESSION_COOKIE_DOMAIN` for the cross-host flow. Deliberately unaudited (per-request traffic) |
 
 **Additional authorization-code parameters**
 

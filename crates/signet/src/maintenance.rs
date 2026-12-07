@@ -148,4 +148,5 @@ const EXPIRING_TABLES: &[(&str, &str)] = &[
     // Unconfirmed sign-ups: the address is never in `users`, so dropping the
     // pending row is all that is needed to forget the attempt.
     ("signup_requests", "expires_at"),
+    ("device_codes", "expires_at"),
 ];

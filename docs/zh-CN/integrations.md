@@ -320,3 +320,25 @@ curl -s -X PATCH "$ISSUER/scim/v2/Groups/grp-001" -H "$AUTH" -H "$JSON" \
 | SCIM 一律 `401 SCIM is not configured` | 尚未生成 token（后台未生成，且无 env 种子） |
 | SCIM `401 invalid SCIM bearer token` | `Authorization: Bearer` 值与已配置 token 不一致（或 token 已轮换/吊销） |
 | SCIM 建用户 `400 userName already exists` | `users_email_key` 唯一约束命中 |
+
+## 4. 服务间调用（client_credentials）
+
+后端服务 A 调用服务 B 时，可以以**自身**身份（无用户参与）走 client_credentials
+授权模式。先把调用方注册为 OAuth 客户端并勾选 `client_credentials` grant
+（Dashboard → Clients，或 `POST /api/v1/admin/clients` 时带
+`"grant_types": ["authorization_code", "client_credentials"]`），然后按需铸造 token：
+
+```sh
+curl -s https://sso.example.com/oauth/token \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d grant_type=client_credentials \
+  -d "scope=reports.read"
+```
+
+- 响应携带 `access_token`（JWT，`sub` = `client_id`，无用户 claims）与
+  `expires_in`；没有 refresh token —— 过期就重新铸造。
+- `scope` 只能是客户端注册范围的子集，超出即拒绝。
+- 接收方用 JWKS 本地验 JWT（`sub` 是客户端、`aud` 是 issuer），或调
+  `POST /oauth/introspect` 用自己的凭证反查。
+- scope 让服务主体可审计：在客户端上维护 `reports.read` 风格的命名，并在
+  上游按 scope 鉴权，与对待用户一致。

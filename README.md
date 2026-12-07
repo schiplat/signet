@@ -115,7 +115,10 @@ For the hot-reload dev server (`:5173` proxying `:8443`), see [docs/local-develo
 - **First-run setup guide**: Overview shows administrators a live check panel (issuer reachability/HTTPS, SMTP completeness, first enabled client) until the required steps pass
 - **Runtime policies** (token/session lifetimes, lockout, password policy, audit retention, rate limit) edited in the dashboard — DB-backed, no redeploy
 - **Signing-key rotation** (`signet keys rotate` / `keys prune`) with a JWKS key ring that keeps outstanding tokens verifiable
-- **Third-party sign-in** (identity federation): GitHub · Google · Feishu · WeChat Open Platform · generic OIDC  
+- **Third-party sign-in** (identity federation): GitHub · Google · Feishu · WeChat Open Platform · generic OIDC
+- **Forward-auth**: protect internal services that have no OIDC support (Grafana, Prometheus, Portainer, legacy admin panels) through nginx `auth_request`, Traefik `ForwardAuth` or Caddy — Signet verifies the session and returns `X-Forwarded-User/Email/Groups`
+- **Device Authorization Grant** (RFC 8628): CLI and TV sign-in — the device shows a code, you approve it at `/device` (scope-clamped, 15-minute codes, slow_down polling)
+- **Client credentials grant** (M2M): backend services mint tokens as themselves, scopes clamped to the client's registration  
   Binding: verified email match → auto-link; else **JIT create** a `member` when Settings → JIT is on (default; also `SIGNET_SSO_JIT_PROVISION` fallback) and the provider returns a verified email; otherwise stash pending identity (15 min) for password bind. Details: [docs/api-v1.md §12](./docs/api-v1.md#12-third-party-sign-in-identity-federation)
 
 ![Dashboard overview](./docs/screenshot_overview.png)

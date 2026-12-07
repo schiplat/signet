@@ -819,6 +819,31 @@ export async function probeDirectorySource(code: string) {
   return parseJson<{ source: string; found: boolean; entry: Record<string, unknown> | null }>(res);
 }
 
+/** Device-flow verification: what the code is asking for. */
+export type DevicePending = {
+  client_id: string;
+  client_name: string;
+  scope: string;
+};
+
+export async function fetchDevicePending(userCode: string) {
+  const res = await fetch(
+    `/api/v1/device/pending?user_code=${encodeURIComponent(userCode)}`,
+    { credentials: "include" },
+  );
+  return parseJson<DevicePending>(res);
+}
+
+export async function confirmDevice(userCode: string, allow: boolean) {
+  const res = await fetch("/api/v1/device/confirm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ user_code: userCode, allow }),
+  });
+  return parseJson<{ ok: boolean; status: string }>(res);
+}
+
 /** Checks the forward-auth bounce signature; 200 means "navigate to rd". */
 export async function checkForwardRd(rd: string, exp: string, sig: string) {
   const q = new URLSearchParams({ rd, exp, sig });

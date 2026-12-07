@@ -101,7 +101,26 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
 
 ### Added
 
-- **SCIM completeness.** `PATCH /Users` now writes `userName` and `emails`
+- **Forward-auth** (`GET /api/v1/verify`, RFC-compatible with Authelia's
+  shape): protect internal services that have no OIDC support through nginx
+  `auth_request`, Traefik `ForwardAuth` or Caddy. A valid session answers 200
+  with `X-Forwarded-User` / `-Email` / `-Groups` (the claim union); no session
+  answers 401 or a signed 302 bounce into the sign-in page. Enabled by
+  `SIGNET_SESSION_COOKIE_DOMAIN` — the session cookie's Domain attribute,
+  default host-only (zero change for existing deployments).
+- **Device Authorization Grant** (RFC 8628): `POST /oauth/device/code` +
+  `urn:ietf:params:oauth:grant-type:device_code` polling, verification at
+  `/device` (sign-in required, explicit Approve/Deny). 15-minute codes from an
+  unambiguous alphabet, `slow_down` interval growth capped at 60s, hashed
+  codes at rest, swept by the retention task. Registered clients opt in via
+  the device grant.
+- **Alertmanager rules** ship in `deploy/prometheus-alerts.yml`: sync
+  staleness, open conflicts, outbox backlog and drops, sync failures.
+  `signet_outbox_pending` and `signet_outbox_dropped_total` are new metrics.
+- **In-app notification history** on My security: the full alert list with
+  paging, unread count and mark-all-read, matching the bell's data. In-app
+  notifications now follow the audit retention window (read ones always, old
+  unread ones past it), so the table does not grow forever. `PATCH /Users` now writes `userName` and `emails`
   (primary address wins), and `filter` is supported on the Users and Groups
   list endpoints - the comparison subset (`eq`, `ne`, `co`, `sw`, `ew`, `pr`)
   with `and`/`or`/`not` and parentheses; an unsupported operator answers 400

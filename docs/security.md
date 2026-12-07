@@ -457,6 +457,7 @@ refresh tokens are SHA-256 hashed.
 | `SIGNET_JWT_PRIVATE_KEY_PATH` | `./data/jwt_private.pem` | RS256 private key, generated on first start; rotated by `signet keys rotate` |
 | `SIGNET_JWT_RETIRED_KEY_DIR` | `./data/retired_keys` | Retired public keys (still verify; JWKS publishes both) |
 | `SIGNET_ENCRYPTION_KEY_PATH` | `./data/encryption.key` | AES-256-GCM key, generated on first start |
+| `SIGNET_SESSION_COOKIE_DOMAIN` | *(unset = host-only)* | The `Domain` attribute on the session cookie. Set to the deployment's parent domain (e.g. `corp.example`) to enable **forward-auth**: the browser carries the session cookie to protected sibling hosts. Trade-off: any compromised subdomain can read the session cookie — enable only when you control every subdomain |
 | `SIGNET_COOKIE_SECURE` | `false` | Automatic when the issuer is https; set explicitly only to force |
 | `SIGNET_TRUSTED_PROXIES` | — | Trusted reverse-proxy IP/CIDR list; unset ignores forwarding headers and uses the peer address |
 | `SIGNET_MAX_LOGIN_ATTEMPTS` | `5` | Lockout threshold |

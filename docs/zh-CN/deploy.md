@@ -191,6 +191,59 @@ dropped 与 backlog 两条——它们在通知停止到达时触发，这是任
 
 ---
 
+## 4.9 保护内网服务（forward-auth）
+
+Signet 提供 `GET /api/v1/verify`，让反向代理用 Signet 的会话保护任意内部服务
+（Grafana、Prometheus、Portainer、遗留后台）——即 Authelia 引领的
+`nginx auth_request` / Traefik `ForwardAuth` / Caddy `forward_auth` 模式。
+有效会话返回 `200` 并携带 `X-Forwarded-User` / `X-Forwarded-Email` /
+`X-Forwarded-Groups` / `X-Forwarded-Name`；无会话返回 `401`，或当代理传入
+`?rd=`（原始地址）时 `302` 跳转登录页并携带**签名**的回跳目标。
+
+配置：
+
+1. 设置 `SIGNET_SESSION_COOKIE_DOMAIN` 为部署的父域（Signet 位于
+   `sso.corp.example` 时即 `corp.example`）。会话 Cookie 必须能到达受保护
+   的兄弟主机，其校验才能看到它。**这会把 Cookie 放宽到所有子域 —— 仅在你
+   掌控全部子域时启用。** 未设置时端点照常存在，但兄弟主机永远看不到会话，
+   `rd` 跳转保持关闭。
+2. 将代理指向 `https://<signet>/api/v1/verify`。nginx 示例：
+
+   ```nginx
+   location /protected/ {
+       auth_request /_signet_verify;
+       auth_request_set $user $upstream_http_x_forwarded_user;
+       auth_request_set $groups $upstream_http_x_forwarded_groups;
+       proxy_set_header X-Forwarded-User $user;
+       proxy_set_header X-Forwarded-Groups $groups;
+       proxy_pass http://grafana.internal:3000/;
+   }
+   location = /_signet_verify {
+       internal;
+       proxy_pass https://sso.corp.example/api/v1/verify;
+       proxy_pass_header X-Forwarded-User;
+       proxy_set_header X-Forwarded-For $remote_addr;
+   }
+   ```
+
+   Traefik（labels）：
+
+   ```yaml
+   labels:
+     - "traefik.http.routers.grafana.middlewares=signet@file"
+     - "traefik.http.middlewares.signet.forwardauth.address=https://sso.corp.example/api/v1/verify?rd=%2F"
+     - "traefik.http.middlewares.signet.forwardauth.authResponseHeaders=X-Forwarded-User,X-Forwarded-Email,X-Forwarded-Groups,X-Forwarded-Name"
+   ```
+
+3. **头部卫生是强制要求**：代理必须在上游看到请求之前剥离客户端自带的
+   `X-Forwarded-User` / `X-Forwarded-Groups` —— Signet 的响应头只会复制到
+   *代理发起的*上游请求上，直接伪造头部的客户端可以冒充任何人。nginx 的
+   `auth_request` + `auth_request_set` 组合天然如此；Traefik 会替换所列头部。
+4. `rd` 回跳经过签名（应用密钥下的 HMAC，10 分钟有效，host 限定在 cookie
+   域内）并在登录后复验，手改 URL 不能变成开放重定向。
+
+---
+
 ## 5. 和日常开发的关系
 
 | 场景 | 推荐方式 |

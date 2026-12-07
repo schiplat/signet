@@ -151,6 +151,7 @@ pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
         .merge(directory::api::router())
         .merge(directory::conflicts::router())
         .merge(notify::api::router())
+        .merge(oidc::device::router())
         .merge(forward_auth::router())
         .merge(admission::router())
         .merge(settings::router())

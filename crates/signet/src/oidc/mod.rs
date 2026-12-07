@@ -1,5 +1,6 @@
 mod authorize;
 mod consent;
+pub mod device;
 mod discovery;
 mod end_session;
 mod introspect;

@@ -171,7 +171,7 @@ async fn the_forward_auth_lifecycle() {
         .with_state(state.clone())
         .oneshot(
             Request::builder()
-                .uri(&format!("/verify/rd?rd={rd}&exp={exp}&sig={sig}"))
+                .uri(format!("/verify/rd?rd={rd}&exp={exp}&sig={sig}"))
                 .header("cookie", &member)
                 .body(Body::empty())
                 .expect("build request"),
@@ -185,7 +185,7 @@ async fn the_forward_auth_lifecycle() {
         .with_state(state.clone())
         .oneshot(
             Request::builder()
-                .uri(&format!(
+                .uri(format!(
                     "/verify/rd?rd=https%3A%2F%2Fevil.example.net%2F&exp={exp}&sig={sig}"
                 ))
                 .header("cookie", &member)
@@ -205,7 +205,7 @@ async fn the_forward_auth_lifecycle() {
         .with_state(state.clone())
         .oneshot(
             Request::builder()
-                .uri(&format!(
+                .uri(format!(
                     "/verify/rd?rd=https%3A%2F%2Fgrafana.corp.example%2F&exp=1000&sig={stale_sig}"
                 ))
                 .header("cookie", &member)

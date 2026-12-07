@@ -227,6 +227,7 @@
 | `SIGNET_JWT_PRIVATE_KEY_PATH` | `./data/jwt_private.pem` | RS256 私钥，首启生成；`signet keys rotate` 轮换 |
 | `SIGNET_JWT_RETIRED_KEY_DIR` | `./data/retired_keys` | 轮换后的旧公钥（继续验签，JWKS 同时发布） |
 | `SIGNET_ENCRYPTION_KEY_PATH` | `./data/encryption.key` | AES-256-GCM 密钥，首启生成 |
+| `SIGNET_SESSION_COOKIE_DOMAIN` | *（未设置 = 仅限本机域）* | 会话 Cookie 的 `Domain` 属性。设为部署的父域（如 `corp.example`）以启用 **forward-auth**：浏览器会把会话 Cookie 带到受保护的兄弟主机。权衡：任何被攻破的子域都能读到该会话 Cookie —— 仅在你掌控全部子域时启用 |
 | `SIGNET_COOKIE_SECURE` | `false` | issuer 为 https 时自动生效；显式配置仅用于覆盖 |
 | `SIGNET_TRUSTED_PROXIES` | — | 可信反向代理 IP/CIDR 列表；未配置时忽略转发头，取 peer 地址 |
 | `SIGNET_MAX_LOGIN_ATTEMPTS` | `5` | 登录锁定阈值 |

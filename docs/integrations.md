@@ -369,3 +369,30 @@ curl -s -X PATCH "$ISSUER/scim/v2/Groups/grp-001" -H "$AUTH" -H "$JSON" \
 | SCIM always returns `401 SCIM is not configured` | No token has been generated yet (neither in the UI nor via the env seed) |
 | SCIM returns `401 invalid SCIM bearer token` | The `Authorization: Bearer` value does not match the configured token (or it was rotated/revoked) |
 | SCIM user creation returns `400 userName already exists` | The `users_email_key` unique constraint fired |
+
+## 4. Service-to-service calls (client credentials)
+
+A backend service that calls another backend service can authenticate as
+**itself** (no user in the loop) with the client-credentials grant. Register
+the calling service as an OAuth client with the `client_credentials` grant
+(Dashboard → Clients, or `POST /api/v1/admin/clients` with
+`"grant_types": ["authorization_code", "client_credentials"]`), then mint a
+token whenever one is needed:
+
+```sh
+curl -s https://sso.example.com/oauth/token \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d grant_type=client_credentials \
+  -d "scope=reports.read"
+```
+
+- The response carries `access_token` (a JWT, `sub` = the `client_id`, no
+  user claims) and `expires_in`; there is no refresh token - mint a new one
+  when the old expires.
+- `scope` narrows to the client's registered scopes; requesting anything else
+  is refused.
+- The receiving service validates the JWT against the JWKS (the `sub` is the
+  client, the token `aud` is the issuer) or calls
+  `POST /oauth/introspect` with its own credentials.
+- Scopes make the principal inspectable: keep `reports.read`-style names on
+  the client and check them upstream, the same way you would a user's.
