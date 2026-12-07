@@ -132,10 +132,36 @@ application layer** rather than stored in plaintext:
   (`mfa: passkey`).
 - Challenge state lives in server memory (single instance, 5 minutes, single use).
 
-### 2.7 New device/IP alerts
-- A previously unseen (user, IP) pair writes `auth.new_device` and sends an alert
-  email; without SMTP the alert only reaches the log and never blocks the
-  sign-in.
+### 2.7 Security alert mail
+- A catalogue (`notify::catalog`) maps audit actions to an email audience:
+  **the account** (its own credentials changed) or **the other
+  administrators** (the control plane changed). Settings -> Security alerts
+  (Access group) renders one switch per entry plus a master switch; a missing
+  `app_settings` row reads the catalogue's default, so an upgrade never
+  silently drops an alert.
+- A notification never fails the operation it describes: it is enqueued to the
+  outbox and retried with backoff. With no relay configured the outbox records
+  it and the log fallback prints the body.
+- Alerted to the account: new device/IP (`auth.new_device`), password change,
+  address change (the old address is told), TOTP enroll/disable, admin MFA
+  reset, recovery-code regeneration and use, passkey add/remove, authenticator
+  re-bind, API token creation, application authorisation, refresh-token reuse,
+  and account suspend/restore.
+- Alerted to the other administrators: administrator creation, issuer / HTTPS /
+  repeat-change policy edits, email relay and CAPTCHA edits and resets, runtime
+  policy edits, public sign-up and federation switches, sign-in allowlist
+  changes, account deletion, client secret rotation and deletion, SCIM token
+  rotation and revocation, and changes to the alert switches themselves.
+- Two properties are deliberate. The alert-switch notice **ignores the
+  switches** (a hijacker turns alerts off first; that notice must still
+  arrive) and, on a single-administrator instance where no peer exists, it goes
+  to the actor. A bulk suspend produces **one digest** to each administrator,
+  not one message per account.
+- Not mailed: sign-ins, failed sign-ins, MFA verifications, profile edits, user
+  and group detail, SCIM push traffic and per-entry directory-sync events — all
+  high volume, and each has a better surface (Overview, the Audit log, the run
+  summary). The exhaustiveness test (`tests/alert_catalog.rs`) requires every
+  action the source emits to be either catalogued or listed silent.
 - Sources are recorded in `login_devices` for later anomaly detection.
 
 ### 2.8 Sign-in allowlist (email domains)

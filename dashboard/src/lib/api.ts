@@ -780,6 +780,51 @@ export async function updateSignupSettings(enabled: boolean) {
   return parseJson<SignupSettings>(res);
 }
 
+// ── Security alerts ──────────────────────────────────────────────────────
+//
+// The event list is the server's catalogue (notify::catalog): the page renders
+// whatever it returns, so a new alert event needs no change here.
+
+export type AlertSwitch = {
+  key: string;
+  action: string;
+  /** `account` (the affected person) or `admins` (the other administrators). */
+  audience: "account" | "admins" | "actor";
+  label: string;
+  description: string;
+  /** What the switch reads on a fresh install (no stored row). */
+  default: boolean;
+  enabled: boolean;
+};
+
+export type AlertSettings = {
+  /** The master switch over every alert. */
+  enabled: boolean;
+  smtp_configured: boolean;
+  /** Who the administrator alerts would reach right now (empty = nobody). */
+  admin_recipients: string[];
+  alerts: AlertSwitch[];
+};
+
+export async function fetchAlertSettings() {
+  const res = await fetch("/api/v1/admin/settings/alerts", {
+    credentials: "include",
+  });
+  return parseJson<AlertSettings>(res);
+}
+
+export async function updateAlertSettings(
+  body: { enabled?: boolean; alerts?: { key: string; enabled: boolean }[] },
+) {
+  const res = await fetch("/api/v1/admin/settings/alerts", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(body),
+  });
+  return parseJson<AlertSettings>(res);
+}
+
 export async function resetUserMfa(id: string) {
   const res = await fetch(`/api/v1/admin/users/${id}/mfa/reset`, {
     method: "POST",

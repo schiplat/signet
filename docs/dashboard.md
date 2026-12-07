@@ -165,6 +165,12 @@ same pane:
   applies without a hard refresh. The product name is not editable here: it comes
   from the deployment (`SIGNET_BRAND_NAME`, default "Signet")
 - **Security**: the global **Require MFA for all users**
+- **Security alerts**: which security events send mail, split by recipient — the
+  account's own address (credential changes) and the other administrators (the
+  control plane) — plus a master switch. The list comes from the server's event
+  catalogue, so new events appear without a dashboard change. A warning appears
+  when no relay is configured (alerts would only reach the log) and when no
+  other active administrator exists (administrator alerts would reach nobody)
 - **Email domains**: the sign-in / provisioning domain allowlist (warns when saving
   would lock the acting administrator out)
 - **Public sign-up**: off by default. A single **Preflight** list shows every

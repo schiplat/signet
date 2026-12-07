@@ -473,15 +473,27 @@ async fn delete_client(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "client.delete",
             resource_type: "client",
-            resource_id: Some(existing.client_id),
+            resource_id: Some(existing.client_id.clone()),
             detail: json!({}),
             ip,
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "client_delete",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "Application deleted",
+            &actor.email,
+            &[("Client", existing.client_id.clone())],
+        ),
     )
     .await;
 
@@ -575,7 +587,7 @@ async fn rotate_secret(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "client.rotate_secret",
             resource_type: "client",
             resource_id: Some(client.client_id.clone()),
@@ -584,6 +596,18 @@ async fn rotate_secret(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "client_secret_rotate",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "Client secret rotated",
+            &actor.email,
+            &[("Client", client.client_id.clone())],
+        ),
     )
     .await;
 

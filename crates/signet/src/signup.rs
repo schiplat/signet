@@ -371,7 +371,7 @@ async fn patch_settings(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "settings.signup_update",
             resource_type: "settings",
             resource_id: Some(SETTING_KEY.into()),
@@ -386,6 +386,18 @@ async fn patch_settings(
             user_agent: user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "settings_signup",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "Public sign-up changed",
+            &actor.email,
+            &[("Enabled", body.enabled.to_string())],
+        ),
     )
     .await;
 

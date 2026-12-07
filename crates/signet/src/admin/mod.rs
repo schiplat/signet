@@ -119,7 +119,7 @@ async fn scim_generate_token(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "scim.token_rotate",
             resource_type: "scim",
             resource_id: None,
@@ -128,6 +128,14 @@ async fn scim_generate_token(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "scim_token_rotate",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action("SCIM token rotated", &actor.email, &[]),
     )
     .await;
 
@@ -160,7 +168,7 @@ async fn scim_revoke_token(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "scim.token_revoke",
             resource_type: "scim",
             resource_id: None,
@@ -169,6 +177,18 @@ async fn scim_revoke_token(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "scim_token_revoke",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "SCIM token revoked",
+            &actor.email,
+            &[("Disable claims released", released.to_string())],
+        ),
     )
     .await;
 
@@ -276,7 +296,7 @@ async fn create_api_token(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "api_token.create",
             resource_type: "api_token",
             resource_id: Some(id.to_string()),
@@ -285,6 +305,18 @@ async fn create_api_token(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+
+    // The plaintext token is shown once, to the actor. The account's address is
+    // told a standing credential now exists — that is the copy a hijacker
+    // cannot intercept.
+    crate::notify::dispatch(
+        &state,
+        "api_token_create",
+        Some(actor.id),
+        Some(actor.id),
+        crate::notify::events::api_token_created(&actor.email, name, &expires_at.to_rfc3339()),
     )
     .await;
 
@@ -1952,7 +1984,7 @@ async fn delete_user(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "user.delete",
             resource_type: "user",
             resource_id: Some(id.to_string()),
@@ -1961,6 +1993,21 @@ async fn delete_user(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "user_delete",
+        Some(id),
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "Account deleted",
+            &actor.email,
+            &[
+                ("Account", target.email.clone()),
+                ("Role", target.role.clone()),
+            ],
+        ),
     )
     .await;
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -2093,7 +2140,7 @@ async fn disable_user(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "user.disable",
             resource_type: "user",
             resource_id: Some(user.id.to_string()),
@@ -2102,6 +2149,28 @@ async fn disable_user(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    // The suspended person learns first; the other administrators learn too,
+    // because a suspension nobody ordered is an incident either way.
+    crate::notify::dispatch(
+        &state,
+        "account_disabled",
+        Some(user.id),
+        Some(actor.id),
+        crate::notify::events::account_disabled(&user.email),
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "account_disabled_admin",
+        Some(user.id),
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "Account suspended",
+            &actor.email,
+            &[("Account", user.email.clone())],
+        ),
     )
     .await;
     Ok(Json(PublicUser::from(user)))
@@ -2123,7 +2192,7 @@ async fn enable_user(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "user.enable",
             resource_type: "user",
             resource_id: Some(user.id.to_string()),
@@ -2132,6 +2201,26 @@ async fn enable_user(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "account_enabled",
+        Some(user.id),
+        Some(actor.id),
+        crate::notify::events::account_enabled(&user.email),
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "account_enabled_admin",
+        Some(user.id),
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "Account restored",
+            &actor.email,
+            &[("Account", user.email.clone())],
+        ),
     )
     .await;
     Ok(Json(PublicUser::from(user)))
@@ -2192,7 +2281,36 @@ async fn batch_disable_users(
         })
         .collect();
     let count = events.len() as i64;
+    // Addresses are collected before the events move into the recorder: the
+    // digest needs them, and the audit rows carry the same list in `detail`.
+    let emails: Vec<String> = disabled.iter().map(|(_, email)| email.clone()).collect();
     crate::audit::record_many(&state, events).await;
+
+    // One message per administrator, not one per account: a bulk disable of two
+    // hundred people is one incident, and two hundred mails would be the
+    // fastest way to make every later alert ignorable.
+    if !emails.is_empty() {
+        let digest = format!(
+            "{} account{} suspended in one action.\n\n{}\n\n\
+             If you did not expect this, review the administrators and the audit log immediately.",
+            count,
+            if count == 1 { " was" } else { "s were" },
+            emails.join("\n"),
+        );
+        for address in crate::notify::admin_peers(&state, &actor).await {
+            if let Err(e) = crate::outbox::enqueue_email(
+                &state,
+                &address,
+                "Signet: accounts suspended in bulk",
+                &digest,
+                true,
+            )
+            .await
+            {
+                tracing::warn!(error = %e, "bulk-disable digest enqueue failed");
+            }
+        }
+    }
 
     Ok(Json(serde_json::json!({ "disabled": count })))
 }

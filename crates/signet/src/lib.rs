@@ -19,6 +19,7 @@ pub mod maintenance;
 pub mod metrics;
 pub mod mfa;
 pub mod models;
+pub mod notify;
 pub mod oidc;
 pub mod otel;
 pub mod outbound;

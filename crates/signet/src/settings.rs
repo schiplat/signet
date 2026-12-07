@@ -262,6 +262,157 @@ pub fn router() -> Router<AppState> {
             "/admin/settings/server",
             get(get_server).patch(patch_server).delete(reset_server),
         )
+        .route(
+            "/admin/settings/alerts",
+            get(get_alerts).patch(patch_alerts),
+        )
+}
+
+/// `Some(["a","b"])` -> "a, b"; `None` (the reset-all form) -> "all".
+fn fields_label(requested: &Option<Vec<String>>) -> String {
+    match requested {
+        Some(fields) if !fields.is_empty() => fields.join(", "),
+        _ => "all".to_string(),
+    }
+}
+
+// --- Security alerts ---
+//
+// The catalogue lives in `crate::notify::catalog`; this handler is the socket
+// the dashboard turns it through, not a second statement of the event list.
+
+async fn get_alerts(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Json<Value>> {
+    let actor = crate::auth::current_user(&state, &headers).await?;
+    require_admin_role(&actor)?;
+    Ok(Json(crate::notify::settings_view(&state).await))
+}
+
+#[derive(Debug, Deserialize)]
+struct AlertSwitch {
+    key: String,
+    enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct AlertsPatch {
+    /// The master switch, when the caller included it.
+    enabled: Option<bool>,
+    /// Per-alert switches, keyed by `AlertSpec::key`.
+    alerts: Option<Vec<AlertSwitch>>,
+}
+
+async fn patch_alerts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    audit_ip: Option<Extension<AuditIp>>,
+    Json(body): Json<AlertsPatch>,
+) -> AppResult<Json<Value>> {
+    let actor = crate::auth::current_user(&state, &headers).await?;
+    require_admin_role(&actor)?;
+    let ip = crate::http::extract::audit_ip(audit_ip);
+
+    let before = crate::notify::settings_view(&state).await;
+    let changes: HashMap<String, bool> = body
+        .alerts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| (s.key, s.enabled))
+        .collect();
+    crate::notify::apply_settings(&state.pool, body.enabled, &changes).await?;
+    let after = crate::notify::settings_view(&state).await;
+
+    // Which switches actually moved, in the reader's terms.
+    let flipped: Vec<Value> = crate::notify::catalog::ALERTS
+        .iter()
+        .filter_map(|spec| {
+            let was = before["alerts"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|r| r["key"] == spec.key))
+                .and_then(|r| r["enabled"].as_bool())
+                .unwrap_or(spec.default_on);
+            let now = after["alerts"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|r| r["key"] == spec.key))
+                .and_then(|r| r["enabled"].as_bool())
+                .unwrap_or(spec.default_on);
+            (was != now)
+                .then(|| json!({ "key": spec.key, "label": spec.label, "was": was, "now": now }))
+        })
+        .collect();
+    let master_before = before["enabled"].as_bool().unwrap_or(true);
+    let master_after = after["enabled"].as_bool().unwrap_or(true);
+
+    record(
+        &state,
+        AuditEvent {
+            actor: Some(actor.clone()),
+            action: "settings.alerts_update",
+            resource_type: "settings",
+            resource_id: Some("alerts".into()),
+            detail: json!({
+                "enabled": { "before": master_before, "after": master_after },
+                "flipped": flipped,
+            }),
+            ip: ip.clone(),
+            user_agent: crate::http::extract::user_agent(&headers),
+            client_id: None,
+        },
+    )
+    .await;
+
+    // Deliberately NOT routed through the switches: this is the message that
+    // says the switches were touched. A hijacker with admin rights turns the
+    // alerts off first; if this notice respected the switch it would be the
+    // one message that never arrives. It goes to the other administrators, and
+    // to the actor when there are no others (a single-admin instance would
+    // otherwise get silence, which is the state this message exists to break).
+    let mut lines = Vec::new();
+    if master_before != master_after {
+        lines.push(format!(
+            "All security alerts were {}.",
+            if master_after { "enabled" } else { "disabled" }
+        ));
+    }
+    for row in &flipped {
+        let was = row["was"].as_bool().unwrap_or(false);
+        let now = row["now"].as_bool().unwrap_or(false);
+        lines.push(format!(
+            "{}: {} -> {}",
+            row["label"].as_str().unwrap_or("alert"),
+            if was { "on" } else { "off" },
+            if now { "on" } else { "off" },
+        ));
+    }
+    if !lines.is_empty() || master_before != master_after {
+        let body_text = format!(
+            "The security-alert settings of this Signet instance were changed by {}.
+
+{}
+
+             If this was not you, review the administrators and the audit log immediately.",
+            actor.email,
+            lines.join(
+                "
+"
+            ),
+        );
+        let peirs = crate::notify::admin_peers(&state, &actor).await;
+        for address in peirs {
+            if let Err(e) = crate::outbox::enqueue_email(
+                &state,
+                &address,
+                "Signet security-alert settings changed",
+                &body_text,
+                true,
+            )
+            .await
+            {
+                tracing::warn!(error = %e, "alert-settings notice enqueue failed");
+            }
+        }
+    }
+
+    Ok(Json(after))
 }
 
 /// `?fields=session_ttl_hours,lockout_minutes`, or no query for "all".
@@ -344,7 +495,7 @@ async fn reset_runtime(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "settings.runtime_reset",
             resource_type: "settings",
             resource_id: Some("runtime".into()),
@@ -358,6 +509,18 @@ async fn reset_runtime(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "settings_runtime_reset",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "Runtime policies reset",
+            &actor.email,
+            &[("Fields cleared", fields_label(&requested))],
+        ),
     )
     .await;
 
@@ -461,7 +624,7 @@ async fn patch_runtime(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "settings.runtime_update",
             resource_type: "settings",
             resource_id: Some("runtime".into()),
@@ -474,6 +637,18 @@ async fn patch_runtime(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "settings_runtime",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "Runtime policies changed",
+            &actor.email,
+            &[("Changed", changed.join(", "))],
+        ),
     )
     .await;
 
@@ -749,32 +924,59 @@ async fn patch_server(
         state.publish_issuer(effective.clone());
         state.publish_require_https(require_https_after);
 
+        // Named constants, not bare literals: the alert catalogue and the
+        // exhaustiveness scan both key off the identifier as much as the text.
+        const AUDIT_ISSUER_UPDATE: &str = "settings.issuer_update";
+        const AUDIT_HTTPS_POLICY: &str = "settings.https_policy";
+        const AUDIT_ISSUER_REPEAT_POLICY: &str = "settings.issuer_repeat_policy";
         let (action, detail) = match (&issuer_change, https_change) {
             (Some((old, new)), _) => (
-                "settings.issuer_update",
+                AUDIT_ISSUER_UPDATE,
                 json!({ "before": old, "after": new, "allow_repeat_changes": before.allow_repeat_changes, "require_https": require_https_after }),
             ),
             (None, true) => (
-                "settings.https_policy",
+                AUDIT_HTTPS_POLICY,
                 json!({ "enabled": require_https_after }),
             ),
             (None, false) => (
-                "settings.issuer_repeat_policy",
+                AUDIT_ISSUER_REPEAT_POLICY,
                 json!({ "allowed": body.allow_repeat_changes }),
+            ),
+        };
+        // The label and the catalogue key travel with the action: one of three
+        // switches moved, and the message says which.
+        let (label, alert_key) = match action {
+            AUDIT_ISSUER_UPDATE => ("Issuer changed", "settings_issuer"),
+            AUDIT_HTTPS_POLICY => ("HTTPS policy changed", "settings_https_policy"),
+            _ => (
+                "Issuer repeat-change policy changed",
+                "settings_issuer_repeat",
             ),
         };
         record(
             &state,
             AuditEvent {
-                actor: Some(actor),
+                actor: Some(actor.clone()),
                 action,
                 resource_type: "settings",
                 resource_id: Some("issuer".into()),
-                detail,
+                detail: detail.clone(),
                 ip,
                 user_agent: crate::http::extract::user_agent(&headers),
                 client_id: None,
             },
+        )
+        .await;
+        crate::notify::dispatch(
+            &state,
+            alert_key,
+            None,
+            Some(actor.id),
+            crate::notify::events::admin_action(
+                label,
+                &actor.email,
+                &[("Change", detail.to_string())],
+            ),
         )
         .await;
     }
@@ -1073,7 +1275,7 @@ async fn patch_smtp(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "settings.smtp_update",
             resource_type: "settings",
             resource_id: Some("smtp".into()),
@@ -1087,6 +1289,24 @@ async fn patch_smtp(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "settings_smtp",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "Email relay changed",
+            &actor.email,
+            &[(
+                "Relay",
+                after
+                    .as_ref()
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "none".into()),
+            )],
+        ),
     )
     .await;
 
@@ -1158,7 +1378,7 @@ async fn reset_smtp(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "settings.smtp_reset",
             resource_type: "settings",
             resource_id: Some("smtp".into()),
@@ -1172,6 +1392,18 @@ async fn reset_smtp(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "settings_smtp_reset",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "Email relay reset",
+            &actor.email,
+            &[("Fields cleared", fields_label(&requested))],
+        ),
     )
     .await;
 
@@ -1414,7 +1646,7 @@ async fn patch_captcha(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "settings.captcha_update",
             resource_type: "settings",
             resource_id: Some("captcha".into()),
@@ -1423,6 +1655,21 @@ async fn patch_captcha(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "settings_captcha",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "CAPTCHA settings changed",
+            &actor.email,
+            &[
+                ("Changed", changed.join(", ")),
+                ("Cleared", clear.join(", ")),
+            ],
+        ),
     )
     .await;
 
@@ -1485,7 +1732,7 @@ async fn reset_captcha(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "settings.captcha_reset",
             resource_type: "settings",
             resource_id: Some("captcha".into()),
@@ -1499,6 +1746,18 @@ async fn reset_captcha(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "settings_captcha_reset",
+        None,
+        Some(actor.id),
+        crate::notify::events::admin_action(
+            "CAPTCHA settings reset",
+            &actor.email,
+            &[("Fields cleared", fields_label(&requested))],
+        ),
     )
     .await;
 

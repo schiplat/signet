@@ -189,6 +189,31 @@ pub async fn admin_create(
         .await
         .map_err(|e| anyhow::anyhow!("writing the audit row failed: {e}"))?;
         tx.commit().await?;
+
+        // The other administrators learn a new one exists. Not routed through
+        // the request path's `dispatch` because the command has no AppState;
+        // the switches and recipients are the same, and the relay is the one
+        // the instance already has.
+        match crate::crypto::encryption::load_or_generate_key(&cfg.encryption_key_path) {
+            Ok(key) => {
+                let encryptor = crate::crypto::encryption::Encryptor::new(&key);
+                crate::notify::dispatch_cli(
+                    pool,
+                    &encryptor,
+                    "admin_create",
+                    "cli",
+                    crate::notify::events::admin_action(
+                        "Administrator created from the command line",
+                        "the command line",
+                        &[("Administrator", email.clone())],
+                    ),
+                )
+                .await;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "could not open the encryption key; admin.create alert skipped");
+            }
+        }
     }
 
     // The one-time link. The account has no usable password until it is used:

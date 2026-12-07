@@ -99,6 +99,34 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
 - **`sync run --force`** overrides the directory-sync mass-disable circuit
   breakers, deliberately; dashboard triggers never set it.
 
+### Added
+
+- **Security-alert email, catalogue-driven and configurable.** A single
+  catalogue (`notify::catalog`) maps audit actions to a recipient audience and
+  a default; Settings -> Security alerts renders one switch per entry from the
+  server's list, plus a master switch, so a new event needs no dashboard
+  change. Alerts go through the durable outbox and never fail the operation
+  they describe.
+  - To the account: new device/IP, password change, address change (the old
+    address is told), TOTP enroll/disable, admin MFA reset, recovery-code
+    regeneration and use, passkey add/remove, authenticator re-bind, API token
+    creation, application authorisation, refresh-token reuse, account
+    suspend/restore.
+  - To the other administrators: administrator creation, issuer and HTTPS
+    policy, email relay, CAPTCHA, runtime policy, public sign-up, federation,
+    sign-in allowlist, account deletion, client secret rotation/deletion, SCIM
+    token rotation/revocation, and changes to the alert switches themselves.
+  - The alert-switch notice deliberately ignores the switches (it reports
+    them) and falls back to the actor on a single-administrator instance; a
+    bulk suspend sends one digest per administrator, not one per account.
+  - Routine traffic (sign-ins, failures, MFA verifications, profile edits, SCIM
+    push, per-entry sync events) stays silent by explicit classification: a
+    test requires every audit action in the source to be either catalogued or
+    listed silent.
+- **`oauth.consent_grant` is audited.** Granting an application access to an
+  account wrote no audit row (only revocation did); it now records the client,
+  the scopes and whether the grant widened, and alerts the account when it did.
+
 ### Removed
 
 - **The product name is no longer configurable in the dashboard.** Settings →

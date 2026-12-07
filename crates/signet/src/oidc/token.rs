@@ -513,6 +513,57 @@ async fn revoke_family_on_reuse(
         },
     )
     .await;
+    // Both parties hear about a replay: the account (its token was stolen)
+    // and the other administrators (a replay usually means one side is
+    // compromised, and the holder of that side is often an operator).
+    let account: Option<(String,)> = sqlx::query_as("SELECT email FROM users WHERE id = $1")
+        .bind(row.user_id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+    if let Some((email,)) = account {
+        crate::notify::dispatch(
+            state,
+            "refresh_reuse",
+            Some(row.user_id),
+            None,
+            crate::notify::composer::Email::new(
+                "Signet: refresh token reuse detected",
+                crate::notify::catalog::Audience::Account,
+            )
+            .lead(
+                "A refresh token of your account was used after it had already been replaced.                  That is the signature of a stolen token, so the whole token family was revoked.",
+            )
+            .fact("Account", &email)
+            .fact("Application", &client.client_id)
+            .fact("Revoked tokens", revoked.to_string())
+            .fact("When", crate::notify::composer::now_line())
+            .advice(
+                "Sign in again. If you do not recognise the activity, change your password.",
+            ),
+        )
+        .await;
+        crate::notify::dispatch_many(
+            state,
+            "refresh_reuse_admin",
+            &[Some(row.user_id)],
+            None,
+            |_| {
+                crate::notify::composer::Email::new(
+                    "Signet: refresh token reuse detected",
+                    crate::notify::catalog::Audience::AdminsExceptActor,
+                )
+                .lead("A refresh token was replayed; the token family was revoked.")
+                .fact("Account", &email)
+                .fact("Application", &client.client_id)
+                .fact("Revoked tokens", revoked.to_string())
+                .fact("Reason", reason)
+                .fact("When", crate::notify::composer::now_line())
+            },
+        )
+        .await;
+    }
     AppError::oauth("invalid_grant", "refresh_token expired or revoked")
 }
 

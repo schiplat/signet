@@ -735,6 +735,14 @@ async fn verify_mfa(
                 },
             )
             .await;
+            crate::notify::dispatch(
+                &state,
+                "mfa_recovery_use",
+                Some(user.id),
+                Some(user.id),
+                crate::notify::events::recovery_used(&user.email, ip.as_deref()),
+            )
+            .await;
         }
         _ => return Err(AppError::bad_request("method must be totp or recovery")),
     }
@@ -854,6 +862,14 @@ async fn enroll_confirm_challenge(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: client_id.clone(),
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "mfa_enroll",
+        Some(user.id),
+        Some(user.id),
+        crate::notify::events::mfa_enrolled(&user.email, "TOTP authenticator"),
     )
     .await;
 
@@ -1021,6 +1037,14 @@ async fn enroll_confirm_session(
         },
     )
     .await;
+    crate::notify::dispatch(
+        &state,
+        "mfa_enroll",
+        Some(user.id),
+        Some(user.id),
+        crate::notify::events::mfa_enrolled(&user.email, "TOTP authenticator"),
+    )
+    .await;
 
     Ok((
         jar.add(clear_mfa_cookie(state.cookie_secure())),
@@ -1060,7 +1084,7 @@ async fn regenerate_recovery(
     record(
         &state,
         AuditEvent {
-            actor: Some(user),
+            actor: Some(user.clone()),
             action: "mfa.recovery_regen",
             resource_type: "user",
             resource_id: None,
@@ -1069,6 +1093,14 @@ async fn regenerate_recovery(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "mfa_recovery_regen",
+        Some(user.id),
+        Some(user.id),
+        crate::notify::events::recovery_regenerated(&user.email),
     )
     .await;
     Ok(Json(json!({ "recovery_codes": codes })))
@@ -1118,6 +1150,14 @@ async fn disable_mfa(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "mfa_disable",
+        Some(user.id),
+        Some(user.id),
+        crate::notify::events::mfa_disabled(&user.email, "TOTP authenticator"),
     )
     .await;
     Ok(Json(json!({ "ok": true, "user": PublicUser::from(user) })))
@@ -1245,7 +1285,7 @@ async fn admin_reset_mfa(
     record(
         &state,
         AuditEvent {
-            actor: Some(actor),
+            actor: Some(actor.clone()),
             action: "mfa.reset",
             resource_type: "user",
             resource_id: Some(id.to_string()),
@@ -1254,6 +1294,14 @@ async fn admin_reset_mfa(
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,
         },
+    )
+    .await;
+    crate::notify::dispatch(
+        &state,
+        "mfa_reset",
+        Some(id),
+        Some(actor.id),
+        crate::notify::events::mfa_reset_by_admin(&target.email, &actor.email),
     )
     .await;
     Ok(Json(json!({ "ok": true })))
