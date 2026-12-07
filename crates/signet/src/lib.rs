@@ -13,6 +13,7 @@ pub mod directory;
 pub mod email;
 pub mod error;
 pub mod federation;
+pub mod forward_auth;
 pub mod groups;
 pub mod http;
 pub mod maintenance;
@@ -51,6 +52,10 @@ use std::sync::Arc;
 pub const API_PREFIX: &str = "/api/v1";
 
 pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
+    // Boot-time: the session cookie's Domain attribute. Everything downstream
+    // (issuance AND clearing) reads the same value via the session module's
+    // setter, so logout keeps matching what login wrote.
+    crate::auth::session::set_cookie_domain(cfg.session_cookie_domain.as_deref());
     let state = build_state(cfg).await?;
 
     // Server startup only (the CLI and tests want build_state without policy):
@@ -146,6 +151,7 @@ pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
         .merge(directory::api::router())
         .merge(directory::conflicts::router())
         .merge(notify::api::router())
+        .merge(forward_auth::router())
         .merge(admission::router())
         .merge(settings::router())
         .merge(signup::router())
@@ -237,6 +243,7 @@ pub async fn build_state(cfg: Config) -> anyhow::Result<AppState> {
     let encryption_key = crypto::encryption::load_or_generate_key(&cfg.encryption_key_path)?;
     let encryptor = crypto::encryption::Encryptor::new(&encryption_key);
     let client_secret_key = Arc::new(crypto::encryption::client_secret_key(&encryption_key));
+    let forward_auth_key = Arc::new(crypto::encryption::forward_auth_key(&encryption_key));
     // One-way move of webhook secrets out of the legacy plaintext column.
     // Deliberately fatal: carrying on would leave `secret_enc` NULL and
     // silently downgrade webhook deliveries to unsigned.
@@ -259,6 +266,7 @@ pub async fn build_state(cfg: Config) -> anyhow::Result<AppState> {
         keys: Arc::new(arc_swap::ArcSwap::from_pointee(keys)),
         encryptor: Arc::new(encryptor),
         client_secret_key,
+        forward_auth_key,
         rate_limiter: Arc::new(http::ratelimit::RateLimiter::new(rate_limit_per_minute)),
         webauthn: Arc::new(webauthn),
         passkey_challenges: auth::passkey::new_store(),

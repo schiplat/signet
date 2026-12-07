@@ -29,6 +29,15 @@ pub struct Config {
     /// issuer so a dashboard change from http to https secures cookies without
     /// a restart.
     pub cookie_secure_forced: bool,
+    /// `SIGNET_SESSION_COOKIE_DOMAIN` — the `Domain` attribute written on the
+    /// session cookie (lowercase, leading dot stripped). Empty (the default)
+    /// keeps the cookie host-only, which is the historic behaviour. Setting it
+    /// to the deployment's parent domain (e.g. `corp.example` when Signet
+    /// lives on `sso.corp.example`) is what makes forward-auth possible: the
+    /// browser must carry the session cookie to protected sibling hosts so
+    /// their auth_request/ForwardAuth lookups can see it. Read the decision at
+    /// cookie-build time via [`crate::auth::session`]'s boot-time setter.
+    pub session_cookie_domain: Option<String>,
     /// Deployment opt-in letting outbound HTTP reach private/loopback/link-local
     /// addresses, for webhook receivers that live on a trusted intranet. Off by
     /// default: the server would otherwise be an SSRF proxy into its own network.
@@ -160,6 +169,10 @@ impl Config {
             issuer,
             issuer_from_env,
             cookie_secure_forced,
+            session_cookie_domain: env::var("SIGNET_SESSION_COOKIE_DOMAIN")
+                .ok()
+                .map(|v| v.trim().trim_start_matches('.').to_ascii_lowercase())
+                .filter(|v| !v.is_empty()),
             outbound_allow_private,
             jwt_private_key_path,
             jwt_retired_key_dir,

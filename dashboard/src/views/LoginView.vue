@@ -6,6 +6,7 @@ import UiButton from "@/components/ui/UiButton.vue";
 import SsoProviderIcon from "@/components/ui/SsoProviderIcon.vue";
 import { useQrDataUrl } from "@/composables/useQrDataUrl";
 import {
+  checkForwardRd,
   fetchEnabledSsoProviders,
   fetchSignupStatus,
   loginChangePassword,
@@ -92,8 +93,29 @@ function oauthReturnTo(): string | undefined {
   return safeOAuthReturn(raw) || undefined;
 }
 
+// Forward-auth bounce: the signed rd from the proxy verification step. The
+// server re-validates the signature (so a hand-edited URL cannot become an
+// open redirect), and the browser navigates cross-origin to the protected
+// service - which router.replace cannot do.
+async function forwardAuthDestination(): Promise<string | null> {
+  const rd = typeof route.query.forward_rd === "string" ? route.query.forward_rd : "";
+  const exp = typeof route.query.forward_exp === "string" ? route.query.forward_exp : "";
+  const sig = typeof route.query.forward_sig === "string" ? route.query.forward_sig : "";
+  if (!rd || !exp || !sig) return null;
+  try {
+    return await checkForwardRd(rd, exp, sig);
+  } catch {
+    return null;
+  }
+}
+
 async function finishWithUser(user: PublicUser) {
   auth.completeLogin(user);
+  const forward = await forwardAuthDestination();
+  if (forward) {
+    window.location.href = forward;
+    return;
+  }
   const raw = typeof route.query.return_to === "string" ? route.query.return_to : "";
   const oauthReturn = safeOAuthReturn(raw);
   if (oauthReturn) {

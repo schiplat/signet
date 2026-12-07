@@ -60,6 +60,18 @@ pub fn client_secret_key(app_key: &[u8; 32]) -> [u8; 32] {
     key
 }
 
+/// Derives the forward-auth bounce-signature key from the application key.
+///
+/// Same shape as [`client_secret_key`], its own label: the two purposes must
+/// not share key material, or a signature valid for one check would be a
+/// signature for the other.
+pub fn forward_auth_key(app_key: &[u8; 32]) -> [u8; 32] {
+    let digest = Sha256::digest([b"signet/forward-auth/v1".as_slice(), app_key].concat());
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&digest);
+    key
+}
+
 /// Loads a 32-byte key from `path` (hex-encoded), generating and persisting a
 /// fresh one on first use — mirroring the JWT key bootstrap behavior.
 pub fn load_or_generate_key(path: &Path) -> Result<[u8; 32]> {

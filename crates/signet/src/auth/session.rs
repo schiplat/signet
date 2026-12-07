@@ -306,6 +306,39 @@ pub async fn user_from_api_token(pool: &PgPool, token: &str) -> AppResult<Option
     Ok(user)
 }
 
+/// The `Domain` attribute configured for the session cookie, set once at boot
+/// from `SIGNET_SESSION_COOKIE_DOMAIN` (see [`crate::config::Config`]).
+///
+/// A `static` rather than a parameter because the cookie builders are called
+/// from a dozen issuance sites and the attribute is a deployment-level,
+/// boot-time decision — threading it through every signature would add noise
+/// without adding a choice.
+static COOKIE_DOMAIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Sets the cookie domain at boot. Called from `build_app` with the parsed
+/// config value (already lowercased, leading dot stripped).
+pub fn set_cookie_domain(domain: Option<&str>) {
+    if let Some(domain) = domain.map(str::trim).filter(|d| !d.is_empty()) {
+        let _ = COOKIE_DOMAIN.set(domain.to_string());
+    }
+}
+
+/// The configured cookie domain, if any.
+pub fn cookie_domain() -> Option<&'static str> {
+    COOKIE_DOMAIN.get().map(String::as_str)
+}
+
+/// Applies the domain attribute to a cookie under construction. Clearing a
+/// domain cookie needs the SAME attribute, or the browser stores a new
+/// host-only cookie instead of deleting the domain one — logout would
+/// silently stop working.
+fn with_domain(mut cookie: Cookie<'static>) -> Cookie<'static> {
+    if let Some(domain) = cookie_domain() {
+        cookie.set_domain(domain.to_string());
+    }
+    cookie
+}
+
 pub fn session_cookie(token: &str, secure: bool, ttl_hours: i64) -> Cookie<'static> {
     let mut cookie = Cookie::build((SESSION_COOKIE, token.to_string()))
         .path("/")
@@ -316,7 +349,7 @@ pub fn session_cookie(token: &str, secure: bool, ttl_hours: i64) -> Cookie<'stat
     if secure {
         cookie.set_secure(true);
     }
-    cookie
+    with_domain(cookie)
 }
 
 pub fn clear_session_cookie(secure: bool) -> Cookie<'static> {
@@ -329,7 +362,7 @@ pub fn clear_session_cookie(secure: bool) -> Cookie<'static> {
     if secure {
         cookie.set_secure(true);
     }
-    cookie
+    with_domain(cookie)
 }
 
 pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {

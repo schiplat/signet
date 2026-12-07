@@ -819,6 +819,15 @@ export async function probeDirectorySource(code: string) {
   return parseJson<{ source: string; found: boolean; entry: Record<string, unknown> | null }>(res);
 }
 
+/** Checks the forward-auth bounce signature; 200 means "navigate to rd". */
+export async function checkForwardRd(rd: string, exp: string, sig: string) {
+  const q = new URLSearchParams({ rd, exp, sig });
+  const res = await fetch(`/api/v1/verify/rd?${q}`, { credentials: "include" });
+  if (!res.ok) return null;
+  const body = await parseJson<{ ok: boolean; rd: string }>(res);
+  return body.ok ? body.rd : null;
+}
+
 /** One in-app notification (the bell in the top bar). */
 export type AppNotification = {
   id: string;
