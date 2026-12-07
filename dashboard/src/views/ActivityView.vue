@@ -36,7 +36,10 @@ const activeTab = ref<"status" | "feed">("status");
 // The credential rows open the dialogs the avatar menu owns, via TopNav's
 // listener - the dialogs stay in one place and every view can reach them.
 function openSecurity(target: "password" | "passkeys" | "sessions" | "apps") {
-  window.dispatchEvent(new CustomEvent("signet:open-security", { detail: target }));
+  // Dispatched on `document`, where TopNav listens: an event dispatched on
+  // `window` has a propagation path of Window alone, and document listeners
+  // never see it - which is exactly why these rows did nothing.
+  document.dispatchEvent(new CustomEvent("signet:open-security", { detail: target }));
 }
 
 const loading = ref(true);
