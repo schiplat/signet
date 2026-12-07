@@ -112,6 +112,22 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
   editing the tree no longer write the same array blindly; the directory
   sync preserves SCIM-owned group ids when it rewrites the column, and every
   membership reader (claim, counts, listings, deletes) sees the union.
+- **Per-webhook event subscription.** A webhook can now carry an `events`
+  list (`POST` sets it, `PATCH /admin/webhooks/{id}` changes it); empty keeps
+  the old all-events behaviour, so existing receivers change nothing. Unknown
+  action names are refused by name. `webhook.update` is audited (and alerts,
+  off by default).
+- **Public OAuth clients** (RFC 8252): a client can register as
+  `client_type: public` - self-service (`client_type: spa`), admin-created, or
+  RFC 7591 dynamic registration with `token_endpoint_auth_method: none`. A
+  public client authenticates as "none" at the token endpoint (mandatory PKCE
+  was already universal), carries the sentinel secret hash in the NOT NULL
+  column, and secret rotation is refused for it. The registration response
+  omits `client_secret` and declares `token_endpoint_auth_method: none`.
+- **In-app notification history** on My security: the full alert list with
+  paging, unread count and mark-all-read, matching the bell's data. In-app
+  notifications now follow the audit retention window (read ones always, old
+  unread ones past it), so the table does not grow forever.
 - **Mapping probe.** `POST /admin/directory/sources/{code}/probe` fetches one
   live entry through the same connector a sync uses and returns it
   normalized - the fields a run would read - so the mapping page can be

@@ -85,13 +85,19 @@ pub async fn token(
 ) -> AppResult<axum::response::Response> {
     let (client_id, client_secret) = resolve_client_credentials(&headers, &form)?;
     let client = load_client(&state, &client_id).await?;
-    if !crate::auth::client_secret::verify(
-        &state,
-        &client.client_id,
-        &client_secret,
-        &client.client_secret_hash,
-    )
-    .await?
+    // A public client (RFC 8252: SPA, native app) authenticates as "none" -
+    // it cannot hold a secret, so the mandatory PKCE exchange IS the proof.
+    // A secret it does send is ignored rather than rejected: clients drift,
+    // and failing a working SPA because its bundle still carries a retired
+    // placeholder secret helps nobody.
+    if client.client_type != "public"
+        && !crate::auth::client_secret::verify(
+            &state,
+            &client.client_id,
+            &client_secret,
+            &client.client_secret_hash,
+        )
+        .await?
     {
         return Err(AppError::oauth_unauthorized(
             "invalid_client",
@@ -179,7 +185,7 @@ pub(crate) fn resolve_client_credentials_parts(
 pub(crate) async fn load_client(state: &AppState, client_id: &str) -> AppResult<ClientApp> {
     sqlx::query_as::<_, ClientApp>(
         r#"
-        SELECT id, client_id, client_secret_hash, redirect_uris, post_logout_redirect_uris,
+        SELECT id, client_id, client_secret_hash, client_type, redirect_uris, post_logout_redirect_uris,
                grant_types, extra_claims, backchannel_logout_uri, pkce_required, scopes, enabled,
                ip_allowlist_enabled, allowed_cidrs
         FROM client_apps

@@ -50,7 +50,7 @@ yet and are listed here so no page promises them:
 | SMS-verified phone binding | `phone` is unverified contact information; binding needs an SMS gateway plus sending rate limits and replay protection |
 | SCIM groups in `directory_groups`: dashboard tree membership editing | SCIM membership rides `directory_groups` and shows in counts and the claim, but the tree's member editor writes the local column for SCIM-owned groups; removing a SCIM member from the tree clears it from either column |
 | Upstream sample probe: raw-attribute view | The probe returns the normalized entry (what a run reads); the raw upstream attribute document still comes from a paste |
-| Front-end security-audit follow-ups | The dashboard's rendering paths have not had a dedicated security audit; XSS-surface review is tracked with the crypto audit below |
+| Webhook receiver management | Subscription is set at creation and via `PATCH /admin/webhooks/{id}`; a full webhook edit form (URL/kind rotation in place) is not built |
 
 Deliberately out of scope: SAML, DingTalk/WeCom connectors, horizontal scaling
 with multiple active instances, and hierarchical department-prefix matching.

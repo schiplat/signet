@@ -557,8 +557,9 @@ counter is updated after a successful sign-in.
 
 | Method/path | Auth | Notes |
 |-----------|------|------|
-| `GET /api/v1/admin/webhooks` | admin | List webhooks (with `kind`, `secret_set`) |
-| `POST /api/v1/admin/webhooks` | admin | body `{ url, secret?, kind? }`; `kind` is `generic` (default) or `feishu` |
+| `GET /api/v1/admin/webhooks` | admin | List webhooks (with `kind`, `secret_set`, `events`) |
+| `POST /api/v1/admin/webhooks` | admin | body `{ url, secret?, kind?, events? }`; `kind` is `generic` (default) or `feishu`; `events` is the subscribed audit-action list (empty/absent = all) |
+| `PATCH /api/v1/admin/webhooks/{id}` | admin | body `{ events? }`: replace the subscription (empty/absent = all) |
 | `DELETE /api/v1/admin/webhooks/{id}` | admin | Delete |
 | `GET /api/v1/admin/webhooks/{id}/deliveries` | admin | The latest 50 delivery results |
 

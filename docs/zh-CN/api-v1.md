@@ -412,8 +412,9 @@ SMTP 中继与 CAPTCHA，否则 PATCH 返回 409；请求路径每次都会复�
 
 | 方法/路径 | 认证 | 说明 |
 |-----------|------|------|
-| `GET /api/v1/admin/webhooks` | admin | 列出 webhook（含 `kind`、`secret_set`） |
-| `POST /api/v1/admin/webhooks` | admin | body `{ url, secret?, kind? }`，`kind` 为 `generic`（默认）或 `feishu` |
+| `GET /api/v1/admin/webhooks` | admin | 列出 webhook（含 `kind`、`secret_set`、`events`） |
+| `POST /api/v1/admin/webhooks` | admin | body `{ url, secret?, kind?, events? }`；`kind` 为 `generic`（默认）或 `feishu`；`events` 为订阅的审计动作列表（空/缺省 = 全部） |
+| `PATCH /api/v1/admin/webhooks/{id}` | admin | body `{ events? }`：替换订阅（空/缺省 = 全部） |
 | `DELETE /api/v1/admin/webhooks/{id}` | admin | 删除 |
 | `GET /api/v1/admin/webhooks/{id}/deliveries` | admin | 最近 50 条投递结果 |
 

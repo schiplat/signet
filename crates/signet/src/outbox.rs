@@ -34,11 +34,17 @@ const POLL: Duration = Duration::from_secs(10);
 
 /// One webhook delivery, enqueued durably.
 pub async fn enqueue_webhook(state: &AppState, event_id: Uuid, payload: &Value) -> Result<()> {
-    let rows: Vec<(Uuid,)> =
-        sqlx::query_as("SELECT id FROM webhooks WHERE enabled AND kind IS NOT NULL")
-            .fetch_all(&state.pool)
-            .await
-            .unwrap_or_default();
+    // Only webhooks subscribed to this action - or to everything (an empty
+    // `events` array is the pre-subscription behaviour, and what existing
+    // rows read as).
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM webhooks WHERE enabled AND kind IS NOT NULL \
+         AND (events = '{}' OR $1::text = ANY(events))",
+    )
+    .bind(payload.get("action").and_then(|a| a.as_str()).unwrap_or(""))
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
     if rows.is_empty() {
         return Ok(());
     }

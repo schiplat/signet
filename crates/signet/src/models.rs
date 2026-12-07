@@ -466,6 +466,11 @@ pub struct ClientApp {
     pub id: Uuid,
     pub client_id: String,
     pub client_secret_hash: String,
+    /// `confidential` authenticates with its secret at the token endpoint;
+    /// `public` authenticates as "none" and relies on mandatory PKCE (RFC
+    /// 8252). The sentinel secret hash a public client carries is never
+    /// verified.
+    pub client_type: String,
     pub redirect_uris: Vec<String>,
     pub post_logout_redirect_uris: Vec<String>,
     pub grant_types: Vec<String>,

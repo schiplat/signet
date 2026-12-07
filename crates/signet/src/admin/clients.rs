@@ -16,7 +16,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 const CLIENT_RETURNING: &str = r#"
-    id, client_id, client_name, redirect_uris, post_logout_redirect_uris,
+    id, client_id, client_type, client_name, redirect_uris, post_logout_redirect_uris,
     grant_types, extra_claims, backchannel_logout_uri, scopes, enabled,
     ip_allowlist_enabled, allowed_cidrs, created_at, updated_at, owner_id
 "#;
@@ -27,7 +27,7 @@ const CLIENT_RETURNING: &str = r#"
 /// NULL `owner_email` and [`with_owner_email`] fills it in. The list query is
 /// the one place the owner address comes straight out of SQL.
 const CLIENT_LIST_COLUMNS: &str = r#"
-    c.id, c.client_id, c.client_name, c.redirect_uris, c.post_logout_redirect_uris,
+    c.id, c.client_id, c.client_type, c.client_name, c.redirect_uris, c.post_logout_redirect_uris,
     c.grant_types, c.extra_claims, c.backchannel_logout_uri, c.scopes, c.enabled,
     c.ip_allowlist_enabled, c.allowed_cidrs, c.created_at, c.updated_at,
     c.owner_id, u.email AS owner_email
@@ -53,6 +53,8 @@ pub fn router() -> Router<AppState> {
 pub struct AdminClient {
     pub id: Uuid,
     pub client_id: String,
+    /// `confidential` or `public`; a public client has no secret.
+    pub client_type: String,
     /// Display name; `''` for clients that predate self-service registration
     /// or were created without one — the dashboard falls back to client_id.
     pub client_name: String,
@@ -87,6 +89,10 @@ struct ClientCreated {
 struct CreateClientBody {
     client_id: String,
     client_secret: Option<String>,
+    /// `confidential` (default) or `public`. A public client authenticates
+    /// with PKCE alone; any secret supplied is ignored, and rotation is
+    /// refused.
+    client_type: Option<String>,
     redirect_uris: Vec<String>,
     post_logout_redirect_uris: Option<Vec<String>>,
     scopes: Option<Vec<String>>,
@@ -180,38 +186,59 @@ async fn create_client(
         ));
     }
 
-    let plaintext = match body.client_secret {
-        Some(s) if !s.trim().is_empty() => {
-            if s.len() < 16 {
-                return Err(AppError::bad_request(
-                    "client_secret must be at least 16 characters",
-                ));
-            }
-            s
+    let client_type = match body.client_type.as_deref().map(str::trim) {
+        Some("public") => "public",
+        Some("") | None | Some("confidential") => "confidential",
+        Some(other) => {
+            return Err(AppError::bad_request(format!(
+                "client_type must be 'confidential' or 'public', got `{other}`"
+            )))
         }
-        _ => prefixed_token("sgn_cs", 32),
     };
-    let secret_hash = crate::auth::client_secret::digest(&state.client_secret_key, &plaintext);
+    // A public client cannot hold a secret: the sentinel hash of an empty
+    // string sits in the NOT NULL column and is never verified (see the token
+    // endpoint), and rotation is refused for it.
+    let (plaintext, secret_hash) = if client_type == "public" {
+        (
+            String::new(),
+            crate::auth::client_secret::digest(&state.client_secret_key, ""),
+        )
+    } else {
+        let plaintext = match body.client_secret {
+            Some(s) if !s.trim().is_empty() => {
+                if s.len() < 16 {
+                    return Err(AppError::bad_request(
+                        "client_secret must be at least 16 characters",
+                    ));
+                }
+                s
+            }
+            _ => prefixed_token("sgn_cs", 32),
+        };
+        let hash = crate::auth::client_secret::digest(&state.client_secret_key, &plaintext);
+        (plaintext, hash)
+    };
     let id = Uuid::new_v4();
 
     let mut client = sqlx::query_as::<_, AdminClient>(&format!(
         r#"
         INSERT INTO client_apps (
-            id, client_id, client_secret_hash, redirect_uris, post_logout_redirect_uris,
+            id, client_id, client_type, client_secret_hash, redirect_uris, post_logout_redirect_uris,
             grant_types, extra_claims, backchannel_logout_uri, scopes, enabled,
             ip_allowlist_enabled, allowed_cidrs
         )
         VALUES (
-            $1, $2, $3, $4, $5,
-            $6, $7, $8, $9, TRUE,
-            $10, $11
+            $1, $2, $3, $4, $5, $6,
+            $7, $8, $9, $10, TRUE,
+            $11, $12
         )
         RETURNING {CLIENT_RETURNING}
         "#
     ))
     .bind(id)
     .bind(&client_id)
-    .bind(secret_hash)
+    .bind(client_type)
+    .bind(&secret_hash)
     .bind(&redirect_uris)
     .bind(&post_logout)
     .bind(&grant_types)
@@ -567,6 +594,19 @@ async fn rotate_secret(
     // primitive, so administrator-only.
     let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
+    // A public client has no secret to rotate: writing one would suggest the
+    // token endpoint checks it, and for this client type it does not.
+    let current_type: String =
+        sqlx::query_scalar("SELECT client_type FROM client_apps WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("client not found".into()))?;
+    if current_type == "public" {
+        return Err(AppError::bad_request(
+            "a public client authenticates with PKCE alone and has no secret to rotate",
+        ));
+    }
     let plaintext = prefixed_token("sgn_cs", 32);
     let secret_hash = crate::auth::client_secret::digest(&state.client_secret_key, &plaintext);
 

@@ -525,6 +525,7 @@ pub const SILENT_ACTIONS: &[&str] = &[
     // Administrator-side provider configuration.
     "admin.sso_provider.create",
     "webhook.create",
+    "webhook.update",
     "webhook.delete",
     "admin.sso_provider.update",
     "admin.sso_provider.delete",
