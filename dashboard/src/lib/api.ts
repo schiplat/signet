@@ -808,6 +808,37 @@ export type AlertSettings = {
   alerts: AlertSwitch[];
 };
 
+/** One in-app notification (the bell in the top bar). */
+export type AppNotification = {
+  id: string;
+  alert_key: string;
+  subject: string;
+  body: string;
+  created_at: string;
+  read: boolean;
+};
+
+export async function fetchMyNotifications(params?: { unread?: boolean; page_size?: number }) {
+  const q = new URLSearchParams();
+  if (params?.unread) q.set("unread", "true");
+  if (params?.page_size) q.set("page_size", String(params.page_size));
+  const qs = q.toString();
+  const res = await fetch(`/api/v1/me/notifications${qs ? `?${qs}` : ""}`, {
+    credentials: "include",
+  });
+  return parseJson<{ items: AppNotification[]; unread: number; total: number }>(res);
+}
+
+export async function markNotificationsRead(body: { ids?: string[]; all?: boolean }) {
+  const res = await fetch("/api/v1/me/notifications", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(body),
+  });
+  return parseJson<{ ok: boolean; unread: number }>(res);
+}
+
 /** `GET /me/alerts` — the caller's own account alert preferences. */
 export async function fetchMyAlertSettings() {
   const res = await fetch("/api/v1/me/alerts", { credentials: "include" });

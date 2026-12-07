@@ -2326,10 +2326,23 @@ async fn batch_disable_users(
             if count == 1 { " was" } else { "s were" },
             list,
         );
-        for address in crate::notify::admin_peers(&state, &actor).await {
+        for r in crate::notify::admin_peers(&state, &actor).await {
+            if let Err(e) = sqlx::query(
+                "INSERT INTO user_notifications (id, user_id, alert_key, subject, body) \
+                 VALUES ($1, $2, 'account_disabled_admin', $3, $4)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(r.user_id)
+            .bind("Signet: accounts suspended in bulk")
+            .bind(&digest)
+            .execute(&state.pool)
+            .await
+            {
+                tracing::warn!(error = %e, "bulk-disable in-app digest insert failed");
+            }
             if let Err(e) = crate::outbox::enqueue_email(
                 &state,
-                &address,
+                &r.email,
                 "Signet: accounts suspended in bulk",
                 &digest,
                 true,

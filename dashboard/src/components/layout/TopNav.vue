@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AppWindow, ChevronDown, Download, Fingerprint, KeyRound, Laptop, Link2, LogOut, PanelLeft, Shield, User } from "@lucide/vue";
+import { AppWindow, Bell, ChevronDown, Download, Fingerprint, KeyRound, Laptop, Link2, LogOut, PanelLeft, Shield, User } from "@lucide/vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import UiButton from "@/components/ui/UiButton.vue";
@@ -34,6 +34,7 @@ import {
   type SsoProviderType,
 } from "@/lib/api";
 import { enrollPasskey } from "@/composables/usePasskeys";
+import { fetchMyNotifications, markNotificationsRead, type AppNotification } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth";
 import { useUiStore } from "@/stores/ui";
 
@@ -52,6 +53,68 @@ const displayInitial = computed(() => (auth.displayName || "?").slice(0, 1));
 
 const menuOpen = ref(false);
 const menuRoot = ref<HTMLElement | null>(null);
+
+// ── In-app notifications (the bell) ───────────────────────────────────────
+//
+// Polling, not a socket: the delivery side is the outbox worker's pace
+// (seconds), so a 30s poll is honest about latency and keeps the top bar
+// dumb. The panel lists the recent few; My security holds the full history.
+
+const NOTIFICATION_POLL_MS = 30_000;
+const bellOpen = ref(false);
+const bellRoot = ref<HTMLElement | null>(null);
+const notifications = ref<AppNotification[]>([]);
+const unreadCount = ref(0);
+let pollTimer: ReturnType<typeof setInterval> | undefined;
+
+async function loadNotifications() {
+  if (!auth.isAuthenticated) return;
+  try {
+    const res = await fetchMyNotifications({ page_size: 8 });
+    notifications.value = res.items;
+    unreadCount.value = res.unread;
+  } catch {
+    /* the bell is ambient; a failed poll just keeps the last state */
+  }
+}
+
+async function openBell() {
+  bellOpen.value = !bellOpen.value;
+  if (bellOpen.value) await loadNotifications();
+}
+
+async function markOne(n: AppNotification) {
+  if (n.read) return;
+  try {
+    const res = await markNotificationsRead({ ids: [n.id] });
+    unreadCount.value = res.unread;
+    n.read = true;
+  } catch {
+    /* next poll corrects the badge */
+  }
+}
+
+async function markAll() {
+  try {
+    const res = await markNotificationsRead({ all: true });
+    unreadCount.value = res.unread;
+    notifications.value = notifications.value.map((n) => ({ ...n, read: true }));
+  } catch {
+    /* next poll corrects the badge */
+  }
+}
+
+function relativeTime(iso: string): string {
+  try {
+    const diff = Date.now() - new Date(iso).getTime();
+    if (diff < 60_000) return "just now";
+    if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
+    if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
+    return new Date(iso).toLocaleDateString();
+  } catch {
+    return "";
+  }
+}
 
 const showProfile = ref(false);
 const showPassword = ref(false);
@@ -596,13 +659,26 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
+function onDocClickBell(e: MouseEvent) {
+  if (!bellOpen.value) return;
+  const el = bellRoot.value;
+  if (el && !el.contains(e.target as Node)) {
+    bellOpen.value = false;
+  }
+}
+
 onMounted(() => {
   document.addEventListener("click", onDocClick);
   document.addEventListener("keydown", onKeydown);
+  document.addEventListener("click", onDocClickBell);
+  void loadNotifications();
+  pollTimer = setInterval(loadNotifications, NOTIFICATION_POLL_MS);
 });
 onUnmounted(() => {
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onKeydown);
+  document.removeEventListener("click", onDocClickBell);
+  if (pollTimer) clearInterval(pollTimer);
 });
 </script>
 
@@ -627,6 +703,71 @@ onUnmounted(() => {
     </div>
 
     <div v-if="auth.isAuthenticated" class="flex items-center gap-2.5">
+      <!-- In-app alerts: the bell counts unread, the panel lists the recent
+           few, the full history lives on My security. -->
+      <div ref="bellRoot" class="relative">
+        <button
+          type="button"
+          class="relative inline-flex h-8 w-8 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+          :aria-expanded="bellOpen"
+          aria-label="Notifications"
+          :title="unreadCount > 0 ? `${unreadCount} unread notification(s)` : 'Notifications'"
+          @click.stop="openBell"
+        >
+          <Bell class="h-4 w-4" />
+          <span
+            v-if="unreadCount > 0"
+            class="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums text-destructive"
+          >
+            <span class="bg-destructive/10 text-destructive rounded-full px-1 py-px">
+              {{ unreadCount > 99 ? "99+" : unreadCount }}
+            </span>
+          </span>
+        </button>
+
+        <div
+          v-if="bellOpen"
+          class="surface-overlay absolute right-0 top-full z-50 mt-1.5 w-80 overflow-hidden"
+        >
+          <div class="flex items-center justify-between border-b border-border/40 px-4 py-2.5">
+            <span class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Notifications
+            </span>
+            <button
+              v-if="unreadCount > 0"
+              type="button"
+              class="text-xs text-muted-foreground hover:text-foreground"
+              @click="markAll"
+            >
+              Mark all read
+            </button>
+          </div>
+          <ul v-if="notifications.length" class="max-h-96 divide-y divide-border/40 overflow-y-auto">
+            <li v-for="n in notifications" :key="n.id">
+              <button
+                type="button"
+                class="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40"
+                :class="n.read ? 'opacity-60' : ''"
+                @click="markOne(n)"
+              >
+                <span
+                  class="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                  :class="n.read ? 'bg-transparent' : 'bg-primary'"
+                  :title="n.read ? '' : 'Unread'"
+                />
+                <span class="min-w-0">
+                  <span class="block truncate text-sm font-medium">{{ n.subject }}</span>
+                  <span class="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">{{ n.body }}</span>
+                  <span class="type-meta mt-1 block text-[11px]">{{ relativeTime(n.created_at) }}</span>
+                </span>
+              </button>
+            </li>
+          </ul>
+          <p v-else class="px-4 py-8 text-center text-sm text-muted-foreground">
+            No notifications.
+          </p>
+        </div>
+      </div>
       <div ref="menuRoot" class="relative">
         <button
           type="button"

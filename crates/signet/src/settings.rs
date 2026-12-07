@@ -39,6 +39,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use uuid::Uuid;
 use std::collections::HashMap;
 
 /// Prefix for the `app_settings` keys this module owns.
@@ -437,11 +438,23 @@ async fn patch_admin_alerts(
 "
             ),
         );
-        let peirs = crate::notify::admin_peers(&state, &actor).await;
-        for address in peirs {
+        for r in crate::notify::admin_peers(&state, &actor).await {
+            if let Err(e) = sqlx::query(
+                "INSERT INTO user_notifications (id, user_id, alert_key, subject, body) \
+                 VALUES ($1, $2, 'alerts_settings', $3, $4)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(r.user_id)
+            .bind("Signet security-alert settings changed")
+            .bind(&body_text)
+            .execute(&state.pool)
+            .await
+            {
+                tracing::warn!(error = %e, "alert-settings in-app notice insert failed");
+            }
             if let Err(e) = crate::outbox::enqueue_email(
                 &state,
-                &address,
+                &r.email,
                 "Signet security-alert settings changed",
                 &body_text,
                 true,

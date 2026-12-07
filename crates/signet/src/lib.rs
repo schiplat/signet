@@ -144,6 +144,7 @@ pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
         .merge(webhooks::router())
         .merge(directory::api::router())
         .merge(directory::conflicts::router())
+        .merge(notify::api::router())
         .merge(admission::router())
         .merge(settings::router())
         .merge(signup::router())

@@ -9,8 +9,12 @@
 //! * Flow email (reset links, signup verification, address confirmation). Those
 //!   are part of a flow — switching them off would break account recovery — so
 //!   they stay where they are and never pass through this module.
-//! * Delivery. [`crate::outbox`] owns durability and retry; a dispatch is one
-//!   INSERT per message or one INSERT for a batch.
+//! * Delivery goes to **two channels per recipient**: an in-app notification
+//!   row (the bell in the top bar) and an email via [`crate::outbox`]
+//!   (durability, retry, log fallback when no relay). The in-app channel needs
+//!   no relay, so alerts stay visible exactly when a broken or absent relay
+//!   matters most. A per-recipient hourly cap bounds each alert type - see
+//!   [`RATE_PER_HOUR`].
 //!
 //! No audit hook: dispatch is an explicit, typed call. Two reasons. `setup.complete`
 //! is written by `record_in_tx`, which has no fan-out by design (nothing is
@@ -18,6 +22,7 @@
 //! miss it. And a hook could only see the event's `detail` string, while the
 //! templates want named facts.
 
+pub mod api;
 pub mod catalog;
 pub mod composer;
 pub mod events;
@@ -36,6 +41,17 @@ fn switch_key(spec: &AlertSpec) -> String {
 
 /// Key of the master switch.
 const MASTER_KEY: &str = "alerts.enabled";
+
+/// The most messages of one alert type one recipient can receive per hour.
+///
+/// Every switch can be turned off, but nothing stopped a loop from burying one
+/// inbox - and an inbox buried in alerts is how alerts end up switched off for
+/// everyone. The cap is per recipient AND per alert type: a busy day of
+/// password changes and passkey edits still delivers each stream at full rate.
+/// Counted over the in-app rows (both channels write one), so the mail side is
+/// bounded by the same gate. The audit log keeps everything; the cap only
+/// drops the notification copies.
+const RATE_PER_HOUR: i64 = 20;
 
 /// The instance master switch state (default on).
 pub async fn master_enabled(pool: &PgPool) -> bool {
@@ -148,7 +164,13 @@ async fn allowed(pool: &PgPool, spec: &AlertSpec, account_id: Option<Uuid>) -> b
     }
 }
 
-/// Resolves the addresses an audience names, excluding `actor_id`.
+/// One recipient: who to tell, and where.
+pub struct Recipient {
+    pub user_id: Uuid,
+    pub email: String,
+}
+
+/// Resolves the audience to recipients, excluding `actor_id`.
 ///
 /// Returns an empty list rather than an error when nobody qualifies: a
 /// single-administrator instance has no peers to alert, and that is a normal
@@ -158,14 +180,14 @@ async fn recipients(
     audience: Audience,
     account_id: Option<Uuid>,
     actor_id: Option<Uuid>,
-) -> Vec<String> {
+) -> Vec<Recipient> {
     match audience {
         Audience::Account => {
             let Some(id) = account_id else {
                 return Vec::new();
             };
-            let row: Option<(String, String)> =
-                sqlx::query_as("SELECT email, status FROM users WHERE id = $1")
+            let row: Option<(Uuid, String, String)> =
+                sqlx::query_as("SELECT id, email, status FROM users WHERE id = $1")
                     .bind(id)
                     .fetch_optional(pool)
                     .await
@@ -173,11 +195,12 @@ async fn recipients(
                     .flatten();
             // A suspended account still needs the "you were suspended" mail;
             // a deleted one has no address to read.
-            row.map(|(email, _)| vec![email]).unwrap_or_default()
+            row.map(|(id, email, _)| vec![Recipient { user_id: id, email }])
+                .unwrap_or_default()
         }
         Audience::AdminsExceptActor => {
-            let rows: Vec<(String,)> = sqlx::query_as(
-                "SELECT email FROM users \
+            let rows: Vec<(Uuid, String)> = sqlx::query_as(
+                "SELECT id, email FROM users \
                  WHERE role = 'admin' AND status = 'active' AND ($1::uuid IS NULL OR id <> $1) \
                  ORDER BY email",
             )
@@ -185,19 +208,23 @@ async fn recipients(
             .fetch_all(pool)
             .await
             .unwrap_or_default();
-            rows.into_iter().map(|(e,)| e).collect()
+            rows.into_iter()
+                .map(|(user_id, email)| Recipient { user_id, email })
+                .collect()
         }
         Audience::Actor => {
             let Some(id) = actor_id else {
                 return Vec::new();
             };
-            let row: Option<(String,)> = sqlx::query_as("SELECT email FROM users WHERE id = $1")
-                .bind(id)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten();
-            row.map(|(e,)| vec![e]).unwrap_or_default()
+            let row: Option<(Uuid, String)> =
+                sqlx::query_as("SELECT id, email FROM users WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(pool)
+                    .await
+                    .ok()
+                    .flatten();
+            row.map(|(id, email)| vec![Recipient { user_id: id, email }])
+                .unwrap_or_default()
         }
     }
 }
@@ -253,8 +280,8 @@ pub async fn dispatch_many(
     }
     let subject = message.subject_line().to_string();
     let body = message.render();
-    for address in to {
-        enqueue(state, &address, &subject, &body).await;
+    for r in to {
+        deliver(state, spec, r.user_id, &r.email, &subject, &body).await;
     }
 }
 
@@ -282,15 +309,62 @@ async fn send(
     }
     let subject = message.subject_line().to_string();
     let body = message.render();
-    for address in to {
-        enqueue(state, &address, &subject, &body).await;
+    for r in to {
+        deliver(state, spec, r.user_id, &r.email, &subject, &body).await;
     }
 }
 
-async fn enqueue(state: &AppState, to: &str, subject: &str, body: &str) {
-    // The relay's own state decides delivery: with no relay configured the
-    // outbox row sits and the worker's log fallback records it. Nothing here
-    // asks `email::configured` — a relay configured *after* the alert was
+/// Delivers one message to one recipient on both channels.
+///
+/// The in-app row counts toward [`RATE_PER_HOUR`]: when the cap trips, both
+/// channels fall silent for that (recipient, alert) pair until the hour rolls,
+/// and the audit log keeps the events. The mail half still goes through the
+/// outbox, so a configured-later relay delivers what was enqueued.
+async fn deliver(
+    state: &AppState,
+    spec: &AlertSpec,
+    user_id: Uuid,
+    to: &str,
+    subject: &str,
+    body: &str,
+) {
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_notifications \
+         WHERE user_id = $1 AND alert_key = $2 AND created_at > NOW() - INTERVAL '1 hour'",
+    )
+    .bind(user_id)
+    .bind(spec.key)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(0);
+    if recent >= RATE_PER_HOUR {
+        tracing::warn!(
+            key = spec.key,
+            user = %user_id,
+            recent,
+            "alert rate cap reached; dropping this copy (the audit log keeps the event)"
+        );
+        return;
+    }
+
+    if let Err(e) = sqlx::query(
+        "INSERT INTO user_notifications (id, user_id, alert_key, subject, body) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(user_id)
+    .bind(spec.key)
+    .bind(subject)
+    .bind(body)
+    .execute(&state.pool)
+    .await
+    {
+        tracing::warn!(error = %e, "in-app alert insert failed");
+    }
+
+    // The relay's own state decides email delivery: with no relay configured
+    // the outbox row sits and the worker's log fallback records it. Nothing
+    // here asks `email::configured` - a relay configured *after* the alert was
     // enqueued should still deliver it.
     if let Err(e) = crate::outbox::enqueue_email(
         state, to, subject, body,
@@ -300,7 +374,7 @@ async fn enqueue(state: &AppState, to: &str, subject: &str, body: &str) {
     )
     .await
     {
-        tracing::warn!(error = %e, to = %to, subject, "security alert enqueue failed");
+        tracing::warn!(error = %e, to, subject, "security alert enqueue failed");
     }
 }
 
@@ -346,7 +420,11 @@ pub async fn account_settings_view(state: &AppState, user_id: Uuid) -> Value {
 pub async fn admin_settings_view(state: &AppState) -> Value {
     let pool = &state.pool;
     let switches = admin_switches(pool).await;
-    let admin_recipients = recipients(pool, Audience::AdminsExceptActor, None, None).await;
+    let admin_recipients: Vec<String> = recipients(pool, Audience::AdminsExceptActor, None, None)
+        .await
+        .into_iter()
+        .map(|r| r.email)
+        .collect();
     let items: Vec<Value> = switches
         .iter()
         .map(|(spec, on)| alert_row(spec, *on))
@@ -387,20 +465,36 @@ pub async fn dispatch_cli(
     }
     let subject = message.subject_line().to_string();
     let body = message.render();
-    for address in to {
+    for r in to {
+        // The in-app row: the CLI path has no AppState, so the insert runs on
+        // the pool directly, same as the outbox row below.
+        if let Err(e) = sqlx::query(
+            "INSERT INTO user_notifications (id, user_id, alert_key, subject, body) \
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(r.user_id)
+        .bind(spec.key)
+        .bind(&subject)
+        .bind(&body)
+        .execute(pool)
+        .await
+        {
+            tracing::warn!(error = %e, "CLI in-app alert insert failed");
+        }
         let sealed = encryptor.encrypt(&body);
         if let Err(e) = sqlx::query(
             "INSERT INTO outbox (id, kind, email_to, email_subject, email_body_enc, email_log_body) \
              VALUES ($1, 'email', $2, $3, $4, TRUE)",
         )
         .bind(Uuid::new_v4())
-        .bind(&address)
+        .bind(&r.email)
         .bind(&subject)
         .bind(&sealed)
         .execute(pool)
         .await
         {
-            tracing::warn!(error = %e, to = %address, actor = actor_label, "CLI alert enqueue failed");
+            tracing::warn!(error = %e, to = %r.email, actor = actor_label, "CLI alert enqueue failed");
         }
     }
 }
@@ -412,7 +506,7 @@ pub async fn dispatch_cli(
 /// instance. Everywhere else, "not to the actor" is the rule; here, telling
 /// nobody would defeat the purpose of the message, which exists precisely for
 /// the case where alerts were switched off.
-pub async fn admin_peers(state: &AppState, actor: &crate::models::User) -> Vec<String> {
+pub async fn admin_peers(state: &AppState, actor: &crate::models::User) -> Vec<Recipient> {
     let peers = recipients(
         &state.pool,
         Audience::AdminsExceptActor,
@@ -421,7 +515,10 @@ pub async fn admin_peers(state: &AppState, actor: &crate::models::User) -> Vec<S
     )
     .await;
     if peers.is_empty() {
-        vec![actor.email.clone()]
+        vec![Recipient {
+            user_id: actor.id,
+            email: actor.email.clone(),
+        }]
     } else {
         peers
     }
