@@ -144,6 +144,14 @@ const advancedAlerts = computed(
 const advancedOffCount = computed(
   () => advancedAlerts.value.filter((a) => !alertDraft.value[a.key]).length,
 );
+// Takeover signals the account cannot silence. They may span both the
+// prominent and the advanced fold, so they are counted everywhere they render.
+const mandatoryCount = computed(
+  () => alertSettings.value?.alerts.filter((a) => a.mandatory).length ?? 0,
+);
+const offMandatoryCount = computed(
+  () => alertSettings.value?.alerts.filter((a) => a.mandatory && !a.enabled).length ?? 0,
+);
 const alertsDirty = computed(() => {
   const current = alertSettings.value;
   if (!current) return false;
@@ -439,6 +447,13 @@ onMounted(loadNotifications);
             Which account events send a message to {{ authUser?.email ?? "your address" }}.
             An administrator controls the instance-wide switch and the administrator alerts under
             Settings → Security alerts.
+            <span v-if="mandatoryCount > 0" class="text-foreground">
+              {{ mandatoryCount }} takeover-related alerts are always on<template
+                v-if="offMandatoryCount > 0"
+              >
+                — {{ offMandatoryCount }} of them are still off from before and will resume.
+              </template>
+            </span>
           </p>
         </div>
 
@@ -456,12 +471,21 @@ onMounted(loadNotifications);
               :id="`my-alert-${a.key}`"
               type="checkbox"
               class="mt-0.5 rounded"
-              :checked="alertDraft[a.key]"
-              :disabled="!alertSettings.enabled"
+              :checked="a.mandatory ? true : alertDraft[a.key]"
+              :disabled="!alertSettings.enabled || a.mandatory"
               @change="setAlert(a.key, ($event.target as HTMLInputElement).checked)"
             />
             <label :for="`my-alert-${a.key}`" class="min-w-0">
-              <span class="block text-sm font-medium">{{ a.label }}</span>
+              <span class="flex items-center gap-2 text-sm font-medium">
+                {{ a.label }}
+                <span
+                  v-if="a.mandatory"
+                  class="chip chip-info"
+                  title="Takeover signals are always delivered; this switch cannot turn them off"
+                >
+                  Always on
+                </span>
+              </span>
               <span class="mt-0.5 block text-xs text-muted-foreground">{{ a.description }}</span>
             </label>
           </li>
@@ -496,12 +520,21 @@ onMounted(loadNotifications);
                 :id="`my-alert-${a.key}`"
                 type="checkbox"
                 class="mt-0.5 rounded"
-                :checked="alertDraft[a.key]"
-                :disabled="!alertSettings.enabled"
+                :checked="a.mandatory ? true : alertDraft[a.key]"
+                :disabled="!alertSettings.enabled || a.mandatory"
                 @change="setAlert(a.key, ($event.target as HTMLInputElement).checked)"
               />
               <label :for="`my-alert-${a.key}`" class="min-w-0">
-                <span class="block text-sm font-medium">{{ a.label }}</span>
+                <span class="flex items-center gap-2 text-sm font-medium">
+                  {{ a.label }}
+                  <span
+                    v-if="a.mandatory"
+                    class="chip chip-info"
+                    title="Takeover signals are always delivered; this switch cannot turn them off"
+                  >
+                    Always on
+                  </span>
+                </span>
                 <span class="mt-0.5 block text-xs text-muted-foreground">{{ a.description }}</span>
               </label>
             </li>

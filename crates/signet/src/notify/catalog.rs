@@ -561,6 +561,39 @@ pub const SILENT_ACTIONS: &[&str] = &[
     "directory.conflict.decision_undone",
 ];
 
+/// Account alerts a user cannot switch off, and why they exist as a list.
+///
+/// These are the takeover signals: a credential was created, changed or
+/// removed; the recovery surface moved; the account lost access. The owner of
+/// the account is the one party that must always hear about them, exactly
+/// because they may be the only one who knows the action was not theirs. A
+/// user may silence the noisy convenience alerts (new device, token creation,
+/// grants) - these are not among them.
+///
+/// Enforced in all three places a switch could act: the dispatcher ignores a
+/// stored `false` for these keys, the preference API refuses to write one,
+/// and the page renders them locked.
+pub const MANDATORY_ACCOUNT_ALERTS: &[&str] = &[
+    "password_change",
+    "email_change",
+    "mfa_enroll",
+    "mfa_disable",
+    "mfa_reset",
+    "mfa_recovery_regen",
+    "passkey_enroll",
+    "passkey_remove",
+    "identity_link",
+    "identity_unlink",
+    "refresh_reuse",
+    "account_disabled",
+    "directory_suspended",
+];
+
+/// True when an account alert cannot be turned off.
+pub fn is_mandatory(key: &str) -> bool {
+    MANDATORY_ACCOUNT_ALERTS.contains(&key)
+}
+
 /// Every action the catalogue knows about, for the exhaustiveness test.
 pub fn catalogued_actions() -> Vec<&'static str> {
     ALERTS.iter().map(|a| a.action).collect()

@@ -143,6 +143,50 @@ fn every_catalogued_action_exists_in_the_source() {
     );
 }
 
+/// The mandatory set is exactly the takeover surface, and every mandatory key
+/// is an account alert (mandatory is meaningless for instance config).
+#[test]
+fn the_mandatory_set_is_the_takeover_surface() {
+    for key in [
+        "password_change",
+        "email_change",
+        "mfa_enroll",
+        "mfa_disable",
+        "mfa_reset",
+        "mfa_recovery_regen",
+        "passkey_enroll",
+        "passkey_remove",
+        "identity_link",
+        "identity_unlink",
+        "refresh_reuse",
+        "account_disabled",
+        "directory_suspended",
+    ] {
+        assert!(
+            signet::notify::catalog::is_mandatory(key),
+            "{key} must be mandatory"
+        );
+    }
+    for spec in signet::notify::catalog::ALERTS {
+        if signet::notify::catalog::is_mandatory(spec.key) {
+            assert_eq!(
+                spec.audience,
+                signet::notify::catalog::Audience::Account,
+                "mandatory alerts are per-account: {}",
+                spec.key
+            );
+        }
+    }
+    // The convenience alerts stay optional: forcing them is how alert fatigue
+    // starts.
+    for key in ["new_device", "api_token_create", "consent_grant"] {
+        assert!(
+            !signet::notify::catalog::is_mandatory(key),
+            "{key} must stay optional"
+        );
+    }
+}
+
 /// The catalogue covers the credential surface: a regression that drops one of
 /// these is a security event that stops alerting.
 #[test]

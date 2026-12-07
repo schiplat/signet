@@ -796,6 +796,8 @@ export type AlertSwitch = {
   default: boolean;
   /** Shown without expanding the advanced section. */
   prominent: boolean;
+  /** A takeover signal: always delivered, the switch cannot turn it off. */
+  mandatory: boolean;
   enabled: boolean;
 };
 

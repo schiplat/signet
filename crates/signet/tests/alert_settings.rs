@@ -418,7 +418,9 @@ async fn a_switched_off_alert_sends_nothing() {
     };
 
     // Account alerts are the owner's own preferences: set them through the
-    // account endpoint with the member's own session.
+    // account endpoint with the member's own session. Both keys are optional
+    // alerts - the mandatory set cannot be written at all (covered in
+    // mandatory_alerts_ignore_the_stored_preference).
     let member = common::member_cookie(&state, id).await;
     let (status, body) = admin_call(
         &state,
@@ -427,8 +429,8 @@ async fn a_switched_off_alert_sends_nothing() {
         "/me/alerts",
         Some(json!({
             "alerts": [
-                { "key": "mfa_disable", "enabled": false },
-                { "key": "passkey_enroll", "enabled": true },
+                { "key": "api_token_create", "enabled": false },
+                { "key": "mfa_recovery_use", "enabled": true },
             ],
         })),
     )
@@ -438,10 +440,10 @@ async fn a_switched_off_alert_sends_nothing() {
     // The disabled switch: nothing enqueued.
     signet::notify::dispatch(
         &state,
-        "mfa_disable",
+        "api_token_create",
         Some(id),
         Some(id),
-        signet::notify::events::mfa_disabled(&email, "TOTP authenticator"),
+        signet::notify::events::api_token_created(&email, "probe-token", "2027-01-01T00:00:00Z"),
     )
     .await;
     assert!(
@@ -452,15 +454,15 @@ async fn a_switched_off_alert_sends_nothing() {
     // The enabled switch: one message, and it names the event.
     signet::notify::dispatch(
         &state,
-        "passkey_enroll",
+        "mfa_recovery_use",
         Some(id),
         Some(id),
-        signet::notify::events::mfa_enrolled(&email, "Passkey"),
+        signet::notify::events::recovery_used(&email, Some("192.168.1.24")),
     )
     .await;
     let rows = outbox_for(&state.pool, &email).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert!(rows[0].0.contains("second factor"), "{}", rows[0].0);
+    assert!(rows[0].0.contains("recovery code"), "{}", rows[0].0);
 
     common::delete_user(&state.pool, id).await;
     clear(&state.pool).await;
@@ -513,6 +515,90 @@ async fn the_master_switch_silences_every_alert() {
     assert!(
         outbox_for(&state.pool, &email).await.is_empty(),
         "master off must silence an individually-enabled alert"
+    );
+
+    common::delete_user(&state.pool, id).await;
+    clear(&state.pool).await;
+    drain_outbox(&state.pool).await;
+}
+
+/// Takeover-signal alerts cannot be switched off: the API refuses it, and the
+/// dispatcher ignores a stale `false` row.
+#[tokio::test]
+async fn mandatory_alerts_ignore_the_stored_preference() {
+    let _guard = lock().await;
+    let Some(state) = common::state().await else {
+        return;
+    };
+    clear(&state.pool).await;
+    drain_outbox(&state.pool).await;
+
+    let hash = signet::auth::password::hash_password_offloaded("i.psum dolor sit amet")
+        .await
+        .expect("hash");
+    let id = common::create_user(&state.pool, &hash).await;
+    let member = common::member_cookie(&state, id).await;
+    let email: String = sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("read email");
+
+    // The account view reports the mandatory flag.
+    let (status, body) = admin_call(&state, &member, "GET", "/me/alerts", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let mfa = body["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["key"] == "mfa_disable")
+        .expect("mfa_disable in the account view");
+    assert_eq!(mfa["mandatory"], json!(true));
+
+    // Disabling it is refused, with the reason.
+    let (status, _) = admin_call(
+        &state,
+        &member,
+        "PATCH",
+        "/me/alerts",
+        Some(json!({ "alerts": [{ "key": "mfa_disable", "enabled": false }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Enabling it is fine (it is the default anyway).
+    let (status, _) = admin_call(
+        &state,
+        &member,
+        "PATCH",
+        "/me/alerts",
+        Some(json!({ "alerts": [{ "key": "mfa_disable", "enabled": true }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Even a stale false row in the table does not silence the dispatch:
+    // the takeover signal reaches the owner whatever the table says.
+    sqlx::query(
+        "INSERT INTO user_alert_preferences (user_id, alert_key, enabled, updated_at) \
+         VALUES ($1, 'mfa_disable', FALSE, NOW()) \
+         ON CONFLICT (user_id, alert_key) DO UPDATE SET enabled = FALSE",
+    )
+    .bind(id)
+    .execute(&state.pool)
+    .await
+    .expect("plant a stale false");
+    signet::notify::dispatch(
+        &state,
+        "mfa_disable",
+        Some(id),
+        Some(id),
+        signet::notify::events::mfa_disabled(&email, "TOTP authenticator"),
+    )
+    .await;
+    assert!(
+        !outbox_for(&state.pool, &email).await.is_empty(),
+        "a mandatory alert must deliver even against a stored false"
     );
 
     common::delete_user(&state.pool, id).await;

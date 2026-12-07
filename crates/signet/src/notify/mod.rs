@@ -119,9 +119,18 @@ pub async fn user_switches(pool: &PgPool, user_id: Uuid) -> Vec<(&'static AlertS
 
 /// True when this alert may send to this account right now: the instance
 /// master switch is on and the account's own preference is on.
+///
+/// A [`catalog::MANDATORY_ACCOUNT_ALERTS`] key skips the stored preference:
+/// takeover signals reach the owner even if an older row - or a hijacked
+/// session - said otherwise. The master switch still governs them; it is the
+/// incident brake an administrator needs, and the settings-change notice is
+/// what guards it.
 async fn allowed_for_account(pool: &PgPool, spec: &AlertSpec, account_id: Uuid) -> bool {
     if !master_enabled(pool).await {
         return false;
+    }
+    if catalog::is_mandatory(spec.key) {
+        return true;
     }
     let own: Option<bool> = sqlx::query_scalar(
         "SELECT enabled FROM user_alert_preferences WHERE user_id = $1 AND alert_key = $2",
@@ -390,6 +399,7 @@ fn alert_row(spec: &AlertSpec, enabled: bool) -> Value {
         "description": spec.description,
         "default": spec.default_on,
         "prominent": spec.prominent,
+        "mandatory": catalog::is_mandatory(spec.key),
         "enabled": enabled,
     })
 }
@@ -537,7 +547,16 @@ pub async fn apply_account_settings(
 ) -> crate::error::AppResult<()> {
     for key in changes.keys() {
         match catalog::spec_for_key(key) {
-            Some(spec) if spec.audience == Audience::Account => {}
+            Some(spec) if spec.audience == Audience::Account => {
+                // Takeover signals are not opt-out. Turning one ON is fine (it
+                // is the default anyway); turning it OFF is refused with the
+                // reason, so the client can render why.
+                if changes.get(key) == Some(&false) && catalog::is_mandatory(key) {
+                    return Err(crate::error::AppError::forbidden(format!(
+                        "{key} is a mandatory security alert and cannot be switched off"
+                    )));
+                }
+            }
             Some(_) => {
                 return Err(crate::error::AppError::forbidden(
                     "administrator alerts are instance configuration".to_string(),
