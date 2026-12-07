@@ -1,7 +1,7 @@
 use crate::admin::{require_admin_user, require_staff_user};
 use crate::audit::{record, AuditEvent};
 use crate::crypto::util::prefixed_token;
-use crate::developer::{normalize_scopes, normalize_uris};
+use crate::developer::{normalize_logout_uris, normalize_scopes, normalize_uris};
 use crate::error::{AppError, AppResult};
 use crate::http::extract::AuditIp;
 use crate::http::source_ip::normalize_cidrs;
@@ -164,7 +164,7 @@ async fn create_client(
     let redirect_uris = normalize_uris(&body.redirect_uris)?;
     let post_logout = body
         .post_logout_redirect_uris
-        .map(|u| normalize_uris(&u))
+        .map(|u| normalize_logout_uris(&u))
         .transpose()?
         .unwrap_or_default();
     let scopes = normalize_scopes(
@@ -356,27 +356,7 @@ async fn update_client(
         existing.redirect_uris.clone()
     };
     let post_logout = if let Some(u) = body.post_logout_redirect_uris {
-        let mut out = Vec::new();
-        for x in u {
-            let t = x.trim();
-            if t.is_empty() {
-                continue;
-            }
-            if !(t.starts_with("http://") || t.starts_with("https://")) {
-                return Err(AppError::bad_request(format!(
-                    "redirect_uri must be http(s): {t}"
-                )));
-            }
-            if t.contains('#') {
-                return Err(AppError::bad_request(format!(
-                    "redirect_uri must not contain a fragment: {t}"
-                )));
-            }
-            out.push(t.to_string());
-        }
-        out.sort();
-        out.dedup();
-        out
+        normalize_logout_uris(&u)?
     } else {
         existing.post_logout_redirect_uris.clone()
     };

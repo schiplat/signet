@@ -642,14 +642,17 @@ async function onTestDrive(c: AdminClient) {
               class="flex w-full items-center justify-between rounded-xl border border-border px-3 py-2 text-left text-[12px] font-medium text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
               @click="formAdvancedOpen = !formAdvancedOpen"
             >
-              <span>Advanced options</span>
+              <span>
+                Advanced options
+                <span class="text-[11px] font-normal">— all fields here are optional</span>
+              </span>
               <span class="text-[11px]">{{ formAdvancedOpen ? "Hide" : "Show" }}</span>
             </button>
 
 <template v-if="formAdvancedOpen">
             <div>
               <label :for="`${cc}-post-logout`" class="mb-1 block text-[12px] font-medium">
-                Post-logout Redirect URIs
+                Post-logout Redirect URIs <span class="text-muted-foreground">(optional)</span>
               </label>
               <textarea
                 :id="`${cc}-post-logout`"
@@ -662,7 +665,7 @@ async function onTestDrive(c: AdminClient) {
             </div>
             <div>
               <label :for="`${cc}-backchannel`" class="mb-1 block text-[12px] font-medium">
-                Back-channel logout URI
+                Back-channel logout URI <span class="text-muted-foreground">(optional)</span>
               </label>
               <textarea
                 :id="`${cc}-backchannel`"

@@ -388,6 +388,35 @@ async fn delete_my_client(
 /// the third caller, so the rules now live in exactly one place. Behavior is
 /// unchanged: http(s) only, no fragment (RFC 6749 §3.1.2), at least one URI,
 /// sorted and deduplicated for stable comparisons downstream.
+/// The post-logout half: same per-URI checks, but an empty list is legal
+/// (no RP-initiated logout configured). Errors name the field, because the
+/// historic message "at least one redirect_uri required" fired from this
+/// path and sent administrators hunting for a missing callback URI when the
+/// field they had left blank was post-logout.
+pub(crate) fn normalize_logout_uris(uris: &[String]) -> AppResult<Vec<String>> {
+    let mut out = Vec::new();
+    for x in uris {
+        let t = x.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !(t.starts_with("http://") || t.starts_with("https://")) {
+            return Err(AppError::bad_request(format!(
+                "post_logout_redirect_uri must be http(s): {t}"
+            )));
+        }
+        if t.contains('#') {
+            return Err(AppError::bad_request(format!(
+                "post_logout_redirect_uri must not contain a fragment: {t}"
+            )));
+        }
+        out.push(t.to_string());
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
 pub(crate) fn normalize_uris(uris: &[String]) -> AppResult<Vec<String>> {
     let mut out = Vec::new();
     for u in uris {
