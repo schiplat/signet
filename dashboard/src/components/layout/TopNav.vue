@@ -667,10 +667,22 @@ function onDocClickBell(e: MouseEvent) {
   }
 }
 
+// My security's credential rows open the same dialogs the avatar menu does:
+// one custom event per surface, so the dialogs stay owned here but reachable
+// from any view.
+function onOpenSecurity(e: Event) {
+  const target = (e as CustomEvent<string>).detail;
+  if (target === "password") openPassword();
+  else if (target === "sessions") void openSessions();
+  else if (target === "passkeys") void openPasskeys();
+  else if (target === "apps") void openConsents();
+}
+
 onMounted(() => {
   document.addEventListener("click", onDocClick);
   document.addEventListener("keydown", onKeydown);
   document.addEventListener("click", onDocClickBell);
+  document.addEventListener("signet:open-security", onOpenSecurity as EventListener);
   void loadNotifications();
   pollTimer = setInterval(loadNotifications, NOTIFICATION_POLL_MS);
 });
@@ -678,6 +690,7 @@ onUnmounted(() => {
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onKeydown);
   document.removeEventListener("click", onDocClickBell);
+  document.removeEventListener("signet:open-security", onOpenSecurity as EventListener);
   if (pollTimer) clearInterval(pollTimer);
 });
 </script>
