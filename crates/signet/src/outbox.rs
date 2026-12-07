@@ -124,6 +124,18 @@ struct OutboxRow {
 }
 
 async fn drain_due(state: &AppState) -> Result<()> {
+    // Queue depth for the alerting gauge, read at the top of every pass.
+    // Computed before the claim so a wedged worker (one that stops draining)
+    // leaves the number high instead of hiding behind its own successful
+    // claims.
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM outbox WHERE attempts < 5 AND next_attempt_at <= NOW()",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(0);
+    crate::metrics::set_outbox_pending(pending);
+
     // Claim, then deliver. The claim is one atomic UPDATE whose row selector
     // takes `FOR UPDATE SKIP LOCKED`, so two replicas polling together each
     // get disjoint rows - the plain SELECT this used to be would let both
@@ -204,6 +216,7 @@ async fn drain_due(state: &AppState) -> Result<()> {
                     .await?;
                 } else {
                     tracing::warn!(error = %e, row = %row.id, attempts = row.attempts, "outbox row dropped after final attempt");
+                    crate::metrics::inc_outbox_dropped();
                     sqlx::query("DELETE FROM outbox WHERE id = $1")
                         .bind(row.id)
                         .execute(&state.pool)

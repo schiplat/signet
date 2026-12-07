@@ -56,7 +56,10 @@ pub struct AdminGroup {
 
 const GROUP_SELECT: &str = r#"
     SELECT g.id, g.display_name, g.parent_id, g.kind, g.source,
-           (SELECT COUNT(*) FROM users u WHERE u.groups @> ARRAY[g.id]) AS member_count,
+           -- SCIM membership rides `directory_groups` (the claim unions both
+           -- columns), so the count a member of either way.
+           (SELECT COUNT(*) FROM users u
+            WHERE u.groups @> ARRAY[g.id] OR u.directory_groups @> ARRAY[g.id]) AS member_count,
            g.created_at, g.updated_at
     FROM scim_groups g
 "#;
@@ -371,14 +374,20 @@ async fn delete_group(
     }
 
     let mut tx = state.pool.begin().await?;
-    let members: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM users WHERE groups @> ARRAY[$1::uuid] ORDER BY email")
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
+    let members: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM users \
+         WHERE groups @> ARRAY[$1::uuid] OR directory_groups @> ARRAY[$1::uuid] \
+         ORDER BY email",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
     sqlx::query(
-        "UPDATE users SET groups = array_remove(groups, $1::uuid), updated_at = NOW() \
-                 WHERE groups @> ARRAY[$1::uuid]",
+        "UPDATE users SET \
+             groups = array_remove(groups, $1::uuid), \
+             directory_groups = array_remove(directory_groups, $1::uuid), \
+             updated_at = NOW() \
+         WHERE groups @> ARRAY[$1::uuid] OR directory_groups @> ARRAY[$1::uuid]",
     )
     .bind(id)
     .execute(&mut *tx)
@@ -462,7 +471,7 @@ async fn list_members(
 
     let members = sqlx::query_as::<_, (Uuid, String, String, String)>(
         "SELECT id, email, display_name, status FROM users \
-         WHERE groups @> ARRAY[$1::uuid] \
+         WHERE (groups @> ARRAY[$1::uuid] OR directory_groups @> ARRAY[$1::uuid]) \
            AND ($2 = '' OR email ILIKE $2 ESCAPE '\\' OR display_name ILIKE $2 ESCAPE '\\') \
          ORDER BY email LIMIT $3 OFFSET $4",
     )
@@ -483,7 +492,7 @@ async fn list_members(
 
     let total: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM users \
-         WHERE groups @> ARRAY[$1::uuid] \
+         WHERE (groups @> ARRAY[$1::uuid] OR directory_groups @> ARRAY[$1::uuid]) \
            AND ($2 = '' OR email ILIKE $2 ESCAPE '\\' OR display_name ILIKE $2 ESCAPE '\\')",
     )
     .bind(group.id)
@@ -601,9 +610,15 @@ async fn remove_member(
             "cannot modify this user's group membership (role: {role})"
         )));
     }
+    // Removes from whichever column carries the membership (SCIM-pushed
+    // membership lives in `directory_groups`); the dashboard's remove is an
+    // administrator saying "this person leaves this group", not a column edit.
     let removed = sqlx::query(
-        "UPDATE users SET groups = array_remove(groups, $2::uuid), updated_at = NOW() \
-         WHERE id = $1 AND groups @> ARRAY[$2::uuid]",
+        "UPDATE users SET \
+             groups = array_remove(groups, $2::uuid), \
+             directory_groups = array_remove(directory_groups, $2::uuid), \
+             updated_at = NOW() \
+         WHERE id = $1 AND (groups @> ARRAY[$2::uuid] OR directory_groups @> ARRAY[$2::uuid])",
     )
     .bind(user_id)
     .bind(group.id)
@@ -633,12 +648,13 @@ async fn remove_member(
 }
 
 async fn member_total(state: &AppState, group_id: Uuid) -> AppResult<i64> {
-    Ok(
-        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE groups @> ARRAY[$1::uuid]")
-            .bind(group_id)
-            .fetch_one(&state.pool)
-            .await?,
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM users \
+         WHERE groups @> ARRAY[$1::uuid] OR directory_groups @> ARRAY[$1::uuid]",
     )
+    .bind(group_id)
+    .fetch_one(&state.pool)
+    .await?)
 }
 
 /// The name-shaped half of the membership boundary.

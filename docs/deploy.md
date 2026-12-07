@@ -248,6 +248,17 @@ The two in-process caches are deliberate trade-offs, not oversights:
   possible but adds a dependency or per-request write amplification, with no
   benefit for a single instance.
 
+
+## 4.8 Alerting (Alertmanager)
+
+`deploy/prometheus-alerts.yml` ships a rule set for the metrics the instance
+exposes on the metrics socket: sync staleness, open conflicts, outbox backlog
+and drops, and sync failures. Copy it into your Prometheus rules and reference
+it from `rule_files`; the expressions assume a `signet` job label. The dropped
+and backlog alerts are the ones that matter for security alerts specifically —
+they fire when notifications stop arriving, which no in-app signal can tell
+you.
+
 ---
 
 ## 5. How this relates to daily development

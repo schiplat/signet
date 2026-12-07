@@ -542,6 +542,10 @@ pub const SILENT_ACTIONS: &[&str] = &[
     "directory.sync.finished",
     "directory.sync.failed",
     "directory.user.created",
+    // A mapping probe is the administrator checking their own work in the UI;
+    // the act is audited but alerting on it would mail on every keystroke
+    // session.
+    "directory.source.probe",
     "directory.link",
     "directory.unlink",
     "directory.conflict.resolved",

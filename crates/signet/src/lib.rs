@@ -27,6 +27,7 @@ pub mod outbox;
 pub mod recovery;
 pub mod roles;
 pub mod scim;
+pub mod scim_filter;
 pub mod settings;
 pub mod setup;
 pub mod signup;

@@ -7,9 +7,10 @@
 
 use crate::audit::AuditEvent;
 use crate::directory::engine::{self, Trigger};
+use crate::directory::ldap::LdapConnector;
 use crate::directory::mapping;
 use crate::directory::model;
-use crate::directory::source::{self, SourceView, SOURCE_VIEW_COLS};
+use crate::directory::source::{self, SourceConfig, SourceView, SOURCE_VIEW_COLS};
 use crate::error::{AppError, AppResult};
 use crate::http::extract::AuditIp;
 use crate::roles::require_admin_role;
@@ -44,6 +45,7 @@ pub fn router() -> Router<AppState> {
             // framework's own 413.
             post(preview_mapping).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
         )
+        .route("/admin/directory/sources/{code}/probe", post(probe_source))
 }
 
 #[derive(Debug, Deserialize)]
@@ -407,6 +409,85 @@ async fn trigger_sync(
     // Runs in the background; the run id lets the caller poll `/runs/{id}`.
     let run_id = engine::spawn_source(&state, &code, Trigger::Manual, Some(actor.id)).await?;
     Ok(Json(json!({ "run_id": run_id, "source": code })))
+}
+
+/// Fetches one live entry from a configured source, normalized the way a run
+/// would read it.
+///
+/// Reads `limit 1` through the same connector the sync uses, so the page can
+/// show the fields the sync would actually see - external id, address, groups
+/// as resolved - against the real directory rather than a pasted guess. The
+/// raw-attribute mapping preview stays a separate, paste-based tool.
+///
+/// The credential is decrypted in-memory only; the entry is returned to the
+/// caller and never persisted or logged. Audited (`directory.source.probe`,
+/// found true/false and nothing else): unlike the paste preview this reads a
+/// stored credential and the live directory, and that act belongs in the
+/// trail.
+async fn probe_source(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> AppResult<Json<Value>> {
+    let actor = require_admin(&state, &headers).await?;
+    let row = source::get_by_code(&state.pool, &code).await?;
+    let cfg = SourceConfig::parse(&row.kind, &row.config)?;
+    let credential = source::decrypt_credential(&state, &row)?;
+
+    let fetched = match &cfg {
+        SourceConfig::Ldap(cfg) => {
+            let mut connector =
+                LdapConnector::connect(cfg, credential.as_deref(), row.ca_cert_pem.as_deref())
+                    .await?;
+            let fetched = connector.fetch_users(Some(1)).await;
+            connector.unbind().await;
+            fetched?
+        }
+        SourceConfig::HttpJson(cfg) => {
+            crate::directory::http_json::fetch_users(
+                cfg,
+                credential.as_deref(),
+                state.config.outbound_allow_private,
+                Some(1),
+            )
+            .await?
+        }
+    };
+
+    // The normalized entry is what a run would read, which is the thing the
+    // admin is checking: fields as the sync sees them, groups as resolved.
+    let entry = fetched.first().map(|u| {
+        json!({
+            "external_id": u.external_id,
+            "external_dn": u.external_dn,
+            "email": u.email,
+            "username": u.username,
+            "display_name": u.display_name,
+            "department": u.department,
+            "groups": u.groups,
+        })
+    });
+
+    crate::audit::record(
+        &state,
+        AuditEvent {
+            actor: Some(actor),
+            action: "directory.source.probe",
+            resource_type: "directory_source",
+            resource_id: Some(code.clone()),
+            detail: json!({ "found": entry.is_some() }),
+            ip: None,
+            user_agent: crate::http::extract::user_agent(&headers),
+            client_id: None,
+        },
+    )
+    .await;
+
+    Ok(Json(json!({
+        "source": code,
+        "found": entry.is_some(),
+        "entry": entry,
+    })))
 }
 
 /// Checks a mapping against a pasted sample, before anything is saved.

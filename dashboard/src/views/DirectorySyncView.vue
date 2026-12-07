@@ -1145,6 +1145,7 @@ function duration(r: DirectoryRun): string {
                 :model-value="mappingValue"
                 :config="previewInput"
                 :sync-groups="form.sync_groups"
+                :source-code="editing"
                 @update:model-value="applyMapping"
               />
             </div>

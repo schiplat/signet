@@ -101,6 +101,25 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
 
 ### Added
 
+- **SCIM completeness.** `PATCH /Users` now writes `userName` and `emails`
+  (primary address wins), and `filter` is supported on the Users and Groups
+  list endpoints - the comparison subset (`eq`, `ne`, `co`, `sw`, `ew`, `pr`)
+  with `and`/`or`/`not` and parentheses; an unsupported operator answers 400
+  by name instead of returning the whole directory. Uniqueness conflicts on
+  SCIM writes answer **409** (RFC 7644) rather than 400. SCIM group
+  membership now rides `directory_groups` instead of the locally-managed
+  `users.groups` column, so an IdP pushing groups and an administrator
+  editing the tree no longer write the same array blindly; the directory
+  sync preserves SCIM-owned group ids when it rewrites the column, and every
+  membership reader (claim, counts, listings, deletes) sees the union.
+- **Mapping probe.** `POST /admin/directory/sources/{code}/probe` fetches one
+  live entry through the same connector a sync uses and returns it
+  normalized - the fields a run would read - so the mapping page can be
+  checked against the real directory instead of a pasted guess. Audited.
+- **Alertmanager rules** ship in `deploy/prometheus-alerts.yml`: sync
+  staleness, open conflicts, outbox backlog and drops, sync failures.
+  `signet_outbox_pending` and `signet_outbox_dropped_total` are new metrics.
+
 - **Security-alert email, catalogue-driven and configurable.** A single
   catalogue (`notify::catalog`) maps audit actions to a recipient audience and
   a default; Settings -> Security alerts renders one switch per entry from the
@@ -139,6 +158,13 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
     email auto-link onto a pre-existing account were silent. All binds of a
     pre-existing account now alert; JIT provisioning does not, since the
     identity and the account are born in the same login the owner performed.
+
+### Breaking
+
+- **SCIM uniqueness conflicts answer 409, not 400** (`userName`, `email`,
+  `externalId` on create/PUT/PATCH). RFC 7644 defines a conflict with another
+  resource as a conflict; IdPs that matched on the 400 text may need to match
+  on the code instead.
 
 ### Fixed
 

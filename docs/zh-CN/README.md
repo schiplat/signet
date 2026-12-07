@@ -45,11 +45,9 @@ Signet 是面向内部系统的统一身份认证服务（OIDC IdP）。本页�
 | 项目 | 说明 |
 |---|---|
 | 手机号短信验证绑定 | `phone` 目前是未验证的联系信息；绑定需要短信网关与发送限流/防重放 |
-| Alertmanager 告警对接 | 指标已在 `/metrics` 暴露，尚未接入 Alertmanager |
-| SCIM `PATCH /Users` 写 `userName` / `emails` | 需先定义唯一冲突对推送客户端的语义（409 还是合并）；目前已支持 `active` 与 `displayName` |
-| SCIM `filter` | 带 `filter` 的请求返回 400，而不是静默返回整个目录 |
-| SCIM 组写入 `directory_groups` | SCIM 的组成员关系目前仍写本地 `users.groups` 列 |
-| 从上游拉取样例（probe） | 映射预览依赖手工粘贴样例；从目录抓取样例（使 LDAP 组列变精确）尚未实现 |
+| SCIM 组写入 `directory_groups`：目录树的成员编辑 | SCIM 成员关系走 `directory_groups`，计数与 claim 均已生效；但目录树对 SCIM 组的成员编辑仍写本地列，从树上移除 SCIM 成员会同时清理两列 |
+| 上游样例 probe 的原始属性视图 | probe 返回规范化条目（同步实际读到的字段）；原始上游属性文档仍需粘贴 |
+| 前端安全审计后续 | dashboard 渲染路径尚未做专项安全审计；XSS 面审查与下方 crypto 审计同批跟踪 |
 
 有意不做：SAML、钉钉/企微连接器、多活动实例水平扩展、部门层级前缀匹配。
 

@@ -584,14 +584,15 @@ only seeds the first start.
 
 | Method/path | Notes |
 |-----------|------|
-| `GET/POST /scim/v2/Users` | List / create (`userName`→email, `active`→status, `externalId`) |
-| `GET/PUT/PATCH/DELETE /scim/v2/Users/{id}` | Look up by id / externalId / email |
-| `GET/POST /scim/v2/Groups` | List / create |
-| `GET/PATCH/DELETE /scim/v2/Groups/{id}` | Read / add-remove members / delete |
-| `GET /scim/v2/ServiceProviderConfig` | Capability declaration |
+| `GET/POST /scim/v2/Users` | List / create (`userName`→username+email, `active`→status, `externalId`). `filter` supported (eq/ne/co/sw/ew/pr, and/or/not) |
+| `GET/PUT/PATCH/DELETE /scim/v2/Users/{id}` | Look up by id / externalId / email. PUT and PATCH both write `userName` / `emails` (primary wins); uniqueness conflicts answer **409** |
+| `GET/POST /scim/v2/Groups` | List / create; `filter` on `displayName` / `externalId` |
+| `GET/PATCH/DELETE /scim/v2/Groups/{id}` | Read / add-remove members / delete. Membership rides `directory_groups` (the claim unions it with the local column); the sync preserves SCIM-owned ids when it rewrites the column |
+| `GET /scim/v2/ServiceProviderConfig` | Capability declaration (`filter.supported: true`) |
 
-Groups take `users.groups[]` as the membership source (`scim_groups` stores group
-metadata), consistent with the OIDC `groups` claim.
+Group metadata lives in `scim_groups`; membership rides `users.directory_groups`
+so an IdP pushing groups and an administrator editing the tree own different
+columns, and the OIDC `groups` claim unions both.
 
 ## 11. Integration status
 

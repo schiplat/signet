@@ -808,6 +808,15 @@ export type AlertSettings = {
   alerts: AlertSwitch[];
 };
 
+/** One normalized entry fetched live from a configured directory source. */
+export async function probeDirectorySource(code: string) {
+  const res = await fetch(`/api/v1/admin/directory/sources/${encodeURIComponent(code)}/probe`, {
+    method: "POST",
+    credentials: "include",
+  });
+  return parseJson<{ source: string; found: boolean; entry: Record<string, unknown> | null }>(res);
+}
+
 /** One in-app notification (the bell in the top bar). */
 export type AppNotification = {
   id: string;
@@ -818,10 +827,13 @@ export type AppNotification = {
   read: boolean;
 };
 
-export async function fetchMyNotifications(params?: { unread?: boolean; page_size?: number }) {
+export async function fetchMyNotifications(
+  params?: { unread?: boolean; page_size?: number; page?: number },
+) {
   const q = new URLSearchParams();
   if (params?.unread) q.set("unread", "true");
   if (params?.page_size) q.set("page_size", String(params.page_size));
+  if (params?.page) q.set("page", String(params.page));
   const qs = q.toString();
   const res = await fetch(`/api/v1/me/notifications${qs ? `?${qs}` : ""}`, {
     credentials: "include",

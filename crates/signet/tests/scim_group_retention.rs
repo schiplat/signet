@@ -7,11 +7,13 @@
 //!
 //! Two properties have to hold at once, and they pull in opposite directions:
 //!
-//! * the membership must stop granting — `users.groups` is what the `groups`
-//!   claim is built from, so a deleted group must not keep admitting people;
+//! * the membership must stop granting — the `groups` claim unions
+//!   `users.groups` and `users.directory_groups`, so a deleted group must not
+//!   keep admitting people from either;
 //! * the membership must survive somewhere, or the delete is unrecoverable.
 //!
-//! So the name comes out of `users.groups` and the member list goes onto the
+//! SCIM membership rides `directory_groups` (the ownership fix); the name
+//! comes out of the resolved union and the member list goes onto the
 //! tombstone.
 //!
 //! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
@@ -104,11 +106,17 @@ async fn members_at_delete(pool: &PgPool, id: Uuid) -> Option<Vec<Uuid>> {
         .expect("read the tombstone")
 }
 
+/// The effective membership: the claim unions the local and the directory/SCIM
+/// columns, so this is what "the member carries the group" means now.
 async fn user_groups(pool: &PgPool, user: Uuid) -> Vec<String> {
-    signet::models::user_by_id(pool, user)
+    let u = signet::models::user_by_id(pool, user)
         .await
-        .expect("read the user")
-        .groups
+        .expect("read the user");
+    let mut names = u.groups.clone();
+    names.extend(u.directory_groups.clone());
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// The whole lifecycle in one test, because the SCIM token is a singleton row

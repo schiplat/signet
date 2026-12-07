@@ -845,8 +845,19 @@ Dashboard：新建数据源时可选 kind（创建后不可改，与 API 一致�
 - `deny_unknown_fields`：拼错的请求字段（例如 `sample_json`）会 400，而不是静默变成"没样例、校验通过"；
 - **不写审计**：它不写库、不读库、不持有凭据，且在编辑映射时会被反复调用；真正需要审计的是配置的保存（`directory.source.*`）。样例同样**不持久化**。
 
-### 13.1.4 一处刻意的近似
+### 13.1.4 `POST /admin/directory/sources/{code}/probe`（admin-only，实时）
 
+通过同步所用的同一连接器（LDAP 搜索或带存储凭据的 HTTP JSON，`limit 1`）抓取
+**一条**真实条目，返回规范化后的字段——`{ external_id, external_dn, email,
+username, display_name, department, groups }`——即一次运行实际会读到的内容。
+映射页的 **Fetch a live entry** 按钮（保存源后出现）即调用此端点。
+
+- 凭据仅在内存中解密；条目返回给调用者，不落库、不进日志。
+- 审计为 `directory.source.probe`，detail 仅 `{ found }`——与粘贴预览不同，
+  此操作会建立连接并读取存储凭据，该行为必须留痕。
+- 错误原样呈现（源不可达、bind 被拒），这正是本端点的目的：检查连通性。
+
+### 13.1.5 一次有意的近似
 LDAP 的组在真实同步里是从**组侧**搜索得到（`fetch_group_membership` 对 `group_base_dn` 做带 `group_filter` 的服务器端搜索）。粘贴的 LDIF 没有服务器可查，只能按"DN 落在 `group_base_dn` 之下且带 `group_member_attribute`"推定成员关系。
 
 因此组列在 LDIF 模式下标注**最佳推定**（`warnings`），其余五列是精确的。精确答案留给"从上游拉取样例"（不做 probe 就不做精确承诺）。

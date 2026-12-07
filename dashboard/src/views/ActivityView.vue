@@ -8,9 +8,12 @@ import TablePagination from "@/components/ui/TablePagination.vue";
 import {
   fetchMyActivity,
   fetchMyAlertSettings,
+  fetchMyNotifications,
+  markNotificationsRead,
   updateMyAlertSettings,
   type ActivityItem,
   type AlertSettings,
+  type AppNotification,
 } from "@/lib/api";
 import UiButton from "@/components/ui/UiButton.vue";
 
@@ -158,8 +161,52 @@ async function onSaveAlerts() {
   }
 }
 
+// ── Notification history ─────────────────────────────────────────────────
+
+const notifications = ref<AppNotification[]>([]);
+const notifTotal = ref(0);
+const notifUnread = ref(0);
+const notifPage = ref(1);
+const notifPageSize = ref(20);
+const notifLoading = ref(false);
+
+const notifPageCount = computed(() => Math.max(1, Math.ceil(notifTotal.value / notifPageSize.value)));
+const notifRange = computed(() => {
+  if (notifTotal.value === 0) return "0";
+  const start = (notifPage.value - 1) * notifPageSize.value + 1;
+  const end = Math.min(notifPage.value * notifPageSize.value, notifTotal.value);
+  return `${start}–${end} of ${notifTotal.value}`;
+});
+
+async function loadNotifications() {
+  notifLoading.value = true;
+  try {
+    const res = await fetchMyNotifications({ page: notifPage.value, page_size: notifPageSize.value });
+    notifications.value = res.items;
+    notifTotal.value = res.total;
+    notifUnread.value = res.unread;
+  } catch {
+    /* the section shows what it has; a failed poll is retried on navigation */
+  } finally {
+    notifLoading.value = false;
+  }
+}
+
+async function onMarkAllRead() {
+  try {
+    const res = await markNotificationsRead({ all: true });
+    notifUnread.value = res.unread;
+    notifications.value = notifications.value.map((n) => ({ ...n, read: true }));
+  } catch {
+    /* reload on next navigation */
+  }
+}
+
+watch(notifPage, loadNotifications);
+
 onMounted(load);
 onMounted(loadAlerts);
+onMounted(loadNotifications);
 </script>
 
 <template>
@@ -331,6 +378,67 @@ onMounted(loadAlerts);
         </UiButton>
         <span v-if="alertSaved" class="text-xs text-muted-foreground">Saved</span>
       </div>
+    </section>
+
+    <section class="space-y-3">
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-semibold tracking-tight">Notification history</h2>
+          <p class="type-meta mt-1">
+            Every security alert delivered to your account, in-app and by email.
+            {{ notifUnread > 0 ? `${notifUnread} unread.` : "" }}
+          </p>
+        </div>
+        <UiButton
+          v-if="notifUnread > 0"
+          size="sm"
+          variant="ghost"
+          @click="onMarkAllRead"
+        >
+          Mark all read
+        </UiButton>
+      </div>
+
+      <section class="surface-card overflow-hidden">
+        <div v-if="notifLoading" class="py-8 text-center text-sm text-muted-foreground">
+          Loading…
+        </div>
+        <ul v-else-if="notifications.length" class="divide-y divide-border/40">
+          <li
+            v-for="n in notifications"
+            :key="n.id"
+            class="flex items-start justify-between gap-4 px-5 py-3"
+            :class="n.read ? 'opacity-60' : ''"
+          >
+            <div class="min-w-0">
+              <p class="flex items-center gap-2 text-sm font-medium">
+                <span
+                  v-if="!n.read"
+                  class="h-2 w-2 shrink-0 rounded-full bg-primary"
+                  title="Unread"
+                />
+                {{ n.subject }}
+              </p>
+              <p class="type-meta mt-0.5 line-clamp-2 text-xs">{{ n.body }}</p>
+            </div>
+            <time class="shrink-0 type-meta text-xs" :title="n.created_at">
+              {{ new Date(n.created_at).toLocaleString() }}
+            </time>
+          </li>
+        </ul>
+        <div v-else class="py-8 text-center text-sm text-muted-foreground">
+          No notifications yet. Security alerts you have enabled appear here.
+        </div>
+
+        <TablePagination
+          v-if="notifTotal > 0"
+          v-model:page="notifPage"
+          v-model:page-size="notifPageSize"
+          :total="notifTotal"
+          :page-count="notifPageCount"
+          :range-label="notifRange"
+        />
+      </section>
     </section>
 
     <section class="space-y-3">

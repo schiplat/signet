@@ -1280,9 +1280,34 @@ async fn update_user(
             display_name = CASE WHEN scim_managed THEN display_name ELSE $4 END,
             directory_disabled = FALSE,
             status = CASE WHEN local_disabled OR scim_disabled THEN 'disabled' ELSE 'active' END,
+            -- SCIM-owned groups ride this column too (a SCIM push writes
+            -- `directory_groups`, not `users.groups`), so the sync's own
+            -- resolved set keeps its order and any SCIM-owned id the row
+            -- already carries is appended after it - otherwise an IdP pushing
+            -- memberships and a directory owning them would erase each other
+            -- on alternate runs. Order matters: the fingerprint compares it,
+            -- and a reshuffle would turn an unchanged run into an Update.
             directory_groups = CASE WHEN scim_managed THEN directory_groups
                                     WHEN $5::text[] IS NULL THEN directory_groups
-                                    ELSE signet_group_ids($5, 'directory', $6) END,
+                                    ELSE (
+                                        SELECT COALESCE(array_agg(gid ORDER BY ord), '{}')
+                                        FROM (
+                                            SELECT t.gid, t.ord
+                                            FROM unnest(signet_group_ids($5, 'directory', $6))
+                                                 WITH ORDINALITY AS t(gid, ord)
+                                            UNION ALL
+                                            SELECT e.gid, 100000 + e.ord
+                                            FROM unnest(directory_groups)
+                                                 WITH ORDINALITY AS e(gid, ord)
+                                            WHERE e.gid IN (
+                                                SELECT id FROM scim_groups
+                                                WHERE source = 'scim' AND deleted_at IS NULL
+                                            )
+                                              AND e.gid NOT IN (
+                                                SELECT unnest(signet_group_ids($5, 'directory', $6))
+                                            )
+                                        ) merged
+                                    ) END,
             updated_at = NOW()
         WHERE id = $1
         RETURNING (SELECT was FROM before), status

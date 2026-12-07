@@ -49,6 +49,26 @@ pub async fn sweep_once(state: &AppState, retention_days: i64) -> anyhow::Result
         tracing::info!(pruned, retention_days, "pruned audit logs");
     }
 
+    // In-app notifications share the audit retention window: they are the
+    // second copy of an alert that also went out by mail, and without this
+    // they grow forever on a busy instance. Read ones and old unread ones
+    // both go - an unread alert from beyond the retention window has its
+    // email counterpart and the audit log as the record.
+    let stale = sqlx::query(
+        "DELETE FROM user_notifications \
+         WHERE created_at < NOW() - make_interval(days => $1::int) OR read_at IS NOT NULL",
+    )
+    .bind(retention_days)
+    .execute(pool)
+    .await?;
+    if stale.rows_affected() > 0 {
+        tracing::info!(
+            pruned = stale.rows_affected(),
+            retention_days,
+            "pruned in-app notifications"
+        );
+    }
+
     for (table, column) in EXPIRING_TABLES {
         // Postgres has no `DELETE ... LIMIT`; the bounded form deletes by the
         // primary keys of one batch of expired rows. `refresh_tokens` is the
