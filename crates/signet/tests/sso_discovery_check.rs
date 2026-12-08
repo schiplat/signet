@@ -16,7 +16,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
 /// POSTs a JSON body to the admin router with `cookie` ("" = unauthenticated).
@@ -70,6 +70,21 @@ async fn serve_discovery(status_line: &'static str, payload: String) -> String {
         let Ok((mut socket, _)) = listener.accept().await else {
             return;
         };
+        // Drain the request head before answering. Closing a socket that
+        // still has unread request bytes pending makes the kernel answer
+        // RST instead of FIN, and the RST can reach the client before it
+        // has read the response — the fetch then reports "error sending
+        // request" even though the document was served. The connector's
+        // test server reads first for exactly this reason.
+        let mut buf = vec![0u8; 4096];
+        let mut read = 0usize;
+        loop {
+            let n = socket.read(&mut buf[read..]).await.expect("read request");
+            read += n;
+            if n == 0 || read == buf.len() || buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
         let response = format!(
             "{status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
             payload.len(),
