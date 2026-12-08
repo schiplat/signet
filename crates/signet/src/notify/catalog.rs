@@ -212,6 +212,14 @@ pub const ALERTS: &[AlertSpec] = &[
         "An application was granted access to the account.",
     ),
     account(
+        "device_approved",
+        "oauth.device_decision",
+        true,
+        true,
+        "Device approved",
+        "A device sign-in request was approved for the account.",
+    ),
+    account(
         "refresh_reuse",
         "oauth.refresh_reuse",
         true,
@@ -591,6 +599,7 @@ pub const MANDATORY_ACCOUNT_ALERTS: &[&str] = &[
     "passkey_remove",
     "identity_link",
     "identity_unlink",
+    "device_approved",
     "refresh_reuse",
     "account_disabled",
     "directory_suspended",

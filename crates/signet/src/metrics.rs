@@ -52,6 +52,12 @@ static OUTBOX_PENDING: AtomicU64 = AtomicU64::new(0);
 /// is a notification that was composed and never arrived.
 static OUTBOX_DROPPED_TOTAL: AtomicU64 = AtomicU64::new(0);
 
+/// Forward-auth verification requests: every request to a protected service
+/// fires one. Aggregate only (no per-path labels in this metrics surface) -
+/// it shows the scale of proxy-protected traffic, and a spike against a
+/// quiet deployment is worth noticing.
+static FORWARD_AUTH_VERIFY_TOTAL: AtomicU64 = AtomicU64::new(0);
+
 static TOKENS_ISSUED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static MFA_VERIFY_TOTAL: AtomicU64 = AtomicU64::new(0);
 static MFA_VERIFY_FAILURES_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -149,6 +155,10 @@ pub fn set_outbox_pending(pending: i64) {
 
 pub fn inc_outbox_dropped() {
     OUTBOX_DROPPED_TOTAL.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn inc_forward_auth_verify() {
+    FORWARD_AUTH_VERIFY_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 pub fn inc_tokens_issued() {
     TOKENS_ISSUED_TOTAL.fetch_add(1, Ordering::Relaxed);
@@ -302,6 +312,13 @@ fn render() -> String {
     out.push_str(&format!(
         "signet_outbox_dropped_total {}\n",
         OUTBOX_DROPPED_TOTAL.load(Ordering::Relaxed)
+    ));
+
+    out.push_str("# HELP signet_forward_auth_verify_total Forward-auth verification requests (proxied services).\n");
+    out.push_str("# TYPE signet_forward_auth_verify_total counter\n");
+    out.push_str(&format!(
+        "signet_forward_auth_verify_total {}\n",
+        FORWARD_AUTH_VERIFY_TOTAL.load(Ordering::Relaxed)
     ));
 
     out.push_str("# HELP signet_tokens_issued_total OIDC token responses issued.\n");

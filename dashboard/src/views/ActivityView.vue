@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AppWindow, ChevronRight, Fingerprint, KeyRound, Laptop, LogIn, LogOut, ShieldCheck, ShieldAlert, Smartphone, UserRound } from "@lucide/vue";
+import { AppWindow, ChevronRight, Fingerprint, Globe, KeyRound, Laptop, LogIn, LogOut, ShieldCheck, ShieldAlert, Smartphone, UserRound } from "@lucide/vue";
 import { computed, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useAuthStore } from "@/stores/auth";
@@ -64,6 +64,12 @@ const ACTION_META: Record<string, { label: string; icon: typeof LogIn; tone: "ok
   "mfa.passkey_enroll": { label: "Added a passkey", icon: KeyRound, tone: "ok" },
   "mfa.passkey_remove": { label: "Removed a passkey", icon: KeyRound, tone: "muted" },
   "oauth.consent_revoke": { label: "Revoked app access", icon: LogOut, tone: "muted" },
+  "oauth.device_decision": {
+    label: "Decided a device sign-in request",
+    icon: Smartphone,
+    tone: "warn",
+  },
+  "settings.cookie_domain_update": { label: "Changed cookie domain", icon: Globe, tone: "muted" },
 };
 
 const TONE_CLASS: Record<string, string> = {

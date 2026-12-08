@@ -164,6 +164,7 @@ async fn verify(
     // services, so auditing it would bury the trail under bulk traffic. The
     // sign-in that created the session is already audited, as is everything
     // the user does upstream.
+    crate::metrics::inc_forward_auth_verify();
     let user = crate::auth::session::current_user(&state, &headers).await;
     let user = match user {
         Ok(u) => u,

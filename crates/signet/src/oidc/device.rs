@@ -223,12 +223,13 @@ pub async fn confirm(
         .ok_or_else(|| AppError::bad_request("user_code is required"))?;
     let allow = body.get("allow").and_then(|v| v.as_bool()).unwrap_or(false);
 
-    let outcome = sqlx::query_scalar::<_, String>(
+    type DecisionRow = (String, String, String);
+    let outcome: DecisionRow = sqlx::query_as(
         "UPDATE device_codes \\
          SET status = CASE WHEN $1::bool THEN 'approved' ELSE 'denied' END, \\
              user_id = $2::uuid \\
          WHERE user_code_hash = $3 AND status = 'pending' AND expires_at > NOW() \\
-         RETURNING status",
+         RETURNING status, client_id, scope",
     )
     .bind(allow)
     .bind(user.id)
@@ -239,7 +240,51 @@ pub async fn confirm(
         AppError::not_found("no pending device request for this code (it may have expired)")
     })?;
 
-    Ok(Json(json!({ "ok": true, "status": outcome })))
+    // The decision grants (or refuses) a credential for the account, so both
+    // outcomes are audited; an approval additionally mandatory-alerts the
+    // account - the device can now obtain tokens as this user.
+    crate::audit::record(
+        &state,
+        crate::audit::AuditEvent {
+            actor: Some(user.clone()),
+            action: "oauth.device_decision",
+            resource_type: "client",
+            resource_id: Some(outcome.1.clone()),
+            detail: json!({
+                "client_id": outcome.1.clone(),
+                "scope": outcome.2.clone(),
+                "decision": if allow { "approved" } else { "denied" },
+            }),
+            ip: None,
+            user_agent: None,
+            client_id: Some(outcome.1.clone()),
+        },
+    )
+    .await;
+    if allow {
+        crate::notify::dispatch(
+            &state,
+            "device_approved",
+            Some(user.id),
+            Some(user.id),
+            crate::notify::composer::Email::new(
+                "A device was approved to access your account",
+                crate::notify::catalog::Audience::Account,
+            )
+            .lead("A device sign-in request for your account was just approved.")
+            .fact("Account", &user.email)
+            .fact("Application", &outcome.1)
+            .fact("Scopes", &outcome.2)
+            .fact("When", crate::notify::composer::now_line())
+            .advice(
+                "If this was not you, change your password immediately and review active \
+                 sessions - the device can now obtain tokens as you.",
+            ),
+        )
+        .await;
+    }
+
+    Ok(Json(json!({ "ok": true, "status": outcome.0 })))
 }
 
 // ── The device's polling half: the token grant ─────────────────────────────
