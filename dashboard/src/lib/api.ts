@@ -1871,6 +1871,28 @@ export async function fetchSsoCallbackUrl() {
   return parseJson<{ callback_url: string }>(res);
 }
 
+/** Live OIDC discovery probe behind the Providers dialog's Check button.
+ * Every failure — shape, policy, DNS, status, parse — comes back as
+ * `{ ok: false, error }` with a 200, so the dialog can show it inline. */
+export async function checkSsoDiscovery(issuer: string) {
+  const res = await fetch("/api/v1/admin/sso/discovery-check", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ issuer }),
+  });
+  return parseJson<{
+    ok: boolean;
+    error?: string;
+    issuer_reported?: string | null;
+    authorization_endpoint?: string | null;
+    token_endpoint?: string | null;
+    userinfo_endpoint?: string | null;
+    scopes_supported?: string[];
+    warnings?: { field: string; error: string }[];
+  }>(res);
+}
+
 /** Public (pre-auth): enabled providers for the login page buttons. */
 export async function fetchEnabledSsoProviders() {
   const res = await fetch("/api/v1/auth/sso/providers");

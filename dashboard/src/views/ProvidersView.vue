@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { Check, Copy, Link2, Plus, Trash2 } from "@lucide/vue";
-import { onMounted, ref, useId } from "vue";
+import { Check, Copy, Link2, Plus, RefreshCw, Trash2 } from "@lucide/vue";
+import { computed, onMounted, ref, useId } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import { splitList } from "@/lib/directoryMapping";
 import SsoProviderIcon from "@/components/ui/SsoProviderIcon.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import { useDialog } from "@/composables/useDialog";
 import {
+  checkSsoDiscovery,
   createSsoProvider,
   deleteSsoProvider,
   fetchSsoCallbackUrl,
@@ -20,8 +21,10 @@ import { confirm } from "@/lib/confirm";
 
 /**
  * Upstream identity providers: the IdPs people sign in with (GitHub, Google,
- * Feishu, WeChat Open Platform, any OIDC issuer). Moved out of Integrations
- * into Identity, next to the other sign-in participants.
+ * Feishu, WeChat Open Platform, any OIDC issuer). The create/edit dialog is
+ * organised the way the operator works: pick the type, paste the credentials
+ * from that provider's console, copy the exact callback URL back into it,
+ * then — for OIDC — verify the issuer answers discovery before saving.
  */
 
 const loading = ref(true);
@@ -59,6 +62,14 @@ const ssoForm = ref({
   enabled: true,
 });
 
+/*
+ * Name and display name auto-follow the chosen type (Casdoor's pattern) until
+ * the operator edits them — the identifier is a suggestion, not a concept to
+ * understand before picking a provider.
+ */
+const codeEdited = ref(false);
+const displayNameEdited = ref(false);
+
 const SSO_TYPE_LABELS: Record<SsoProviderType, string> = {
   github: "GitHub",
   google: "Google",
@@ -67,12 +78,94 @@ const SSO_TYPE_LABELS: Record<SsoProviderType, string> = {
   oidc: "Generic OIDC",
 };
 
+/** Where the credentials come from, per type: one line plus the console link. */
+const SSO_TYPE_HELP: Record<SsoProviderType, { text: string; url?: string }> = {
+  github: {
+    text: "Create the app under GitHub → Settings → Developer settings → OAuth Apps; paste the callback URL below as its Authorization callback URL.",
+    url: "https://github.com/settings/developers",
+  },
+  google: {
+    text: "Create an OAuth client ID under Google Cloud Console → APIs & Services → Credentials (application type: Web application).",
+    url: "https://console.cloud.google.com/apis/credentials",
+  },
+  feishu: {
+    text: "Create a company self-built app on the Feishu Open Platform. It must return email for first-time link / login: enable contact:user.email:readonly (and contact:user.employee:readonly for enterprise_email), then publish the app.",
+    url: "https://open.feishu.cn/app",
+  },
+  wechat: {
+    text: "Register a website application on WeChat Open Platform. It provides no email, so accounts link via a pending password bind or an already-signed-in session.",
+    url: "https://open.weixin.qq.com",
+  },
+  oidc: {
+    text: "Point the issuer at your provider's OIDC discovery origin, then run the check below before saving — a typo'd issuer otherwise only fails at first sign-in.",
+  },
+};
+
+function suggestCode(type: SsoProviderType): string {
+  const taken = new Set(ssoProviders.value.map((p) => p.code));
+  if (!taken.has(type)) return type;
+  let n = 2;
+  while (taken.has(`${type}-${n}`)) n += 1;
+  return `${type}-${n}`;
+}
+
+function onTypeChange() {
+  discoveryResult.value = null;
+  if (ssoEditing.value) return; // type is immutable on an existing provider
+  const type = ssoForm.value.provider_type;
+  if (!codeEdited.value) ssoForm.value.code = suggestCode(type);
+  if (!displayNameEdited.value) ssoForm.value.display_name = SSO_TYPE_LABELS[type];
+}
+
+// --- Discovery check (generic OIDC) ---
+type DiscoveryResult = {
+  ok: boolean;
+  error?: string;
+  issuer_reported?: string | null;
+  authorization_endpoint?: string | null;
+  token_endpoint?: string | null;
+  userinfo_endpoint?: string | null;
+  scopes_supported?: string[];
+  warnings?: { field: string; error: string }[];
+};
+const discoveryLoading = ref(false);
+const discoveryResult = ref<DiscoveryResult | null>(null);
+
+async function onDiscoveryCheck() {
+  const issuer = ssoForm.value.issuer_url.trim();
+  if (!issuer) {
+    ssoErr.value = "Enter the issuer URL first";
+    return;
+  }
+  discoveryLoading.value = true;
+  discoveryResult.value = null;
+  try {
+    discoveryResult.value = await checkSsoDiscovery(issuer);
+  } catch (e) {
+    discoveryResult.value = {
+      ok: false,
+      error: e instanceof Error ? e.message : "Check failed",
+    };
+  } finally {
+    discoveryLoading.value = false;
+  }
+}
+
+// The exact callback URL this dialog is about: create mode derives it live
+// from the code being typed, edit mode knows the saved one.
+const editingCallback = ref("");
+const dialogCallbackUrl = computed(() =>
+  ssoEditing.value
+    ? editingCallback.value
+    : ssoCallbackUrl.value.replace("{code}", ssoForm.value.code || "…"),
+);
+
 function openSsoCreate() {
   ssoEditing.value = null;
   ssoForm.value = {
-    code: "",
+    code: suggestCode("github"),
     provider_type: "github",
-    display_name: "",
+    display_name: SSO_TYPE_LABELS.github,
     client_id: "",
     client_secret: "",
     issuer_url: "",
@@ -82,6 +175,10 @@ function openSsoCreate() {
     email_trust: "inherit",
     enabled: true,
   };
+  codeEdited.value = false;
+  displayNameEdited.value = false;
+  editingCallback.value = "";
+  discoveryResult.value = null;
   ssoErr.value = "";
   ssoShowModal.value = true;
 }
@@ -101,6 +198,11 @@ function openSsoEdit(p: SsoProvider) {
     email_trust: p.email_trust,
     enabled: p.enabled,
   };
+  // An existing provider owns its name and callback; nothing auto-fills.
+  codeEdited.value = true;
+  displayNameEdited.value = true;
+  editingCallback.value = p.callback_url;
+  discoveryResult.value = null;
   ssoErr.value = "";
   ssoShowModal.value = true;
 }
@@ -205,6 +307,7 @@ onMounted(async () => {
 
 const ssoCopiedCode = ref<string | null>(null);
 const ssoPatternCopied = ref(false);
+const dialogCallbackCopied = ref(false);
 
 async function copySsoUrl(text: string, key: string) {
   const ok = await copyText(text);
@@ -216,6 +319,11 @@ async function copySsoUrl(text: string, key: string) {
     ssoPatternCopied.value = true;
     window.setTimeout(() => {
       ssoPatternCopied.value = false;
+    }, 2000);
+  } else if (key === "__dialog__") {
+    dialogCallbackCopied.value = true;
+    window.setTimeout(() => {
+      dialogCallbackCopied.value = false;
     }, 2000);
   } else {
     ssoCopiedCode.value = key;
@@ -298,7 +406,7 @@ async function copyText(text: string): Promise<boolean> {
           <p class="text-[11px] leading-relaxed text-muted-foreground">
             All providers use the same path:
             <code class="rounded-lg bg-muted/40 px-1">/api/v1/auth/sso/&#123;code&#125;/callback</code>.
-            Copy the exact URL under each provider below — do not invent a different format.
+            The dialog shows the exact URL for the provider being edited.
           </p>
         </div>
 
@@ -385,148 +493,236 @@ async function copyText(text: string): Promise<boolean> {
           aria-modal="true"
           :aria-label="ssoEditing ? 'Edit sign-in provider' : 'New sign-in provider'"
           tabindex="-1"
-          class="relative z-10 my-auto w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain surface-card p-6 focus:outline-none"
+          class="relative z-10 my-auto w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain surface-card p-6 focus:outline-none"
           @keydown="a11ySso.onKeydown"
           @keydown.esc="!ssoSaving && (ssoShowModal = false)"
         >
-          <h2 class="mb-4 text-base font-semibold">
-            {{ ssoEditing ? "Edit sign-in provider" : "New sign-in provider" }}
-          </h2>
-          <form class="space-y-3.5" @submit.prevent="onSsoSave">
-            <div class="grid grid-cols-2 gap-3">
-              <div>
-                <label class="type-label mb-1.5 block" :for="`${iv}-sso-type`">Type</label>
-                <select :id="`${iv}-sso-type`" v-model="ssoForm.provider_type" class="field-input" :disabled="!!ssoEditing">
-                  <option value="github">GitHub</option>
-                  <option value="google">Google</option>
-                  <option value="feishu">Feishu</option>
-                  <option value="wechat">WeChat Open Platform</option>
-                  <option value="oidc">Generic OIDC</option>
-                </select>
-                <p
-                  v-if="ssoForm.provider_type === 'feishu'"
-                  class="type-meta mt-1.5 text-[11px] text-amber-700"
-                >
-                  Feishu must return email for first-time link / login. Enable
-                  contact:user.email:readonly (and contact:user.employee:readonly for
-                  enterprise_email), publish the app, then retry.
-                </p>
-                <p
-                  v-else-if="ssoForm.provider_type === 'wechat'"
-                  class="type-meta mt-1.5 text-[11px]"
-                >
-                  WeChat Open Platform does not provide email; users link via pending
-                  password bind or an already-signed-in session.
-                </p>
+          <div class="mb-4 flex items-center justify-between gap-3">
+            <h2 class="text-base font-semibold">
+              {{ ssoEditing ? "Edit sign-in provider" : "New sign-in provider" }}
+            </h2>
+            <label
+              class="flex shrink-0 items-center gap-2 text-xs text-muted-foreground"
+              :title="ssoForm.enabled ? 'Visible on the login page' : 'Hidden from the login page'"
+            >
+              <input v-model="ssoForm.enabled" type="checkbox" class="rounded" />
+              Enabled
+            </label>
+          </div>
+          <form class="space-y-4" @submit.prevent="onSsoSave">
+            <!-- Type & name -->
+            <div class="space-y-3">
+              <p class="type-eyebrow">Type &amp; name</p>
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label class="type-label mb-1.5 block" :for="`${iv}-sso-type`">Type</label>
+                  <select
+                    :id="`${iv}-sso-type`"
+                    v-model="ssoForm.provider_type"
+                    class="field-input"
+                    :disabled="!!ssoEditing"
+                    @change="onTypeChange"
+                  >
+                    <option value="github">GitHub</option>
+                    <option value="google">Google</option>
+                    <option value="feishu">Feishu</option>
+                    <option value="wechat">WeChat Open Platform</option>
+                    <option value="oidc">Generic OIDC</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="type-label mb-1.5 block" :for="`${iv}-sso-display-name`">Display name</label>
+                  <input
+                    :id="`${iv}-sso-display-name`"
+                    v-model="ssoForm.display_name"
+                    class="field-input"
+                    :placeholder="SSO_TYPE_LABELS[ssoForm.provider_type]"
+                    @input="displayNameEdited = true"
+                  />
+                </div>
               </div>
               <div>
                 <label class="type-label mb-1.5 block" :for="`${iv}-sso-code`">Code (URL slug)</label>
                 <input
                   :id="`${iv}-sso-code`"
                   v-model="ssoForm.code"
-                  class="field-input"
+                  class="field-input font-mono text-[12px]"
                   placeholder="github"
                   pattern="[a-zA-Z0-9_-]+"
                   :disabled="!!ssoEditing"
                   required
+                  @input="codeEdited = true"
+                />
+                <p class="type-meta mt-1 text-[11px]">
+                  {{ ssoEditing ? "The code is fixed once created — it is part of the callback URL." : "Suggested from the type; part of the provider's callback URL." }}
+                </p>
+              </div>
+            </div>
+
+            <!-- Credentials -->
+            <div class="space-y-3 border-t border-border/40 pt-4">
+              <p class="type-eyebrow">Credentials</p>
+              <p class="text-[11px] leading-relaxed text-muted-foreground">
+                {{ SSO_TYPE_HELP[ssoForm.provider_type].text }}
+                <a
+                  v-if="SSO_TYPE_HELP[ssoForm.provider_type].url"
+                  :href="SSO_TYPE_HELP[ssoForm.provider_type].url"
+                  target="_blank"
+                  rel="noreferrer"
+                  class="rounded-lg text-primary transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                >Open the provider's console<span aria-hidden="true"> ↗</span></a>
+              </p>
+              <div>
+                <label class="type-label mb-1.5 block" :for="`${iv}-sso-client-id`">Client ID</label>
+                <input :id="`${iv}-sso-client-id`" v-model="ssoForm.client_id" class="field-input" placeholder="App / client ID from the provider" required />
+              </div>
+              <div>
+                <label class="type-label mb-1.5 block" :for="`${iv}-sso-secret`">
+                  Client secret {{ ssoEditing ? "(leave blank to keep current)" : "" }}
+                </label>
+                <input
+                  :id="`${iv}-sso-secret`"
+                  v-model="ssoForm.client_secret"
+                  type="password"
+                  class="field-input"
+                  :placeholder="ssoEditing ? '••••••••••' : 'Client secret'"
+                  :required="!ssoEditing"
+                  autocomplete="new-password"
                 />
               </div>
             </div>
-            <div>
-              <label class="type-label mb-1.5 block" :for="`${iv}-sso-display-name`">Display name</label>
-              <input
-                :id="`${iv}-sso-display-name`"
-                v-model="ssoForm.display_name"
-                class="field-input"
-                :placeholder="SSO_TYPE_LABELS[ssoForm.provider_type]"
-              />
-            </div>
-            <div>
-              <label class="type-label mb-1.5 block" :for="`${iv}-sso-client-id`">Client ID</label>
-              <input :id="`${iv}-sso-client-id`" v-model="ssoForm.client_id" class="field-input" placeholder="App / client ID from the provider" required />
-            </div>
-            <div>
-              <label class="type-label mb-1.5 block" :for="`${iv}-sso-secret`">
-                Client secret {{ ssoEditing ? "(leave blank to keep current)" : "" }}
-              </label>
-              <input
-                :id="`${iv}-sso-secret`"
-                v-model="ssoForm.client_secret"
-                type="password"
-                class="field-input"
-                :placeholder="ssoEditing ? '••••••••••' : 'Client secret'"
-                :required="!ssoEditing"
-                autocomplete="new-password"
-              />
-            </div>
-            <div v-if="ssoForm.provider_type === 'oidc'">
-              <label class="type-label mb-1.5 block" :for="`${iv}-sso-issuer`">Issuer URL</label>
-              <input
-                :id="`${iv}-sso-issuer`"
-                v-model="ssoForm.issuer_url"
-                class="field-input"
-                placeholder="https://sso.example.com/realms/main"
-                required
-              />
-              <p class="type-meta mt-1 text-[11px]">
-                Discovery is read from issuer + /.well-known/openid-configuration
+
+            <!-- Callback URL: the value to paste into the provider's console -->
+            <div class="space-y-1.5 border-t border-border/40 pt-4">
+              <p class="type-eyebrow">Callback URL</p>
+              <div class="surface-inset flex items-center gap-2 px-3 py-2.5">
+                <code class="min-w-0 flex-1 truncate font-mono text-[11px]">{{ dialogCallbackUrl }}</code>
+                <UiButton
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  class="h-6 w-6 shrink-0"
+                  title="Copy callback URL"
+                  @click="copySsoUrl(dialogCallbackUrl, '__dialog__')"
+                >
+                  <Check v-if="dialogCallbackCopied" class="h-3.5 w-3.5 text-emerald-600" />
+                  <Copy v-else class="h-3.5 w-3.5" />
+                </UiButton>
+              </div>
+              <p class="text-[11px] leading-relaxed text-muted-foreground">
+                Register this exact URL with the provider — it follows the code, so a renamed
+                code (new provider) changes it.
               </p>
             </div>
-            <div>
-              <label class="type-label mb-1.5 block" :for="`${iv}-sso-scopes`">Scopes (optional)</label>
-              <input
-                :id="`${iv}-sso-scopes`"
-                v-model="ssoForm.scopes"
-                class="field-input"
-                placeholder="Leave blank for provider defaults"
-              />
-            </div>
-            <div>
-              <label class="type-label mb-1.5 block" :for="`${iv}-sso-domains`">Allowed email domains (optional)</label>
-              <input
-                :id="`${iv}-sso-domains`"
-                v-model="ssoForm.allowed_email_domains"
-                class="field-input font-mono text-[12px]"
-                placeholder="corp.example"
-              />
-              <p class="type-meta mt-1 text-[11px]">
-                Comma separated. Only these domains may sign in <em>through this provider</em>;
-                subdomains are included. It narrows the global allowlist in Settings and can never
-                widen it. Blank means this provider adds no restriction.
-              </p>
-            </div>
-            <div class="grid grid-cols-2 gap-3">
+
+            <!-- Generic OIDC: issuer + live discovery check + scopes -->
+            <div v-if="ssoForm.provider_type === 'oidc'" class="space-y-3 border-t border-border/40 pt-4">
+              <p class="type-eyebrow">OIDC discovery</p>
               <div>
-                <label class="type-label mb-1.5 block" :for="`${iv}-sso-jit`">Auto-create accounts (JIT)</label>
-                <select :id="`${iv}-sso-jit`" v-model="ssoForm.jit_mode" class="field-input">
-                  <option value="inherit">Follow global setting</option>
-                  <option value="on">Always (override global off)</option>
-                  <option value="off">Never (override global on)</option>
-                </select>
+                <label class="type-label mb-1.5 block" :for="`${iv}-sso-issuer`">Issuer URL</label>
+                <div class="flex items-center gap-2">
+                  <input
+                    :id="`${iv}-sso-issuer`"
+                    v-model="ssoForm.issuer_url"
+                    class="field-input"
+                    placeholder="https://sso.example.com/realms/main"
+                    required
+                    @input="discoveryResult = null"
+                  />
+                  <UiButton
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    class="shrink-0"
+                    :disabled="discoveryLoading || !ssoForm.issuer_url.trim()"
+                    title="Fetch the discovery document now and show the endpoints it names"
+                    @click="onDiscoveryCheck"
+                  >
+                    <RefreshCw class="h-3.5 w-3.5" :class="discoveryLoading && 'animate-spin'" />
+                    Check
+                  </UiButton>
+                </div>
                 <p class="type-meta mt-1 text-[11px]">
-                  First sign-in with a trusted email creates a local member. “Never” keeps
-                  sign-in to linking existing accounts — typical for open platforms like
-                  GitHub, while a corporate Feishu/Google tenant is safe to auto-create.
+                  Discovery is read from issuer + /.well-known/openid-configuration
+                </p>
+              </div>
+              <div v-if="discoveryResult" class="space-y-1.5">
+                <p v-if="discoveryResult.ok" class="notice notice-success text-xs">
+                  Discovery answered: authorization and token endpoints read.
+                  <template v-if="discoveryResult.issuer_reported">
+                    The document reports issuer
+                    <code class="font-mono">{{ discoveryResult.issuer_reported }}</code>.
+                  </template>
+                </p>
+                <p v-else class="notice notice-danger text-xs">
+                  {{ discoveryResult.error || "The discovery document could not be read." }}
+                </p>
+                <p
+                  v-for="w in discoveryResult.warnings ?? []"
+                  :key="w.field"
+                  class="notice notice-warning text-xs"
+                >
+                  {{ w.field }}: {{ w.error }}
                 </p>
               </div>
               <div>
-                <label class="type-label mb-1.5 block" :for="`${iv}-sso-email-trust`">Email trust</label>
-                <select :id="`${iv}-sso-email-trust`" v-model="ssoForm.email_trust" class="field-input">
-                  <option value="inherit">Provider's own verified flag</option>
-                  <option value="any">Any returned email counts as verified</option>
-                  <option value="verified">Require the verified flag</option>
-                </select>
-                <p class="type-meta mt-1 text-[11px]">
-                  GitHub, Google and standard OIDC report a verified flag — keep the default.
-                  Feishu reports none: “any email” is only for a tenant you control. WeChat
-                  has no email API at all, so this setting never applies to it.
-                </p>
+                <label class="type-label mb-1.5 block" :for="`${iv}-sso-scopes`">Scopes (optional)</label>
+                <input
+                  :id="`${iv}-sso-scopes`"
+                  v-model="ssoForm.scopes"
+                  class="field-input"
+                  placeholder="Leave blank for openid email profile"
+                />
               </div>
             </div>
-            <label class="flex items-center gap-2 text-sm">
-              <input v-model="ssoForm.enabled" type="checkbox" class="rounded" />
-              Enabled (visible on the login page)
-            </label>
+
+            <!-- Sign-in policy -->
+            <div class="space-y-3 border-t border-border/40 pt-4">
+              <p class="type-eyebrow">Sign-in policy</p>
+              <div>
+                <label class="type-label mb-1.5 block" :for="`${iv}-sso-domains`">Allowed email domains (optional)</label>
+                <input
+                  :id="`${iv}-sso-domains`"
+                  v-model="ssoForm.allowed_email_domains"
+                  class="field-input font-mono text-[12px]"
+                  placeholder="corp.example"
+                />
+                <p class="type-meta mt-1 text-[11px]">
+                  Comma separated. Only these domains may sign in <em>through this provider</em>;
+                  subdomains are included. It narrows the global allowlist in Settings and can never
+                  widen it. Blank means this provider adds no restriction.
+                </p>
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label class="type-label mb-1.5 block" :for="`${iv}-sso-jit`">Auto-create accounts (JIT)</label>
+                  <select :id="`${iv}-sso-jit`" v-model="ssoForm.jit_mode" class="field-input">
+                    <option value="inherit">Follow global setting</option>
+                    <option value="on">Always (override global off)</option>
+                    <option value="off">Never (override global on)</option>
+                  </select>
+                  <p class="type-meta mt-1 text-[11px]">
+                    First sign-in with a trusted email creates a local member. “Never” keeps
+                    sign-in to linking existing accounts — typical for open platforms like
+                    GitHub, while a corporate Feishu/Google tenant is safe to auto-create.
+                  </p>
+                </div>
+                <div>
+                  <label class="type-label mb-1.5 block" :for="`${iv}-sso-email-trust`">Email trust</label>
+                  <select :id="`${iv}-sso-email-trust`" v-model="ssoForm.email_trust" class="field-input">
+                    <option value="inherit">Provider's own verified flag</option>
+                    <option value="any">Any returned email counts as verified</option>
+                    <option value="verified">Require the verified flag</option>
+                  </select>
+                  <p class="type-meta mt-1 text-[11px]">
+                    GitHub, Google and standard OIDC report a verified flag — keep the default.
+                    Feishu reports none: “any email” is only for a tenant you control. WeChat
+                    has no email API at all, so this setting never applies to it.
+                  </p>
+                </div>
+              </div>
+            </div>
+
             <p v-if="ssoErr" class="field-error">{{ ssoErr }}</p>
             <div class="flex justify-end gap-2 pt-1">
               <UiButton type="button" variant="ghost" size="sm" :disabled="ssoSaving" @click="ssoShowModal = false">

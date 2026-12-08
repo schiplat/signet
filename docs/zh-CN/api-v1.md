@@ -511,6 +511,7 @@ SMTP 中继与 CAPTCHA，否则 PATCH 返回 409；请求路径每次都会复�
 | `PUT /api/v1/admin/sso/providers/{code}` | 更新；`client_secret` 留空保持不变，传入即轮换；`jit_mode` / `email_trust` 同创建 |
 | `DELETE /api/v1/admin/sso/providers/{code}` | 删除（级联删除绑定关系） |
 | `POST /api/v1/admin/sso/providers/{code}/enabled` | 启用/禁用 `{"enabled": bool}` |
+| `POST /api/v1/admin/sso/discovery-check` | **admin**：Providers 弹框 **Check** 按钮背后的 OIDC discovery 实时探测。`{"issuer": url}` → 与真实登录同一条出站策略（pinned client）、不走缓存地拉取文档，返回 `{"ok": true, issuer_reported, authorization_endpoint, token_endpoint, userinfo_endpoint, scopes_supported, warnings[]}`。所有失败——URL 不合法、`SIGNET_OUTBOUND_ALLOW_PRIVATE` 关闭时的私网目标、DNS、非 2xx、body 不可解析、会在换 token 时被出站策略拒绝的端点（列入 `warnings`）——都以 200 返回 `{"ok": false, "error": …}`，弹框可内联展示。只读：不落库、不审计 |
 | `GET/PATCH /api/v1/admin/settings/sso` | JIT 开户开关 `{"jit_provision": bool}`（写入 `app_settings`） |
 | `GET /api/v1/auth/sso/callback-url` | 返回统一 URL 模板：`{base}/api/v1/auth/sso/{provider}/callback` |
 

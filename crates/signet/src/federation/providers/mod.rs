@@ -13,7 +13,7 @@ mod wechat;
 pub use feishu::Feishu;
 pub use github::GitHub;
 pub use google::Google;
-pub use oidc::GenericOidc;
+pub use oidc::{fetch_discovery_doc, GenericOidc};
 pub use wechat::WeChat;
 
 use super::provider::{get_json, ProviderConfig, TokenSet};

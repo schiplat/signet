@@ -81,7 +81,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 登录参与方，一页一事：
 
 - **Applications**（`/clients`）——原 Clients 页（OAuth 客户端注册与管理）
-- **Providers**（`/providers`，admin）——用户用于第三方登录的上游身份提供方：新增 / 编辑 / 删除 / 启用停用 GitHub / Google / 飞书 / WeChat 开放平台 / 通用 OIDC；每个 provider 展示 **Callback URL** 与绑定账号数；编辑时 secret 留空表示「保持不变」（secret 永不回显）
+- **Providers**（`/providers`，admin）——用户用于第三方登录的上游身份提供方：新增 / 编辑 / 删除 / 启用停用 GitHub / Google / 飞书 / WeChat 开放平台 / 通用 OIDC；每个 provider 展示 **Callback URL** 与绑定账号数；编辑时 secret 留空表示「保持不变」（secret 永不回显）。弹框按操作顺序组织：类型与名称（名称与 code 由类型自动建议，手改后不再覆盖）、凭据（附各类型控制台指引）、可直接复制回 provider 控制台的**确切回调地址**；通用 OIDC 额外提供 **Check** 按钮实时拉取 discovery 文档（与真实登录同一条出站策略、不走缓存）并展示读到的端点——issuer 写错在这里暴露，而不是第一次登录时
 - **Devices**（`/devices`）——全实例的设备授权流程记录，可对 pending / approved 的授权 **Revoke**（approved 授权对应的 refresh token 一并吊销）；用户侧的批准页仍是 `/device`
 - **Consents**（`/consents`）——全实例的账号→应用授权总表（含 scopes），支持搜索，可逐条 **Withdraw**
 

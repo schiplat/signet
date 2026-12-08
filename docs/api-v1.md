@@ -730,6 +730,7 @@ in).
 | `PUT /api/v1/admin/sso/providers/{code}` | Update; an empty `client_secret` keeps the current one, a value rotates it; `jit_mode` / `email_trust` as on create |
 | `DELETE /api/v1/admin/sso/providers/{code}` | Delete (cascades bindings) |
 | `POST /api/v1/admin/sso/providers/{code}/enabled` | Enable/disable `{"enabled": bool}` |
+| `POST /api/v1/admin/sso/discovery-check` | **admin**: live OIDC discovery probe behind the Providers dialog's **Check** button. `{"issuer": url}` → the document is fetched uncached through the same pinned-client outbound policy a sign-in uses, answering `{"ok": true, issuer_reported, authorization_endpoint, token_endpoint, userinfo_endpoint, scopes_supported, warnings[]}`. Every failure — malformed URL, private target while `SIGNET_OUTBOUND_ALLOW_PRIVATE` is off, DNS, non-2xx, unparseable body, an endpoint that would be refused at exchange time (listed in `warnings`) — comes back as `{"ok": false, "error": …}` with a 200, so the dialog can show it next to the field. Read-only: nothing stored, nothing audited |
 | `GET/PATCH /api/v1/admin/settings/sso` | The JIT switch `{"jit_provision": bool}` (stored in `app_settings`) |
 | `GET /api/v1/auth/sso/callback-url` | The unified URL template: `{base}/api/v1/auth/sso/{provider}/callback` |
 

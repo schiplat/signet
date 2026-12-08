@@ -44,6 +44,7 @@ pub fn router() -> Router<AppState> {
             "/admin/settings/sso",
             get(get_sso_settings).patch(patch_sso_settings),
         )
+        .route("/admin/sso/discovery-check", post(discovery_check))
         // Admin-only despite the `/auth/` prefix: it is the value an admin
         // pastes into the provider's console, so it is read with admin rights.
         .route("/auth/sso/callback-url", get(callback_url))
@@ -306,6 +307,87 @@ fn validate_body(body: &ProviderBody, allow_private: bool) -> AppResult<()> {
         return Err(AppError::bad_request("client_id is required"));
     }
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct DiscoveryCheckBody {
+    issuer: String,
+}
+
+/// Live OIDC discovery probe behind the Providers dialog's **Check** button.
+///
+/// A typo'd issuer otherwise surfaces at first third-party sign-in — on the
+/// login page, far from the field that caused it. This runs the same fetch a
+/// real sign-in will (`{issuer}/.well-known/openid-configuration`, through the
+/// same pinned-client outbound policy), uncached, and reports the endpoints
+/// the document names. Every failure — shape, policy, DNS, status, parse — is
+/// a structured `{"ok": false, "error": …}` rather than a 4xx, so the dialog
+/// can show the reason next to the field it came from.
+///
+/// Read-only: nothing is stored, nothing is audited, the fetch never touches
+/// the sign-in path's discovery cache.
+async fn discovery_check(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<DiscoveryCheckBody>,
+) -> AppResult<Json<Value>> {
+    require_admin(&state, &headers).await?;
+    let allow_private = state.config.outbound_allow_private;
+    let issuer = body.issuer.trim().trim_end_matches('/');
+    if issuer.is_empty() {
+        return Ok(Json(json!({ "ok": false, "error": "issuer URL is empty" })));
+    }
+    if let Err(e) = crate::outbound::validate_shape(issuer, allow_private) {
+        return Ok(Json(json!({ "ok": false, "error": e.to_string() })));
+    }
+    let doc = match crate::federation::providers::fetch_discovery_doc(issuer, allow_private).await {
+        Ok(doc) => doc,
+        Err(e) => {
+            return Ok(Json(
+                json!({ "ok": false, "error": e.to_string().lines().next().unwrap_or("fetch failed") }),
+            ))
+        }
+    };
+
+    // The endpoints are upstream data: an endpoint that would be refused by
+    // the outbound policy (e.g. a private token endpoint while the deployment
+    // disallows private targets) would kill the exchange at first sign-in,
+    // which is exactly what this check exists to surface early.
+    let mut warnings: Vec<Value> = Vec::new();
+    let mut endpoint = |field: &str, doc: &Value| -> Option<String> {
+        let url = doc.get(field).and_then(|v| v.as_str()).map(str::to_string);
+        if let Some(url) = &url {
+            if let Err(e) = crate::outbound::validate_shape(url, allow_private) {
+                warnings.push(json!({ "field": field, "error": e.to_string() }));
+            }
+        } else if field == "authorization_endpoint" || field == "token_endpoint" {
+            warnings
+                .push(json!({ "field": field, "error": "missing from the discovery document" }));
+        }
+        url
+    };
+    let authorization = endpoint("authorization_endpoint", &doc);
+    let token = endpoint("token_endpoint", &doc);
+    let userinfo = endpoint("userinfo_endpoint", &doc);
+    let scopes_supported: Vec<String> = doc
+        .get("scopes_supported")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(Json(json!({
+        "ok": true,
+        "issuer_reported": doc.get("issuer").and_then(|v| v.as_str()),
+        "authorization_endpoint": authorization,
+        "token_endpoint": token,
+        "userinfo_endpoint": userinfo,
+        "scopes_supported": scopes_supported,
+        "warnings": warnings,
+    })))
 }
 
 async fn admin_create(

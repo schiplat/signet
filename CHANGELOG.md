@@ -101,6 +101,15 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
 
 ### Added
 
+- **The Providers dialog follows the operator's work.** Name and code are
+  suggested from the provider type (and stop auto-filling once edited),
+  credentials carry one line of per-type console guidance with the link, the
+  exact callback URL is shown (and copied) inside the dialog — derived live
+  from the code in create mode — and a generic-OIDC issuer can be verified
+  before saving: `POST /api/v1/admin/sso/discovery-check` fetches the
+  discovery document uncached through the same pinned-client outbound policy
+  a sign-in uses and reports the endpoints it names, with every failure as a
+  structured result the dialog shows next to the field.
 - **The sidebar's Identity section.** Applications (the Clients page,
   renamed), **Providers** (third-party sign-in, moved out of Integrations),
   **Devices** (device-authorization ceremonies across the tenant, with

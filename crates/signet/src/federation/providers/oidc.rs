@@ -34,13 +34,27 @@ async fn discovery(issuer: &str, allow_private: bool) -> Result<Value> {
     if let Some(doc) = cached {
         return Ok(doc);
     }
+    let doc = fetch_discovery_doc(&key, allow_private).await?;
+    cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key, (Instant::now(), doc.clone()));
+    Ok(doc)
+}
 
-    let url = format!("{key}/.well-known/openid-configuration");
-    // Validated and pinned in one step: the document is fetched from an address
-    // the outbound policy saw, not from whatever DNS answers at connect time.
-    // `issuer` is operator-supplied; whether literal private addresses are
-    // admitted is the deployment's SIGNET_OUTBOUND_ALLOW_PRIVATE decision,
-    // threaded through the provider config (internal IdPs are the point).
+/// One live discovery fetch — no cache. The Providers dialog's check button
+/// asks for *today's* answer, not the one a recent sign-in cached, so an
+/// issuer the operator just fixed is reported as fixed (and one they just
+/// broke is reported immediately).
+///
+/// Validated and pinned in one step: the document is fetched from an address
+/// the outbound policy saw, not from whatever DNS answers at connect time.
+/// `issuer` is operator-supplied; whether literal private addresses are
+/// admitted is the deployment's SIGNET_OUTBOUND_ALLOW_PRIVATE decision,
+/// threaded through the provider config (internal IdPs are the point).
+pub async fn fetch_discovery_doc(issuer: &str, allow_private: bool) -> Result<Value> {
+    let issuer = issuer.trim_end_matches('/');
+    let url = format!("{issuer}/.well-known/openid-configuration");
     let (client, url) = crate::outbound::pinned_client(&url, allow_private)
         .await
         .map_err(|e| anyhow!(e.to_string()))?;
@@ -53,12 +67,7 @@ async fn discovery(issuer: &str, allow_private: bool) -> Result<Value> {
             String::from_utf8_lossy(&body)
         ));
     }
-    let doc: Value = serde_json::from_slice(&body)?;
-    cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(key, (Instant::now(), doc.clone()));
-    Ok(doc)
+    Ok(serde_json::from_slice(&body)?)
 }
 
 /// Resolve the authorization endpoint: if `issuer_url` already looks like an

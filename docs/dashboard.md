@@ -132,7 +132,13 @@ The sign-in participants, one page each:
   in with: add, edit, delete and enable/disable via GitHub / Google / Feishu /
   WeChat Open Platform / generic OIDC; each provider shows its **Callback URL**
   and the number of bound accounts; an empty secret on edit means "keep
-  unchanged" (secrets are never returned)
+  unchanged" (secrets are never returned). The dialog follows the operator's
+  work: type & name (name and code are suggested from the type until edited),
+  credentials with one line of per-type console guidance, the **exact callback
+  URL** to paste into the provider's console, and — for generic OIDC — a
+  **Check** button that fetches the discovery document live (same outbound
+  policy as a real sign-in, uncached) and shows the endpoints it names, so a
+  typo'd issuer fails here rather than at first sign-in
 - **Devices** (`/devices`) — device-authorization ceremonies across the tenant,
   with **Revoke** for pending or approved grants (an approved grant's refresh
   tokens die with it); the human's approval page stays `/device`
