@@ -6,11 +6,17 @@ semantic versioning.
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-08
+
 The administrator lifecycle: setup opens once, recovery lives in the CLI, and
 administrators cannot take each other's credentials. The first-password rule
 applies to members, too. The first tier of the operations-hardening backlog:
 mass-disable breakers for directory sync, fail-closed authority retirement, a
 unified credential teardown, PAT lifecycle rules, and the manager boundary.
+The sign-in participants gather under the sidebar's Identity section, the
+Providers dialog follows the operator's work, security alerts arrive in-app as
+well as by email, and forward-auth plus the device flow bring services without
+OIDC support and clients without a browser into the same deployment.
 
 ### Breaking
 
@@ -98,9 +104,6 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
   notification targets are collected before the consents cascade away.
 - **`sync run --force`** overrides the directory-sync mass-disable circuit
   breakers, deliberately; dashboard triggers never set it.
-
-### Added
-
 - **The Providers dialog follows the operator's work.** Name and code are
   suggested from the provider type (and stop auto-filling once edited),
   credentials carry one line of per-type console guidance with the link, the
@@ -151,7 +154,8 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
 - **In-app notification history** on My security: the full alert list with
   paging, unread count and mark-all-read, matching the bell's data. In-app
   notifications now follow the audit retention window (read ones always, old
-  unread ones past it), so the table does not grow forever. `PATCH /Users` now writes `userName` and `emails`
+  unread ones past it), so the table does not grow forever.
+- **SCIM writes catch up with RFC 7644.** `PATCH /Users` now writes `userName` and `emails`
   (primary address wins), and `filter` is supported on the Users and Groups
   list endpoints - the comparison subset (`eq`, `ne`, `co`, `sw`, `ew`, `pr`)
   with `and`/`or`/`not` and parentheses; an unsupported operator answers 400
@@ -174,17 +178,10 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
   was already universal), carries the sentinel secret hash in the NOT NULL
   column, and secret rotation is refused for it. The registration response
   omits `client_secret` and declares `token_endpoint_auth_method: none`.
-- **In-app notification history** on My security: the full alert list with
-  paging, unread count and mark-all-read, matching the bell's data. In-app
-  notifications now follow the audit retention window (read ones always, old
-  unread ones past it), so the table does not grow forever.
 - **Mapping probe.** `POST /admin/directory/sources/{code}/probe` fetches one
   live entry through the same connector a sync uses and returns it
   normalized - the fields a run would read - so the mapping page can be
   checked against the real directory instead of a pasted guess. Audited.
-- **Alertmanager rules** ship in `deploy/prometheus-alerts.yml`: sync
-  staleness, open conflicts, outbox backlog and drops, sync failures.
-  `signet_outbox_pending` and `signet_outbox_dropped_total` are new metrics.
 
 - **Security-alert email, catalogue-driven and configurable.** A single
   catalogue (`notify::catalog`) maps audit actions to a recipient audience and
@@ -279,22 +276,6 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
   passwords are forced the same way, and the create response is now
   `{ user, password_setup_link, setup_link_notified }` instead of a bare user.
   SCIM-pushed passwords are exempt: that credential belongs to the upstream.
-
-### Breaking
-
-- **`/setup` opens exactly once per instance.** The gate is a persistent
-  initialisation marker (migration `046`, written with the first
-  administrator), not the admin count: deleting every administrator never
-  re-opens it. Existing databases are backfilled as initialised. Recovery for
-  a lost administrator is `signet admin create` on the host — there is no
-  re-initialisation path inside the product.
-- **Administrators cannot set another administrator's password, email or
-  username** via `PUT /api/v1/admin/users/{id}`: a directly set password is
-  impersonation, and a moved login identity is silent. The credential path is
-  the new `POST /api/v1/admin/users/{id}/password-reset` (a one-time link the
-  owner sets their own password through).
-
-### Breaking
 
 - **The webhook signature now covers a timestamp and the event id.** Generic
   webhooks sign `t=<ts>.id=<event_id>.<body>` and send
