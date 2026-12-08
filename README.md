@@ -4,11 +4,37 @@ Unified identity authentication (SSO / OIDC IdP) service.
 
 > Language: English · [简体中文](./README.zh-CN.md)
 
-- **Production entry (future)**: `https://sso.example.com`
-- **Issuer**: defaults to `http://localhost:8443`; the public value is set after first sign-in under **Dashboard → Settings → Server identity**. `SIGNET_ISSUER` is optional: it seeds the value until the first dashboard save, after which the saved value wins
-- **First integrating app**: an internal business subsystem; clients register through the generic channel (Dashboard → Clients, self-service **My apps**, or RFC 7591 dynamic registration), with no built-in presets
+## Features
 
-> Naming note: this project is an SSO, **not** Alibaba Cloud Object Storage (OSS).
+Signet is a unified identity service (OIDC IdP) for internal systems: the deployment surface is one self-contained binary plus one PostgreSQL, nearly everything is configured in the web UI, and the security hardening is the default rather than an option.
+
+**What makes Signet Signet:**
+
+- **Single-file deployment**: the dashboard and the database migrations are embedded at compile time and run automatically on startup; a static binary plus a PostgreSQL is the whole stack — no JVM, Redis or sidecars; multi-arch binaries and Docker images ship with each release
+- **Web-configured, no config file**: booting needs only the database URL; the issuer, the logo, the runtime policies (token / session lifetimes, lockout, password rules, audit retention, rate limit) and the alert switches are edited in the dashboard and take effect immediately, no restart
+- **A dashboard that works out of the box**: users and the org tree, applications, third-party sign-in, device grants, consents, sessions, audit, MFA / passkeys all have UI — not "here is an API, build your own admin"
+- **Security defaults built in**: full audit trail; security alerts over email and in-app; password change / disable / delete revoke sessions and tokens together; directory-sync mass-disable breakers; fail-closed on configuration errors
+- **Designed for internal systems**: LDAP / HTTP directory sync plus SCIM v2 push with bind-through sign-in; forward-auth protects services that predate OIDC; device authorization covers CLIs and TVs; users self-register their own clients
+
+**Capability list:**
+
+- **OIDC IdP**: authorize / token / PKCE (mandatory) / refresh / userinfo / JWKS / end_session / revoke; public clients (SPA, RFC 8252, no client secret)
+- **Dashboard**: a combined **Directory** (users + org tree; a per-user live session panel with per-device sign-out), Applications, Providers (third-party sign-in), Devices (device-authorization ceremonies tenant-wide, revocable), Consents (searchable, withdrawable), audit logs, overview stats (client-scoped), MFA, passkeys, webhooks, SCIM
+- **Groups & departments as one tree**: Dashboard → Directory manages an organisational tree (`department` / `group`), membership and move/rename with cycle protection; the OIDC `groups` claim publishes direct group names. SCIM- and directory-owned nodes appear in the tree but stay managed by their source
+- **Self-service OAuth clients**: any signed-in user can register and manage their own app (name + redirect URIs) under Dashboard → My apps — owner-scoped, secret shown once, admins keep global control (Name / Owner columns)
+- **Branding**: **logo upload** (PNG/JPEG/WebP ≤256 KiB, SVG rejected), applied to the sidebar, sign-in, setup, reset and consent pages — no redeploy; the product name follows `SIGNET_BRAND_NAME` at deploy time
+- **Public sign-up (opt-in)**: Settings → Public sign-up, off by default and only enabled with SMTP + CAPTCHA ready. A request creates no account until a 30-minute single-use email link is confirmed; new accounts are plain `member`s with no groups. Sign-in shows **Create account** only when the switch is on
+- **First-run setup guide**: Overview shows administrators a live check panel (issuer reachability/HTTPS, SMTP completeness, first enabled client) until the required steps pass
+- **Signing-key rotation** (`signet keys rotate` / `keys prune`): the JWKS key ring keeps outstanding tokens verifiable while old keys retire
+- **Third-party sign-in** (identity federation): GitHub · Google · Feishu · WeChat Open Platform · generic OIDC (a generic provider's issuer can be verified by discovery check before saving).  
+  Binding: verified email match → auto-link; else **JIT create** a `member` per the JIT policy (global Settings switch + per-provider `jit_mode` override and `email_trust`); otherwise stash the pending identity (15 min) for password bind. Local MFA / forced-password policies apply to third-party sign-in too. Details: [docs/api-v1.md §12](./docs/api-v1.md#12-third-party-sign-in-identity-federation)
+- **Directory sync**: LDAP / HTTP JSON pull plus SCIM v2 push, bind-through sign-in, a scheduler and the `signet sync` CLI; the field mapping can be probed against the live directory; mass-disable breakers refuse a run that would disable more than half of a source's linked users
+- **Forward-auth**: protect internal services that have no OIDC support (Grafana, Prometheus, legacy admin panels) through nginx `auth_request`, Traefik `ForwardAuth` or Caddy — Signet verifies the session and returns `X-Forwarded-User/Email/Groups`
+- **Device Authorization Grant** (RFC 8628): CLI and TV sign-in — the device shows a code, you approve it at `/device` (scope-clamped, 15-minute codes, slow_down polling)
+- **Client credentials grant** (M2M): backend services mint tokens as themselves, scopes clamped to the client's registration
+- **Security alerts (email + in-app)**: catalogue-driven, switchable per event — to the account (new device / IP sign-in, password change, passkey and API-token changes, authorised applications…) and to the administrators (issuer, mail relay, client secret rotation, sync conflicts…); the in-app bell does not depend on the mail path; both channels deliver through the durable outbox and never fail the operation they describe; account-side preferences belong to each user
+
+![Dashboard overview](./docs/screenshot_overview.png)
 
 ## Quick Start
 
@@ -102,26 +128,6 @@ cargo run
 ```
 
 For the hot-reload dev server (`:5173` proxying `:8443`), see [docs/local-development.md](./docs/local-development.md). Client integration guide: [docs/client-integration.md](./docs/client-integration.md).
-
-## Features
-
-- OIDC IdP: authorize / token / PKCE / refresh / userinfo / JWKS / end_session / revoke
-- Dashboard: a combined **Directory** (users + organisation tree), clients, audit logs, overview stats (client-scoped), MFA, passkeys, webhooks, SCIM
-- **Groups & departments as one tree**: Dashboard → Directory manages an organisational tree (`department` / `group`), membership and move/rename with cycle protection; the OIDC `groups` claim publishes direct group names. SCIM- and directory-owned nodes appear in the tree but stay managed by their source
-- **Self-service OAuth clients**: any signed-in user can register and manage their own app (name + redirect URIs) under Dashboard → My apps — owner-scoped, secret shown once, admins keep global control (Name / Owner columns)
-- **Web-managed issuer**: the public issuer is set in Dashboard → Settings → Server identity (DB > `SIGNET_ISSUER`, audited, locked after the first change; **Reset override** restores the environment/default). **Settings is split into a left sub-nav** (General / Access / Operations / Developer) with the active section in `?section=`, so reloads and shared links land on the same pane
-- **Branding**: **logo upload** (PNG/JPEG/WebP ≤256 KiB, SVG rejected), applied to the sidebar, sign-in, setup, reset and consent pages — no redeploy; the product name is set at deploy time (`SIGNET_BRAND_NAME`)
-- **Public sign-up (opt-in)**: Settings → Public sign-up, off by default and only enabled with SMTP + CAPTCHA ready. A request creates no account until a 30-minute single-use email link is confirmed; new accounts are plain `member`s with no groups. Sign-in shows **Create account** only when the switch is on
-- **First-run setup guide**: Overview shows administrators a live check panel (issuer reachability/HTTPS, SMTP completeness, first enabled client) until the required steps pass
-- **Runtime policies** (token/session lifetimes, lockout, password policy, audit retention, rate limit) edited in the dashboard — DB-backed, no redeploy
-- **Signing-key rotation** (`signet keys rotate` / `keys prune`) with a JWKS key ring that keeps outstanding tokens verifiable
-- **Third-party sign-in** (identity federation): GitHub · Google · Feishu · WeChat Open Platform · generic OIDC
-- **Forward-auth**: protect internal services that have no OIDC support (Grafana, Prometheus, Portainer, legacy admin panels) through nginx `auth_request`, Traefik `ForwardAuth` or Caddy — Signet verifies the session and returns `X-Forwarded-User/Email/Groups`
-- **Device Authorization Grant** (RFC 8628): CLI and TV sign-in — the device shows a code, you approve it at `/device` (scope-clamped, 15-minute codes, slow_down polling)
-- **Client credentials grant** (M2M): backend services mint tokens as themselves, scopes clamped to the client's registration  
-  Binding: verified email match → auto-link; else **JIT create** a `member` when Settings → JIT is on (default; also `SIGNET_SSO_JIT_PROVISION` fallback) and the provider returns a verified email; otherwise stash pending identity (15 min) for password bind. Details: [docs/api-v1.md §12](./docs/api-v1.md#12-third-party-sign-in-identity-federation)
-
-![Dashboard overview](./docs/screenshot_overview.png)
 
 ## Documentation
 

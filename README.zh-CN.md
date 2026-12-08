@@ -4,11 +4,37 @@
 
 > 语言：简体中文 · [English](./README.md)
 
-- **生产入口（未来）**：`https://sso.example.com`
-- **Issuer**：默认 `http://localhost:8443`；公开值在首次登录后于 **Dashboard → Settings → Server identity** 配置。`SIGNET_ISSUER` 可选：仅作为首次保存前的初始值，保存后以数据库值为准
-- **首个接入方**：内部业务子系统；客户端统一走通用申请渠道（Dashboard → Clients、自助 **My apps** 或 RFC 7591 动态注册），无内置预置
+## 功能概览
 
-> 命名说明：本项目为 SSO，**不是**阿里云 Object Storage（OSS）。
+Signet 是面向内部系统的统一身份服务（OIDC IdP）：部署面收敛为「一个自包含二进制 + 一个 PostgreSQL」，配置几乎全部在 Web 端完成，安全硬化是默认行为而非可选项。
+
+**Signet 的特点：**
+
+- **单文件部署**：Dashboard 与数据库迁移编译期内置、启动时自动执行；一个静态二进制加一个 PostgreSQL 即可运行，没有 JVM / Redis / 附加组件；多架构二进制与 Docker 镜像随 release 发布
+- **Web 端配置，无配置文件**：启动只需数据库连接串；issuer、品牌 Logo、运行时策略（token / 会话有效期、锁定、密码策略、审计保留、限流）、告警开关都在后台在线修改，落库即生效，不重启
+- **管理台开箱即用**：用户与组织树、应用、第三方登录、设备授权、Consent、会话、审计、MFA / Passkey 全有界面，不是「提供 API、后台自己拼」
+- **安全默认内建**：全量操作审计；安全告警邮件 + 站内双通道；改密 / 禁用 / 删除统一吊销会话与 token；目录同步防批量误停用熔断；配置错误 fail-closed
+- **为内部系统设计**：LDAP / HTTP 目录同步与 SCIM v2 推送、bind 直通登录；forward-auth 保护没有 OIDC 能力的老服务；设备码授权适配 CLI / TV；客户端自助注册
+
+**能力清单：**
+
+- **OIDC IdP**：authorize / token / PKCE（强制）/ refresh / userinfo / JWKS / end_session / revoke；支持 public client（SPA，RFC 8252，无 client secret）
+- **Dashboard**：合并的 **Directory**（用户 + 组织树；每用户在线会话面板，可逐设备登出）、应用（Applications）、第三方登录（Providers）、设备授权（Devices，全实例视角、可吊销）、Consent 管理（可搜索、可撤回）、审计日志、总览统计（可按 client 过滤）、MFA、Passkey、Webhook、SCIM
+- **组/部门组织树**：Dashboard → Directory 管理一棵 `department` / `group` 树，含成员、移动、改名与防环校验；OIDC `groups` claim 只下发直接组名。SCIM/目录同步的节点会出现在树里，但名称与成员仍归来源管理
+- **客户端自助注册**：任何登录用户可在 Dashboard → My apps 注册并管理自己的应用（应用名 + 回调地址），按 owner 隔离、secret 只显示一次；管理员仍可全局管理（Name / Owner 列）
+- **品牌定制**：**Logo 上传**（PNG/JPEG/WebP ≤256 KB，拒绝 SVG），应用于侧栏、登录、初始化、重置与同意页，无需重新部署；产品名由部署时的 `SIGNET_BRAND_NAME` 决定
+- **公开注册（默认关闭）**：Settings → Public sign-up，需先配置 SMTP 与 CAPTCHA 才能开启。提交申请不建号，点击 30 分钟单次邮件链接后才创建普通 `member`（无分组）；只有开启后登录页才显示 **Create account**
+- **首次使用引导**：Overview 为管理员展示实时检查面板（issuer 可达性/HTTPS、SMTP 完整性、首个启用客户端），必填步骤未通过前不可关闭
+- **签名密钥轮换**（`signet keys rotate` / `keys prune`）：JWKS 同时发布新旧公钥，已签发 token 不受影响
+- **第三方登录（身份联邦）**：GitHub · Google · 飞书 · 微信开放平台 · 通用 OIDC（通用 provider 的 issuer 可在保存前做 discovery 校验）  
+  绑定：上游已验证邮箱匹配本地账号 → 自动绑定；否则按 JIT 策略（全局 Settings 开关 + **每个 provider 可独立覆盖** `jit_mode`，并可单独配置 email 可信级别 `email_trust`）**JIT 创建** `member` 并登录；再否则暂存 15 分钟待密码绑定。本地 MFA / 强制改密策略对第三方登录同样生效。详见 [docs/api-v1.md §12](./docs/zh-CN/api-v1.md#12-第三方登录身份联邦)
+- **目录同步**：LDAP / HTTP JSON 拉取 + SCIM v2 推送，bind 直通登录，定时调度与 `signet sync` CLI；字段映射可用真实目录探针校验；防批量误停用熔断（一次运行要停用超过半数来源账号时拒绝执行）
+- **Forward-auth**：保护没有 OIDC 能力的内部服务（Grafana、Prometheus、传统后台）：nginx `auth_request` / Traefik ForwardAuth / Caddy 转发校验，Signet 验证会话后返回 `X-Forwarded-User/Email/Groups`
+- **设备码授权（RFC 8628）**：CLI 与电视等无跳转设备的登录——设备显示码，在 `/device` 批准（scope 收窄、15 分钟有效、`slow_down` 轮询）
+- **客户端凭证模式（M2M）**：后端服务以自身身份铸造 token，scope 收窄到注册范围
+- **安全告警（邮件 + 站内）**：事件目录驱动、按项开关——账户侧（新设备 / 新 IP 登录、改密、passkey 与 API token 变更、授权应用…）与管理员侧（issuer、邮件中继、客户端 secret 轮换、目录同步冲突…）；站内铃铛不依赖邮件服务可用；双通道都经持久化 outbox 投递，绝不阻塞业务操作；账户侧偏好由每个用户自助管理
+
+![Dashboard 总览](./docs/screenshot_overview.png)
 
 ## Quick Start
 
@@ -27,7 +53,7 @@ docker run -d --name signet-db -p 5433:5432 \
   -e POSTGRES_USER=signet -e POSTGRES_PASSWORD=signet -e POSTGRES_DB=signet \
   postgres:16-alpine
 
-# 3. 运行 —— 会从工作目录读取 .env（见下方「配置文件」）
+# 3. 运行 —— 会从工作目录读取 .env（见下方「环境变量」）
 ./signet
 ```
 
@@ -61,7 +87,7 @@ cd dashboard && pnpm install && pnpm build && cd ..
 cargo run -p signet
 ```
 
-### 配置文件
+### 环境变量
 
 三种方式读的是同一套环境变量：二进制从工作目录加载 `.env`，compose 注入同名变量。只有数据库连接串是启动所需——issuer 可以留空，首次登录后再在 Web 端配置。完整带注释的参考见 [.env.example](./.env.example)。
 
@@ -81,7 +107,7 @@ SIGNET_DATABASE_URL=postgres://signet:signet@127.0.0.1:5433/signet
 
 运维策略（会话与 token 有效期、登录尝试与锁定、密码长度/历史、审计保留、全局限流）可在 **Dashboard → Settings → Runtime policies** 在线修改，无需重启或改 `.env`；同名 `SIGNET_*` 变量只是"尚未在后台保存过"字段的兜底（界面会标注哪些仍继承自环境）。
 
-首位管理员**不**通过配置文件创建：首次启动时 Dashboard 会跳转 `/setup` 创建。
+首位管理员**不**通过环境变量创建：首次启动时 Dashboard 会跳转 `/setup` 创建。
 
 ### 首次运行
 
@@ -100,23 +126,6 @@ cargo run
 
 前端热更新开发（`:5173` 代理 `:8443`）见 [docs/local-development.md](./docs/zh-CN/local-development.md)。业务系统接入文档见 [docs/client-integration.md](./docs/zh-CN/client-integration.md)。
 
-## 功能概览
-
-- OIDC IdP：authorize / token / PKCE / refresh / userinfo / JWKS / end_session / revoke
-- Dashboard：合并的 **Directory**（用户 + 组织树）、客户端、审计、总览统计（可按 client 过滤）、MFA、Passkey、Webhook、SCIM
-- **组/部门组织树**：Dashboard → Directory 管理一棵 `department` / `group` 树，含成员、移动、改名与防环校验；OIDC `groups` claim 只下发直接组名。SCIM/目录同步的节点会出现在树里，但名称与成员仍归来源管理
-- **客户端自助注册**：任何登录用户可在 Dashboard → My apps 注册并管理自己的应用（应用名 + 回调地址），按 owner 隔离、secret 只显示一次；管理员仍可全局管理（Name / Owner 列）
-- **Issuer 可在 Web 端配置**：Dashboard → Settings → Server identity（**DB > `SIGNET_ISSUER`**，审计 + 首次保存后锁定；**Reset override** 回退到环境变量/默认）。**Settings 改为左侧子导航**（General / Access / Operations / Developer），当前分区记录在 `?section=`，刷新与分享链接保持同一分区
-- **品牌定制**：产品名 + **Logo 上传**（PNG/JPEG/WebP ≤256 KB，拒绝 SVG），应用于侧栏、登录、初始化、重置与同意页，无需重新部署
-- **公开注册（默认关闭）**：Settings → Public sign-up，需先配置 SMTP 与 CAPTCHA 才能开启。提交申请不建号，点击 30 分钟单次邮件链接后才创建普通 `member`（无分组）；只有开启后登录页才显示 **Create account**
-- **首次使用引导**：Overview 为管理员展示实时检查面板（issuer 可达性/HTTPS、SMTP 完整性、首个启用客户端），必填步骤未通过前不可关闭
-- **运行时策略**（token/会话有效期、登录锁定、密码策略、审计保留、限流）在后台修改，落库即生效，无需重新部署
-- **签名密钥轮换**（`signet keys rotate` / `keys prune`），JWKS 同时发布新旧公钥，已签发 token 不受影响
-- **第三方登录**（身份联邦）：GitHub · Google · 飞书 · 微信开放平台 · 通用 OIDC  
-  绑定：上游已验证邮箱匹配本地账号 → 自动绑定；否则按 JIT 策略（全局 Settings 开关 + **每个 provider 可独立覆盖** `jit_mode`，并可单独配置 email 可信级别 `email_trust`）**JIT 创建** `member` 并登录；再否则暂存 15 分钟待密码绑定。本地 MFA / 强制改密策略对第三方登录同样生效。详见 [docs/api-v1.md §12](./docs/zh-CN/api-v1.md#12-第三方登录身份联邦)
-
-![Dashboard 总览](./docs/screenshot_overview.png)
-
 ## 文档
 
 | 文档 | 内容 |
@@ -131,7 +140,6 @@ cargo run
 | [docs/dashboard.md](./docs/zh-CN/dashboard.md) | 管理台页面与权限说明 |
 | [docs/groups.md](./docs/zh-CN/groups.md) | **组与部门**（组织树、成员、来源归属、API、claim 语义） |
 | [docs/directory-sync.md](./docs/zh-CN/directory-sync.md) | **目录同步**（LDAP / HTTP JSON 拉取、bind 直通、定时调度、`signet sync` CLI） |
-| [docs/directory-mapping-ux.md](./docs/directory-mapping-ux.md) | 目录同步字段映射交互设计（含实现记录） |
 | [docs/deploy.md](./docs/zh-CN/deploy.md) | **build/ 与 deploy/**（Dockerfile、本地与生产 compose、`/app/data` 密钥） |
 | [CHANGELOG.md](./CHANGELOG.md) | 版本变更与破坏性改动 |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | 开发流程、提交规范与本地检查 |
