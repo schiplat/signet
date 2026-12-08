@@ -1,14 +1,37 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { PAGE_SIZE_OPTIONS } from "@/composables/useClientPagination";
 
 const page = defineModel<number>("page", { required: true });
 const pageSize = defineModel<number>("pageSize", { required: true });
 
-defineProps<{
+const props = defineProps<{
   total: number;
   pageCount: number;
   rangeLabel: string;
 }>();
+
+/*
+ * Numbered page buttons between Prev and Next: first page, a window around
+ * the current one, last page, with `…` gaps — so a jump to page 10 of 20 is
+ * one click instead of nine Nexts. Seven pages or fewer lay out flat with no
+ * gaps; anything longer shows at most five numbers plus the two ends.
+ */
+const pages = computed<(number | "…")[]>(() => {
+  const count = props.pageCount;
+  const current = page.value;
+  if (count <= 7) {
+    return Array.from({ length: count }, (_, i) => i + 1);
+  }
+  const out: (number | "…")[] = [1];
+  const lo = Math.max(2, current - 2);
+  const hi = Math.min(count - 1, current + 2);
+  if (lo > 2) out.push("…");
+  for (let p = lo; p <= hi; p++) out.push(p);
+  if (hi < count - 1) out.push("…");
+  out.push(count);
+  return out;
+});
 </script>
 
 <template>
@@ -18,7 +41,7 @@ defineProps<{
   >
     <p class="shrink-0 text-[11px] text-muted-foreground">{{ rangeLabel }}</p>
     <div
-      class="flex w-full min-w-0 items-center justify-between gap-2 sm:w-auto sm:justify-end sm:gap-3"
+      class="flex w-full min-w-0 flex-wrap items-center justify-between gap-2 sm:w-auto sm:flex-nowrap sm:justify-end sm:gap-3"
     >
       <label class="flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
         <span class="hidden sm:inline">Per page</span>
@@ -30,7 +53,7 @@ defineProps<{
           <option v-for="n in PAGE_SIZE_OPTIONS" :key="n" :value="n">{{ n }}</option>
         </select>
       </label>
-      <div class="flex shrink-0 items-center gap-0.5 sm:gap-1">
+      <div class="flex shrink-0 flex-wrap items-center gap-0.5 sm:gap-1">
         <button
           class="inline-flex items-center justify-center rounded-xl px-2 py-1 text-[11px] font-medium transition-colors sm:px-2.5"
           :class="
@@ -43,11 +66,29 @@ defineProps<{
         >
           Prev
         </button>
-        <span
-          class="min-w-[3.25rem] px-1 text-center font-mono text-[11px] tabular-nums text-muted-foreground sm:min-w-[4.5rem]"
-        >
-          {{ page }} / {{ pageCount }}
-        </span>
+        <template v-for="(p, i) in pages" :key="`${p}-${i}`">
+          <span
+            v-if="p === '…'"
+            class="min-w-7 px-1 text-center text-[11px] tabular-nums text-muted-foreground/70"
+            aria-hidden="true"
+          >
+            …
+          </span>
+          <button
+            v-else
+            class="inline-flex min-w-7 items-center justify-center rounded-xl px-2 py-1 text-[11px] font-medium tabular-nums transition-colors"
+            :class="
+              p === page
+                ? 'bg-muted text-foreground'
+                : 'text-muted-foreground hover:bg-muted/40 hover:text-foreground'
+            "
+            :aria-current="p === page ? 'page' : undefined"
+            :aria-label="`Page ${p}`"
+            @click="page = p"
+          >
+            {{ p }}
+          </button>
+        </template>
         <button
           class="inline-flex items-center justify-center rounded-xl px-2 py-1 text-[11px] font-medium transition-colors sm:px-2.5"
           :class="
