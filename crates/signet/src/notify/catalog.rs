@@ -292,6 +292,16 @@ pub const ALERTS: &[AlertSpec] = &[
         "Application access revoked",
         "An application's access was revoked. Off by default: usually the account's own doing.",
     ),
+    // Off by default, like consent_revoke: an administrator cleaning up a
+    // device grant is routine governance; the account can opt in to hearing.
+    account(
+        "device_revoke",
+        "oauth.device_revoke",
+        false,
+        false,
+        "Device access revoked",
+        "A device's access to the account was revoked by an administrator.",
+    ),
     // ── The control plane: told to the other administrators ──────────────
     admins(
         "admin_create",

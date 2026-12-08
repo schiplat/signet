@@ -66,6 +66,8 @@ export type AdminUser = PublicUser & {
   directory_username_unmanaged?: boolean;
   apps: ConnectedApp[];
   scim_managed?: boolean;
+  /** Live sessions for this account (count only; the sessions belong to the person). */
+  active_sessions?: number;
 };
 
 /** One page of the admin users list. */
@@ -1923,6 +1925,92 @@ export async function unlinkIdentity(providerCode: string) {
     method: "DELETE",
     credentials: "include",
   });
+  return parseJson<{ ok: boolean }>(res);
+}
+
+// --- Admin: Identity surfaces (devices, consents, forced identity unlink) ---
+
+/** One row of GET /admin/devices: a live device-authorization ceremony. */
+export type AdminDeviceGrant = {
+  id: string;
+  client_id: string;
+  client_name: string;
+  user_email: string | null;
+  status: "pending" | "approved" | "denied";
+  scope: string;
+  created_at: string;
+  expires_at: string;
+};
+
+export async function fetchAdminDevices(
+  params: { page?: number; page_size?: number; status?: string } = {},
+) {
+  const qs = new URLSearchParams();
+  if (params.page) qs.set("page", String(params.page));
+  if (params.page_size) qs.set("page_size", String(params.page_size));
+  if (params.status) qs.set("status", params.status);
+  const query = qs.toString();
+  const res = await fetch(`/api/v1/admin/devices${query ? `?${query}` : ""}`, {
+    credentials: "include",
+  });
+  return parseJson<{ items: AdminDeviceGrant[]; total: number; page: number; page_size: number }>(res);
+}
+
+/** Revokes an approved device grant; its refresh tokens die with it. */
+export async function revokeAdminDevice(id: string) {
+  const res = await fetch(`/api/v1/admin/devices/${encodeURIComponent(id)}`, {
+    method: "POST",
+    credentials: "include",
+  });
+  return parseJson<{ ok: boolean }>(res);
+}
+
+/** One row of GET /admin/consents: a user→application grant, cross-tenant. */
+export type AdminConsent = {
+  user_id: string;
+  user_email: string;
+  client_id: string;
+  client_name: string;
+  scopes: string;
+  granted_at: string;
+};
+
+export async function fetchAdminConsents(
+  params: { page?: number; page_size?: number; client_id?: string; q?: string } = {},
+) {
+  const qs = new URLSearchParams();
+  if (params.page) qs.set("page", String(params.page));
+  if (params.page_size) qs.set("page_size", String(params.page_size));
+  if (params.client_id) qs.set("client_id", params.client_id);
+  if (params.q) qs.set("q", params.q);
+  const query = qs.toString();
+  const res = await fetch(`/api/v1/admin/consents${query ? `?${query}` : ""}`, {
+    credentials: "include",
+  });
+  return parseJson<{ items: AdminConsent[]; total: number; page: number; page_size: number }>(res);
+}
+
+/** All third-party identities linked to a user (admin detail view). */
+export type AdminUserIdentity = {
+  provider_code: string;
+  provider_name: string;
+  email: string | null;
+  linked_at: string;
+};
+
+export async function fetchUserIdentities(userId: string) {
+  const res = await fetch(`/api/v1/admin/users/${userId}/identities`, {
+    credentials: "include",
+  });
+  return parseJson<{ identities: AdminUserIdentity[] }>(res);
+}
+
+/** Admin force-unlink; refuses when it would remove the last login method. */
+export async function forceUnlinkIdentity(userId: string, providerCode: string) {
+  const res = await fetch(
+    `/api/v1/admin/users/${userId}/identities/${encodeURIComponent(providerCode)}`,
+    { method: "DELETE", credentials: "include" },
+  );
   return parseJson<{ ok: boolean }>(res);
 }
 

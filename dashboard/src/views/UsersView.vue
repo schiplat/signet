@@ -22,6 +22,8 @@ import {
   disableUser,
   enableUser,
   fetchUserApps,
+  fetchUserIdentities,
+  forceUnlinkIdentity,
   importUsers,
   listUsers,
   resetUserMfa,
@@ -33,6 +35,7 @@ import {
   unlinkDirectoryAccount,
   updateUser,
   type AdminUser,
+  type AdminUserIdentity,
   type AdminUserSortKey,
   type ConnectedAppDetail,
   type ImportUserRow,
@@ -153,11 +156,113 @@ async function onRevokeApp(app: ConnectedAppDetail) {
   }
 }
 
+/* Sessions: the live sign-ins behind the row badge. The list itself belongs
+ * to the person (My security shows it); the admin surface is the count and
+ * the one drastic action — revoke them all. */
+const sessionsPanel = ref<HTMLElement | null>(null);
+const sessionsUser = ref<AdminUser | null>(null);
+const a11ySessions = useDialog(sessionsPanel, sessionsUser);
+const sessionsRevoking = ref(false);
+const sessionsError = ref("");
+const sessionsNote = ref("");
+
+function openSessions(u: AdminUser) {
+  sessionsError.value = "";
+  sessionsNote.value = "";
+  sessionsUser.value = u;
+}
+
+async function onRevokeAllSessions() {
+  const user = sessionsUser.value;
+  if (!user) return;
+  if (
+    !(await confirm({
+      title: "Revoke all sessions?",
+      message: `${user.email} is signed out everywhere and must sign in again, on every device.`,
+      confirmText: "Revoke all",
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  sessionsError.value = "";
+  sessionsRevoking.value = true;
+  try {
+    const res = await revokeUserSessions(user.id);
+    sessionsNote.value = `${res.revoked} session${res.revoked === 1 ? "" : "s"} revoked.`;
+    const row = pageItems.value.find((item) => item.id === user.id);
+    if (row) row.active_sessions = 0;
+  } catch (e) {
+    sessionsError.value = e instanceof Error ? e.message : "Revoke failed";
+  } finally {
+    sessionsRevoking.value = false;
+  }
+}
+
+/* Sign-in identities: the third-party links behind the SSO column. The
+ * dialog reads the full list (the row badge only carries the briefs) and
+ * offers the admin force-unlink — the same last-login-method guard the
+ * self-service unlink applies, and the owner always hears about it. */
+const identitiesPanel = ref<HTMLElement | null>(null);
+const identitiesUser = ref<AdminUser | null>(null);
+const a11yIdentities = useDialog(identitiesPanel, identitiesUser);
+const identityRows = ref<AdminUserIdentity[]>([]);
+const identitiesLoading = ref(false);
+const identitiesError = ref("");
+
+async function openIdentities(u: AdminUser) {
+  identitiesError.value = "";
+  identitiesUser.value = u;
+  identityRows.value = [];
+  identitiesLoading.value = true;
+  try {
+    const res = await fetchUserIdentities(u.id);
+    identityRows.value = res.identities;
+  } catch (e) {
+    identitiesError.value = e instanceof Error ? e.message : "Failed to load identities";
+  } finally {
+    identitiesLoading.value = false;
+  }
+}
+
+async function onUnlinkIdentity(identity: AdminUserIdentity) {
+  const user = identitiesUser.value;
+  if (!user) return;
+  if (
+    !(await confirm({
+      title: `Unlink ${identity.provider_name}?`,
+      message:
+        `${identity.provider_name} can no longer be used to sign in as ${user.email}. ` +
+        `The user is notified. The last login method cannot be removed.`,
+      confirmText: "Unlink",
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  identitiesError.value = "";
+  identitiesLoading.value = true;
+  try {
+    await forceUnlinkIdentity(user.id, identity.provider_code);
+    const res = await fetchUserIdentities(user.id);
+    identityRows.value = res.identities;
+    const row = pageItems.value.find((item) => item.id === user.id);
+    if (row) row.sso_identities = res.identities.map((i) => ({
+      provider_code: i.provider_code,
+      display_name: i.provider_name,
+      provider_type: i.provider_code,
+    }));
+  } catch (e) {
+    identitiesError.value = e instanceof Error ? e.message : "Unlink failed";
+  } finally {
+    identitiesLoading.value = false;
+  }
+}
+
 /* Stable field ids: the create and edit forms both have an email field, and
  * a label must point at the input in the open dialog, not the other one. */
 const nu = useId();
 const eu = useId();
-
 const formEmail = ref("");
 const formUsername = ref("");
 const formPassword = ref("");
@@ -580,27 +685,6 @@ async function onEnable(u: PublicUser) {
   }
 }
 
-async function onRevokeSessions(u: PublicUser) {
-  if (
-    !(await confirm({
-      title: "Revoke all sessions?",
-      message: `Every active sign-in for "${u.email}" will be signed out.`,
-      confirmText: "Revoke",
-      danger: true,
-    }))
-  ) {
-    return;
-  }
-  error.value = "";
-  try {
-    const res = await revokeUserSessions(u.id);
-    error.value = "";
-    void res;
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : "Revoke sessions failed";
-  }
-}
-
 async function onResetMfa(u: PublicUser) {
   if (
     !(await confirm({
@@ -743,14 +827,7 @@ function rowActions(u: PublicUser): RowActionItem[] {
   if (u.status === "disabled" && u.can_enable) {
     items.push({ key: "enable", label: "Unfreeze", icon: Power });
   }
-  if (u.status === "active") {
-    items.push({
-      key: "revoke",
-      label: "Revoke sessions",
-      icon: LogOut,
-      title: "Sign out all active sessions",
-    });
-  }
+  // "Revoke sessions" lives behind the Sessions count badge — one entry point.
   if (auth.isAdmin && u.totp_enabled) {
     items.push({ key: "reset-mfa", label: "Reset 2FA", icon: ShieldCheck });
   }
@@ -812,7 +889,6 @@ function rowActions(u: PublicUser): RowActionItem[] {
 function onRowAction(u: PublicUser, key: string) {
   if (key === "disable") void onDisable(u);
   else if (key === "enable") void onEnable(u);
-  else if (key === "revoke") void onRevokeSessions(u);
   else if (key === "reset-mfa") void onResetMfa(u);
   else if (key === "send-reset") void onSendPasswordReset(u);
   else if (key === "delete") void onDelete(u);
@@ -1040,6 +1116,9 @@ async function onBatchDisable() {
                   <th class="px-5 py-2.5 text-center text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
                     Apps
                   </th>
+                  <th class="px-5 py-2.5 text-center text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                    Sessions
+                  </th>
                   <SortableTh
                     label="Status"
                     column="status"
@@ -1155,14 +1234,23 @@ async function onBatchDisable() {
                       >
                         SSO origin
                       </span>
-                      <span
-                        v-for="i in u.sso_identities"
-                        :key="i.provider_code"
-                        class="inline-flex items-center rounded-lg bg-muted/40 px-1.5 py-0.5 text-[11px] font-medium text-foreground"
-                        :title="`Linked ${i.provider_type}: ${i.provider_code}`"
+                      <!-- One entry point per action: the chips open the
+                           identities dialog where unlinking lives. -->
+                      <button
+                        v-if="u.sso_identities.length"
+                        type="button"
+                        class="inline-flex flex-wrap items-center gap-1 rounded-lg transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                        :title="`Linked ${u.sso_identities.map((i) => i.display_name).join(', ')}. Click to manage.`"
+                        @click="openIdentities(u)"
                       >
-                        {{ i.display_name }}
-                      </span>
+                        <span
+                          v-for="i in u.sso_identities"
+                          :key="i.provider_code"
+                          class="inline-flex items-center rounded-lg bg-muted/40 px-1.5 py-0.5 text-[11px] font-medium text-foreground"
+                        >
+                          {{ i.display_name }}
+                        </span>
+                      </button>
                       <span
                         v-if="!u.has_password && u.sso_identities.length"
                         class="text-[10px] text-muted-foreground"
@@ -1183,6 +1271,25 @@ async function onBatchDisable() {
                     >
                       {{ u.apps.length }}
                     </button>
+                    <span v-else class="text-muted-foreground/70">—</span>
+                  </td>
+                  <td class="px-5 py-3 text-center">
+                    <button
+                      v-if="(u.active_sessions ?? 0) > 0 && canMutate(u)"
+                      type="button"
+                      class="inline-flex min-w-7 justify-center rounded-lg bg-muted/40 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-foreground transition-colors hover:bg-muted"
+                      :title="`${u.active_sessions} active session${u.active_sessions === 1 ? '' : 's'}. Click to manage.`"
+                      @click="openSessions(u)"
+                    >
+                      {{ u.active_sessions }}
+                    </button>
+                    <span
+                      v-else-if="(u.active_sessions ?? 0) > 0"
+                      class="inline-flex min-w-7 justify-center rounded-lg bg-muted/40 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground"
+                      :title="`${u.active_sessions} active session${u.active_sessions === 1 ? '' : 's'}`"
+                    >
+                      {{ u.active_sessions }}
+                    </span>
                     <span v-else class="text-muted-foreground/70">—</span>
                   </td>
                   <td class="px-5 py-3 text-xs">
@@ -1648,6 +1755,113 @@ async function onBatchDisable() {
           </ul>
           <div class="mt-6 flex justify-end border-t border-border/40 pt-5">
             <UiButton variant="secondary" size="sm" @click="appsUser = null">Close</UiButton>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+    <Teleport to="body">
+      <div
+        v-if="sessionsUser"
+        class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 sm:items-center"
+      >
+        <div class="absolute inset-0 bg-black/30 backdrop-blur-sm" @click="sessionsUser = null" />
+        <div
+          ref="sessionsPanel"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="`Sessions of ${sessionsUser.email}`"
+          tabindex="-1"
+          class="surface-card relative z-10 my-auto max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto overscroll-contain p-6 focus:outline-none"
+          @keydown="a11ySessions.onKeydown"
+          @keydown.esc="sessionsUser = null"
+        >
+          <h3 class="text-[15px] font-semibold">Sessions</h3>
+          <p class="type-meta mb-4 mt-1">{{ sessionsUser.email }}</p>
+          <p v-if="sessionsError" class="field-error mb-3">{{ sessionsError }}</p>
+          <p class="notice notice-info text-xs">
+            {{
+              sessionsUser.active_sessions
+                ? `${sessionsUser.active_sessions} active session${sessionsUser.active_sessions === 1 ? "" : "s"} right now.`
+                : "No active sessions."
+            }}
+            The per-session list lives in the user's own My security page — the admin action
+            here is all-or-nothing.
+          </p>
+          <p v-if="sessionsNote" class="type-meta mt-2 text-xs">{{ sessionsNote }}</p>
+          <div class="mt-6 flex justify-between border-t border-border/40 pt-5">
+            <UiButton
+              variant="ghost"
+              size="sm"
+              class="text-destructive hover:bg-destructive/10"
+              :disabled="sessionsRevoking"
+              @click="onRevokeAllSessions"
+            >
+              <LogOut class="h-3.5 w-3.5" />
+              Revoke all sessions
+            </UiButton>
+            <UiButton variant="secondary" size="sm" @click="sessionsUser = null">Close</UiButton>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+    <Teleport to="body">
+      <div
+        v-if="identitiesUser"
+        class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 sm:items-center"
+      >
+        <div class="absolute inset-0 bg-black/30 backdrop-blur-sm" @click="identitiesUser = null" />
+        <div
+          ref="identitiesPanel"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="`Sign-in identities of ${identitiesUser.email}`"
+          tabindex="-1"
+          class="surface-card relative z-10 my-auto max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto overscroll-contain p-6 focus:outline-none"
+          @keydown="a11yIdentities.onKeydown"
+          @keydown.esc="identitiesUser = null"
+        >
+          <h3 class="text-[15px] font-semibold">Sign-in identities</h3>
+          <p class="type-meta mb-4 mt-1">{{ identitiesUser.email }}</p>
+          <p v-if="identitiesError" class="field-error mb-3">{{ identitiesError }}</p>
+          <p
+            v-if="identitiesLoading"
+            class="py-6 text-center text-sm text-muted-foreground"
+          >
+            Loading…
+          </p>
+          <p
+            v-else-if="identityRows.length === 0"
+            class="py-6 text-center text-sm text-muted-foreground"
+          >
+            No third-party identities — this account signs in with local credentials only.
+          </p>
+          <ul v-else class="space-y-2">
+            <li
+              v-for="identity in identityRows"
+              :key="identity.provider_code"
+              class="flex items-center justify-between gap-3 rounded-xl bg-muted/40 px-3 py-2"
+            >
+              <div class="min-w-0">
+                <p class="truncate text-[13px] font-medium">{{ identity.provider_name }}</p>
+                <p class="type-meta truncate text-[11px]">
+                  Linked {{ new Date(identity.linked_at).toLocaleDateString() }}
+                  <template v-if="identity.email"> · {{ identity.email }}</template>
+                </p>
+              </div>
+              <UiButton
+                variant="ghost"
+                size="sm"
+                class="shrink-0 text-destructive hover:bg-destructive/10"
+                :disabled="identitiesLoading"
+                @click="onUnlinkIdentity(identity)"
+              >
+                <Link2Off class="h-3.5 w-3.5" />
+                Unlink
+              </UiButton>
+            </li>
+          </ul>
+          <div class="mt-6 flex justify-end border-t border-border/40 pt-5">
+            <UiButton variant="secondary" size="sm" @click="identitiesUser = null">Close</UiButton>
           </div>
         </div>
       </div>

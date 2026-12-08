@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AppWindow, Blocks, BookUser, History, LayoutDashboard, PanelLeft, Plug, ScrollText, Settings, UserRound, Waypoints } from "@lucide/vue";
+import { AppWindow, Blocks, BookUser, History, KeyRound, LayoutDashboard, Link2, MonitorSmartphone, PanelLeft, Plug, ScrollText, Settings, UserRound, Waypoints } from "@lucide/vue";
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import BrandLogo from "@/components/ui/BrandLogo.vue";
@@ -53,13 +53,37 @@ const allEntries: NavEntry[] = [
     to: "/directory",
     staffOnly: true,
   },
-  { kind: "section", label: "Applications", staffOnly: true },
+  { kind: "section", label: "Identity", staffOnly: true },
   {
     kind: "link",
     name: "clients",
-    label: "Clients",
+    label: "Applications",
     icon: AppWindow,
     to: "/clients",
+    staffOnly: true,
+  },
+  {
+    kind: "link",
+    name: "providers",
+    label: "Providers",
+    icon: Link2,
+    to: "/providers",
+    adminOnly: true,
+  },
+  {
+    kind: "link",
+    name: "devices",
+    label: "Devices",
+    icon: MonitorSmartphone,
+    to: "/devices",
+    staffOnly: true,
+  },
+  {
+    kind: "link",
+    name: "consents",
+    label: "Consents",
+    icon: KeyRound,
+    to: "/consents",
     staffOnly: true,
   },
   { kind: "section", label: "Observability", staffOnly: true },

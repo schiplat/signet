@@ -213,7 +213,7 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `GET` | `/api/v1/admin/users` | 分页列表。返回 `{ users, total, limit, offset }`；行内含 `mfa_required` / `totp_enabled` / `groups` / `phone` / `provisioned_via` / `has_password` / `sso_identities` / `directory_sources` / `apps` / `scim_managed`。`apps` 为该用户可登录的平台：每条授权一行（`client_id` / `client_name` / `enabled`；平台被禁用仍列出，只是登录被拒）。可选 `group_id=<uuid\|ungrouped>` 只返回该组成员（`ungrouped` = 两组均为空）；`include_descendants=true` 递归包含子部门/子组 |
+| `GET` | `/api/v1/admin/users` | 分页列表。返回 `{ users, total, limit, offset }`；行内含 `mfa_required` / `totp_enabled` / `groups` / `phone` / `provisioned_via` / `has_password` / `sso_identities` / `directory_sources` / `apps` / `scim_managed` / `active_sessions`（活跃会话，仅计数）。`apps` 为该用户可登录的平台：每条授权一行（`client_id` / `client_name` / `enabled`；平台被禁用仍列出，只是登录被拒）。可选 `group_id=<uuid\|ungrouped>` 只返回该组成员（`ungrouped` = 两组均为空）；`include_descendants=true` 递归包含子部门/子组 |
 | `GET` | `/api/v1/admin/users/email-check?email=` | 邮箱查重，返回 `{ "exists": bool }` |
 | `GET` | `/api/v1/admin/users/phone-check?phone=&exclude_id=` | 手机查重，返回 `{ "exists": bool }`（`exclude_id` 可选，编辑时排除自身） |
 | `POST` | `/api/v1/admin/users` | 创建（可带 `groups`、`phone`）。**首个密码规则**：`password` 省略（默认）创建无密码账号，响应携带一次性 `password_setup_link`（配置了 SMTP 则发信，`setup_link_notified: true`）；提供的密码是**临时**的——账号首次登录强制改密，请求中的 `must_change_password` 不生效 |
@@ -228,6 +228,11 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
 | `POST` | `/api/v1/admin/users/{id}/sessions/revoke` | 强制下线该用户全部会话 |
 | `GET` | `/api/v1/admin/users/{id}/apps` | **staff**：该用户可登录的平台——每条授权一行（`client_id`、`client_name`、`enabled`、`scopes`、`granted_at`），按授权时间倒序。平台被禁用仍会列出（`enabled: false`）：授权还在，只是登录被拒。未知用户 404 |
 | `DELETE` | `/api/v1/admin/users/{id}/apps/{client_id}` | **admin**：撤销该平台对此用户的授权，并吊销平台持有的该用户 refresh token（与用户自己在账号菜单里撤销的语义一致），审计 `oauth.consent_revoke`；响应返回刷新后的列表。未知用户或授权 404 |
+| `GET` | `/api/v1/admin/users/{id}/identities` | **staff**：该账号绑定的第三方身份（`provider_code`、`provider_name`、`email`、`linked_at`），按绑定时间正序。未知用户 404 |
+| `DELETE` | `/api/v1/admin/users/{id}/identities/{provider_code}` | **admin** 强制解绑第三方身份。与自助解绑同一条锁定守卫：解绑后账号必须仍保留可用密码或另一身份（否则 `400`）。审计 `auth.identity.unlink`（`detail.via = "admin"`）；账号方必收强制解绑告警，登录面变化不可能无感。未知用户或未绑定该 provider 404 |
+| `GET` | `/api/v1/admin/consents` | **staff**：全实例的账号→应用授权总表，按授权时间倒序（`user_id`、`user_email`、`client_id`、`client_name`、`scopes`、`granted_at`）。分页；可选 `q=` 匹配用户邮箱 / client id / 应用名，`client_id=` 收敛到单个应用。对应管理台 **Consents** 页（Identity）；逐用户撤销仍在上方用户行接口 |
+| `GET` | `/api/v1/admin/devices` | **staff**：存活中的设备授权流程，按创建时间倒序（`client_id`、`client_name`、`user_email`、`status` `pending/approved/denied`、`scope`、`created_at`、`expires_at`）。分页；可选 `status=` 过滤。对应管理台 **Devices** 页（Identity） |
+| `POST` | `/api/v1/admin/devices/{id}` | **staff**：撤销一条设备授权——流程行删除，经它铸造的 refresh token（用户 × 应用）一并吊销；审计 `oauth.device_revoke`（账号可自选开启 `device_revoke` 告警，默认关）。行已不存在（已消费或被清扫）返回 404 |
 
 `groups` 在 API 中仍是**组名数组**（写入时经 `signet_group_ids()` 解析成内部 id；未知名字自动创建 `local` 组），读取时由 `signet_group_names()` 还原为名字。它会作为 `groups` claim 下发到 `id_token` 与 `/oauth/userinfo`（仅直接成员，不继承父部门），供业务侧做初始角色映射（不替代业务 ACL）。`phone` 为可选的明文联系电话（`TEXT`，空即不填）。创建/更新邮箱时后端会显式查重，重复返回 `400 "email already exists"`；手机同理（非空时唯一，重复返回 `400 "phone already exists"`，DB 有部分唯一索引 `users_phone_key`）。
 

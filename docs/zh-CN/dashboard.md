@@ -11,11 +11,13 @@ Vue 3 + Vite + Tailwind CSS v4，构建产物嵌入 Rust（`rust-embed`）。
 
 ## 1. 角色与导航
 
+侧边栏将 staff 区域分组：**Access**（Directory）、**Identity**（Applications / Providers / Devices / Consents）、**Observability**（Audit logs）与 **System**（My apps、My security、Settings、Integrations、Directory sync）。
+
 | 角色 | 可见区域 |
 |------|----------|
-| `admin` | Activity、My apps、Overview、**Directory**、Clients、Audit logs、**Settings**、Directory sync |
-| `manager` | Activity、My apps、Overview、**Directory**、Clients、Audit logs（无 Settings / Directory sync；审计不含删除类） |
-| `member` | Activity、My apps；账户菜单（资料 / 密码 / 2FA / 会话） |
+| `admin` | 全部，包括 admin 专属页：Providers、Settings、Integrations、Directory sync |
+| `manager` | Overview、Directory、Applications、Devices、Consents、Audit logs（无 admin 专属页；审计不含删除类） |
+| `member` | My apps、My security；账户菜单（资料 / 密码 / 2FA / 会话） |
 
 `Activity` 对所有角色可见（`/activity`）：非 staff 登录后默认落到该页，展示个人安全摘要 + 当前用户自己的登录与账号/安全操作记录。
 
@@ -66,12 +68,26 @@ GitHub「Developer settings」式自助注册：**任何登录用户**都可申�
 Users 与组织树合并为一页（`/directory`），左侧组织、右侧当前节点的用户表：
 
 - **左侧树**：`All users` / `Ungrouped` 两个虚拟节点 + 部门/组树（`kind = department | group`，来源徽章与直接成员数）；顶部 `+` 新建组/部门，支持改名、移动（拒环）、删除（仅 admin，子节点上移）
-- **右侧完整用户表**：沿用原有 Users 能力 —— 搜索、排序、分页、Import JSON / Export CSV（均带当前组过滤）、New User（默认加入当前选中组）、批量 Freeze、行操作 Edit / Freeze·Unfreeze / Revoke sessions / Reset 2FA / Delete；选中本地组时行菜单额外提供 **Remove from this group**。每行还有 **Apps** 计数：点击查看该用户可登录的平台（每条授权一行，含平台启用状态、scopes、授权时间），管理员可逐平台 **Revoke**——撤销授权并吊销该平台持有的此用户 refresh token，平台随即无法再代表其行动
+- **右侧完整用户表**：沿用原有 Users 能力 —— 搜索、排序、分页、Import JSON / Export CSV（均带当前组过滤）、New User（默认加入当前选中组）、批量 Freeze、行操作 Edit / Freeze·Unfreeze / Reset 2FA / Delete；选中本地组时行菜单额外提供 **Remove from this group**。每行带三个实时计数：
+  - **Apps**：点击查看该用户可登录的平台（每条授权一行，含平台启用状态、scopes、授权时间），管理员可逐平台 **Revoke**——撤销授权并吊销该平台持有的此用户 refresh token，平台随即无法再代表其行动
+  - **Sessions**：该账号当前活跃会话数；点击打开会话面板，管理员可 **Revoke all sessions**（逐会话列表留在用户自己的 My security 页——管理侧只有全量撤销）
+  - **SSO**：已绑定的第三方身份；点击徽章打开身份面板，管理员可 **Unlink** 解绑（与自助解绑同一条「至少保留一种登录方式」守卫，且账号方必收解绑告警）
 - **过滤**：选中组/部门只显示其直接成员；有子节点时出现 **Include sub-groups** 开关，开启后递归包含后代（仅影响列表，不改变 OIDC claim）
 - **来源归属**：`scim` / `directory` 节点可移动，但名称、成员与删除归来源；选中时提供 **Add members**（仅 local）
 - 用户字段与操作细节：MFA / SSO 列、实时查重、Edit 角色/状态/Require MFA/Groups/Phone/密码等；Phone 仍可新建/编辑并出现在 CSV 导出中，但列表不再单列展示；`/users`、`/groups` 重定向到 `/directory`
 
+### Identity（staff；Providers 仅 admin）
+
+登录参与方，一页一事：
+
+- **Applications**（`/clients`）——原 Clients 页（OAuth 客户端注册与管理）
+- **Providers**（`/providers`，admin）——用户用于第三方登录的上游身份提供方：新增 / 编辑 / 删除 / 启用停用 GitHub / Google / 飞书 / WeChat 开放平台 / 通用 OIDC；每个 provider 展示 **Callback URL** 与绑定账号数；编辑时 secret 留空表示「保持不变」（secret 永不回显）
+- **Devices**（`/devices`）——全实例的设备授权流程记录，可对 pending / approved 的授权 **Revoke**（approved 授权对应的 refresh token 一并吊销）；用户侧的批准页仍是 `/device`
+- **Consents**（`/consents`）——全实例的账号→应用授权总表（含 scopes），支持搜索，可逐条 **Withdraw**
+
 ### Clients
+
+路由保持 `/clients`，即 Identity → Applications 页。
 
 - **Manager 边界**：轮换密钥、启用/停用、修改 redirect 目标/grant/back-channel 登录 URI 均为管理员操作——manager 看到这些字段为只读，行菜单里也没有这些项。名称、scopes、IP 白名单仍可由 manager 编辑
 - 注册 / Edit / Enable·Disable / Rotate secret；Delete 仅 admin
@@ -108,9 +124,10 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 ### Integrations（admin only）
 
 - Webhooks：列出 / 新建 / 删除，类型可选 **飞书（Feishu）** 或 **Generic**，可查看最近投递状态
-- **Third-party sign-in**：GitHub / Google / 飞书 / 微信开放平台 / 通用 OIDC 连接器的增删改查与启用禁用；展示各 provider 需注册的 **Callback URL** 与绑定账号数；编辑时 secret 留空表示保持不变（不回显）
 - SCIM v2：展示启用状态与端点，并支持 **生成 / 轮换 / 吊销** Bearer token（明文仅展示一次，库中只存哈希）
 - WebAuthn：展示 RP ID / RP Origin
+
+第三方登录 provider 已移至 **Identity → Providers**。
 
 ### 账户菜单（右上角，全角色）
 

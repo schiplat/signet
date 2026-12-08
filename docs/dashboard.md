@@ -10,11 +10,15 @@ Develop: `pnpm dev` under `dashboard/` (proxies `/api` → `:8443`).
 
 ## 1. Roles and navigation
 
+The sidebar groups the staff areas: **Access** (Directory), **Identity**
+(Applications / Providers / Devices / Consents), **Observability** (Audit logs)
+and **System** (My apps, My security, Settings, Integrations, Directory sync).
+
 | Role | Visible areas |
 |------|----------|
-| `admin` | Activity, My apps, Overview, Directory, Clients, Audit logs, **Settings** |
-| `manager` | Activity, My apps, Overview, Directory, Clients, Audit logs (no Settings; the audit view hides deletion events) |
-| `member` | Activity, My apps; the account menu (profile / password / 2FA / sessions) |
+| `admin` | everything below, including the admin-only pages: Providers, Settings, Integrations, Directory sync |
+| `manager` | Overview, Directory, Applications, Devices, Consents, Audit logs (no admin-only pages; the audit view hides deletion events) |
+| `member` | My apps, My security; the account menu (profile / password / 2FA / sessions) |
 
 `Activity` is visible to every role (`/activity`): non-staff land there by default
 after signing in, and it shows the personal security summary plus that user's own
@@ -103,13 +107,41 @@ an OAuth client and becomes its owner, with no administrator approval involved.
 
 Users and the organisation tree on one page (frontend route `/directory`, API
 `/api/v1/admin/users` and `/api/v1/admin/groups`). The directory-sync sources have
-their own page at `/directory-sync`. Each user row carries an **Apps** count: click
-it for the platforms that user can sign into (one entry per granted consent, the
-platform's enabled state, scopes, grant date), with per-platform **Revoke** for
-administrators - revoking withdraws the grant and the platform's refresh tokens
-for that user, so it can no longer act for them.
+their own page at `/directory-sync`. Each user row carries three live counts:
 
-### Clients
+- **Apps** — click for the platforms that user can sign into (one entry per
+  granted consent, the platform's enabled state, scopes, grant date), with
+  per-platform **Revoke** for administrators - revoking withdraws the grant and
+  the platform's refresh tokens for that user, so it can no longer act for them
+- **Sessions** — the account's live sign-ins; click to open the session panel
+  with **Revoke all sessions** for administrators (the per-session list stays in
+  the person's own My security page — the admin action is all-or-nothing)
+- **SSO** — the linked third-party identities; click the chips to open the
+  identities panel, where administrators can **Unlink** a provider (the same
+  last-login-method guard as the self-service unlink, and the owner always
+  receives the unlink alert)
+
+### Identity (staff; Providers admin-only)
+
+The sign-in participants, one page each:
+
+- **Applications** (`/clients`) — the OAuth clients register (formerly labelled
+  Clients): create / edit / enable · disable / rotate secret / delete / test
+  drive, with the manager boundary and IP allowlists described below
+- **Providers** (`/providers`, admin) — upstream identity providers people sign
+  in with: add, edit, delete and enable/disable via GitHub / Google / Feishu /
+  WeChat Open Platform / generic OIDC; each provider shows its **Callback URL**
+  and the number of bound accounts; an empty secret on edit means "keep
+  unchanged" (secrets are never returned)
+- **Devices** (`/devices`) — device-authorization ceremonies across the tenant,
+  with **Revoke** for pending or approved grants (an approved grant's refresh
+  tokens die with it); the human's approval page stays `/device`
+- **Consents** (`/consents`) — every account→application authorization across
+  the tenant with its scopes, searchable, with **Withdraw** per grant
+
+### Applications
+
+The page the Clients section described; the route stays `/clients`.
 
 - Create / Edit / Enable · Disable / Rotate secret. Delete is administrator-only
 - **Manager boundary**: rotating a secret, enabling/disabling, and changing
@@ -205,13 +237,11 @@ same pane:
 
 - Webhooks: list / create / delete, type **Feishu** or **Generic**, plus the latest
   delivery status
-- **Third-party sign-in**: add, edit, delete and enable/disable via GitHub / Google /
-  Feishu / WeChat Open Platform / generic OIDC; each provider shows its **Callback URL**
-  and the number of bound accounts; an empty secret on edit means "keep unchanged"
-  (secrets are never returned)
 - SCIM v2: the enable state and its endpoint, plus **generate / rotate / revoke** of the
   bearer token (the plaintext is shown once; only its hash is stored)
 - WebAuthn: RP ID / RP Origin
+
+Third-party sign-in providers moved to **Identity → Providers**.
 
 ### Account menu (top right, every role)
 

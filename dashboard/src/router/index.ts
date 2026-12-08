@@ -3,14 +3,17 @@ import AppShell from "@/layouts/AppShell.vue";
 import ActivityView from "@/views/ActivityView.vue";
 import AuditLogsView from "@/views/AuditLogsView.vue";
 import ClientsView from "@/views/ClientsView.vue";
+import ConsentsView from "@/views/ConsentsView.vue";
 import ConsentView from "@/views/ConsentView.vue";
 import DeviceView from "@/views/DeviceView.vue";
+import DevicesView from "@/views/DevicesView.vue";
 import DirectorySyncView from "@/views/DirectorySyncView.vue";
 import DirectoryView from "@/views/DirectoryView.vue";
 import IntegrationsView from "@/views/IntegrationsView.vue";
 import LoginView from "@/views/LoginView.vue";
 import MyAppsView from "@/views/MyAppsView.vue";
 import OverviewView from "@/views/OverviewView.vue";
+import ProvidersView from "@/views/ProvidersView.vue";
 import ResetPasswordView from "@/views/ResetPasswordView.vue";
 import SettingsView from "@/views/SettingsView.vue";
 import SetupView from "@/views/SetupView.vue";
@@ -118,6 +121,24 @@ export const router = createRouter({
           name: "clients",
           component: ClientsView,
           meta: { title: "Clients", staff: true },
+        },
+        {
+          path: "providers",
+          name: "providers",
+          component: ProvidersView,
+          meta: { title: "Providers", admin: true },
+        },
+        {
+          path: "devices",
+          name: "devices",
+          component: DevicesView,
+          meta: { title: "Devices", staff: true },
+        },
+        {
+          path: "consents",
+          name: "consents",
+          component: ConsentsView,
+          meta: { title: "Consents", staff: true },
         },
         {
           path: "audit-logs",

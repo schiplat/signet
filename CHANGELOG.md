@@ -101,6 +101,22 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
 
 ### Added
 
+- **The sidebar's Identity section.** Applications (the Clients page,
+  renamed), **Providers** (third-party sign-in, moved out of Integrations),
+  **Devices** (device-authorization ceremonies across the tenant, with
+  revocation - `GET/POST /api/v1/admin/devices`) and **Consents** (every
+  account-to-application grant, searchable, with withdraw - the list side of
+  `GET /api/v1/admin/consents`). Integrations keeps webhooks, SCIM and
+  WebAuthn.
+- **Directory user rows carry live sessions and identity management.** A
+  Sessions count per user (click for the panel with "revoke all sessions"),
+  and the SSO chips open the identities panel where an administrator can
+  force-unlink a third-party identity
+  (`GET/DELETE /api/v1/admin/users/{id}/identities/{provider_code}`) - the
+  same last-login-method guard as the self-service unlink, and the owner
+  receives the mandatory unlink alert. Admin device revocation can notify the
+  account through the new opt-in `device_revoke` alert.
+
 - **Forward-auth** (`GET /api/v1/verify`, RFC-compatible with Authelia's
   shape): protect internal services that have no OIDC support through nginx
   `auth_request`, Traefik `ForwardAuth` or Caddy. A valid session answers 200

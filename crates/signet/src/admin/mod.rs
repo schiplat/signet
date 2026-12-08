@@ -1,4 +1,5 @@
 mod clients;
+pub mod identity;
 
 use crate::audit::{record, AuditEvent};
 use crate::auth::current_user;
@@ -50,10 +51,15 @@ pub fn router() -> Router<AppState> {
         )
         .route("/admin/users/{id}/apps", get(list_user_apps))
         .route(
+            "/admin/users/{id}/identities/{provider_code}",
+            delete(force_unlink_identity).get(get_user_identities),
+        )
+        .route(
             "/admin/users/{id}/apps/{client_id}",
             delete(revoke_user_app),
         )
         .route("/admin/integrations", get(integrations))
+        .merge(identity::router())
         .route(
             "/admin/scim/token",
             post(scim_generate_token).delete(scim_revoke_token),
@@ -1148,6 +1154,18 @@ async fn list_users(
     .fetch_all(&state.pool)
     .await?;
 
+    // Page-scoped session counts: one grouped query for the whole page.
+    let session_counts: std::collections::HashMap<Uuid, i64> = sqlx::query_as(
+        "SELECT user_id, COUNT(*) FROM sessions \
+         WHERE user_id = ANY($1::uuid[]) AND expires_at > NOW() \
+         GROUP BY user_id",
+    )
+    .bind(&ids)
+    .fetch_all(&state.pool)
+    .await?
+    .into_iter()
+    .collect();
+
     let mut apps_by_user: std::collections::HashMap<Uuid, Vec<UserAppBrief>> =
         std::collections::HashMap::new();
     for row in apps {
@@ -1170,6 +1188,7 @@ async fn list_users(
             let directory_username_unmanaged = username_unmanaged.remove(&u.id).unwrap_or(false);
             let apps = apps_by_user.remove(&u.id).unwrap_or_default();
             let scim_managed = u.scim_managed;
+            let active_sessions = *session_counts.get(&u.id).unwrap_or(&0);
             AdminUserListItem {
                 user: PublicUser::from(u),
                 has_password,
@@ -1178,6 +1197,7 @@ async fn list_users(
                 directory_username_unmanaged,
                 apps,
                 scim_managed,
+                active_sessions,
             }
         })
         .collect();
@@ -1227,6 +1247,9 @@ struct AdminUserListItem {
     /// source code is operator-chosen and `"scim"` is a valid code — one list
     /// could not tell them apart.
     scim_managed: bool,
+    /// Live sessions for this account (the count only; the sessions themselves
+    /// belong to the person — admins act per user via the sessions dialog).
+    active_sessions: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2355,6 +2378,111 @@ async fn batch_disable_users(
     }
 
     Ok(Json(serde_json::json!({ "disabled": count })))
+}
+
+/// All third-party identities linked to a user, for the admin detail view.
+async fn get_user_identities(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    // Both calls guard: staff-only, and the user must exist.
+    require_staff_user(&state, &headers).await?;
+    user_by_id(&state.pool, id).await?;
+    let rows: Vec<(
+        String,
+        String,
+        Option<String>,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT ui.provider_code, p.display_name, ui.email, ui.linked_at \
+         FROM user_identities ui \
+         JOIN upstream_providers p ON p.code = ui.provider_code \
+         WHERE ui.user_id = $1 ORDER BY ui.linked_at",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|(code, name, email, at)| {
+            json!({
+                "provider_code": code,
+                "provider_name": name,
+                "email": email,
+                "linked_at": at.to_rfc3339(),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "identities": items })))
+}
+
+/// Admin force-unlink: removes a third-party identity from a user's account.
+///
+/// The same guard as the self-service unlink applies — the user must keep at
+/// least one login method afterwards — and the owner hears about it (the
+/// identity_unlink alert is mandatory, so a hijacker cannot hide the removal
+/// and the owner learns either way).
+async fn force_unlink_identity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    audit_ip: Option<Extension<AuditIp>>,
+    Path((id, provider_code)): Path<(Uuid, String)>,
+) -> AppResult<Json<Value>> {
+    let actor = require_staff_user(&state, &headers).await?;
+    let ip = crate::http::extract::audit_ip(audit_ip);
+    let target = user_by_id(&state.pool, id).await?;
+    if !actor.can_mutate_user(&target) {
+        return Err(AppError::forbidden("cannot modify this user"));
+    }
+
+    // Lockout guard, mirrored from the self-service unlink: the account must
+    // keep a usable password or another identity.
+    let has_password = !target.password_hash.is_empty();
+    let linked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_identities WHERE user_id = $1")
+        .bind(target.id)
+        .fetch_one(&state.pool)
+        .await?;
+    if !has_password && linked <= 1 {
+        return Err(AppError::bad_request("cannot unlink the last login method"));
+    }
+
+    let deleted =
+        sqlx::query("DELETE FROM user_identities WHERE user_id = $1 AND provider_code = $2")
+            .bind(target.id)
+            .bind(&provider_code)
+            .execute(&state.pool)
+            .await?;
+    if deleted.rows_affected() == 0 {
+        return Err(AppError::not_found("identity not linked"));
+    }
+
+    record(
+        &state,
+        AuditEvent {
+            actor: Some(actor.clone()),
+            action: "auth.identity.unlink",
+            resource_type: "user",
+            resource_id: Some(target.id.to_string()),
+            detail: json!({ "provider": provider_code, "via": "admin" }),
+            ip: ip.clone(),
+            user_agent: crate::http::extract::user_agent(&headers),
+            client_id: None,
+        },
+    )
+    .await;
+    // The owner hears (mandatory alert): their login surface changed by an
+    // administrator's hand.
+    crate::notify::dispatch(
+        &state,
+        "identity_unlink",
+        Some(target.id),
+        Some(actor.id),
+        crate::notify::events::identity_unlinked(&target.email, &provider_code),
+    )
+    .await;
+
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// The platforms this user can sign into: one row per granted consent, joined
