@@ -178,7 +178,7 @@ same pane:
   catalogue, so new events appear without a dashboard change. A warning appears
   when no relay is configured (alerts would only reach the log) and when no other
   active administrator exists (administrator alerts would reach nobody)
-- **Email domains**: the sign-in / provisioning domain allowlist (warns when saving
+- **Sign-in allowlist** (email domains): the sign-in / provisioning domain allowlist (warns when saving
   would lock the acting administrator out)
 - **Public sign-up**: off by default. A single **Preflight** list shows every
   check — **Email relay** (host, port, parseable From), **CAPTCHA** (provider,

@@ -1015,7 +1015,7 @@ const settingsNav = computed<NavGroup[]>(() => [
       },
       {
         key: "domains",
-        label: "Email domains",
+        label: "Sign-in allowlist",
         badge: allowlistDomains.value.length
           ? String(allowlistDomains.value.length)
           : null,
@@ -1117,7 +1117,7 @@ const signupChecks = computed<SignupCheck[]>(() => {
     if (warning.startsWith("No email-domain allowlist")) {
       checks.push({
         key: "domains",
-        label: "Email domains",
+        label: "Sign-in allowlist",
         status: "advisory",
         detail: warning,
         link: { label: "Review", section: "domains" },
@@ -1556,7 +1556,7 @@ function scrollSettingsTop() {
 
       <section v-if="section === 'domains'" class="surface-card space-y-5 p-6">
         <div>
-          <h2 class="text-sm font-semibold tracking-tight">Email domain allowlist</h2>
+          <h2 class="text-sm font-semibold tracking-tight">Sign-in allowlist (email domains)</h2>
           <p class="mt-1 text-xs text-muted-foreground">
             Only these domains may sign in or be provisioned. Subdomains are included; there are
             no wildcards. Empty allows every domain. Accounts that fall outside keep their data

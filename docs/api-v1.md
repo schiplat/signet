@@ -769,7 +769,7 @@ case-insensitively, with no wildcards. An empty list means unrestricted.
 
 | Source | Location | Precedence |
 |------|------|--------|
-| `app_settings.auth.allowed_email_domains` | Dashboard → Settings → **Email domain allowlist**, or `GET/PATCH /api/v1/admin/settings/sign-in` | Above the environment |
+| `app_settings.auth.allowed_email_domains` | Dashboard → Settings → **Sign-in allowlist**, or `GET/PATCH /api/v1/admin/settings/sign-in` | Above the environment |
 | `SIGNET_ALLOWED_EMAIL_DOMAINS` | Environment (comma or whitespace separated) | Only as a default while the setting row is absent |
 
 `GET` returns `{ "allowed_email_domains": [...], "origin": "setting" | "environment" | "unrestricted" }`;

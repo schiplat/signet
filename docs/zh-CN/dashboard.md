@@ -97,7 +97,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 - **Branding**：**Logo 上传**（PNG/JPEG/WebP，≤256 KB，拒绝 SVG；显示于侧栏与所有登录/重置/初始化/同意页，未设置时回退为名称首字母）。替换后 URL 带版本号，立即生效无需强刷。产品名不在此配置，由部署环境决定（`SIGNET_BRAND_NAME`，默认 "Signet"）
 - **Security**：全局 **Require MFA for all users**
 - **Security alerts**：哪些**管理侧**事件发送邮件（新增管理员、issuer/中继/CAPTCHA/运行时策略、密钥轮换、删除、SCIM，以及告警开关自身）+ 实例总开关。常用项直出，其余折进 **Advanced**，折叠标题标出其中已关闭的条数。个人的账户侧告警在 My security 页，不在此处。清单来自服务端事件目录，新增事件无需改前端。未配置中继（告警只进日志）与没有其他活跃管理员（管理面告警无人可收）时给出警告
-- **Email domains**：登录/开户域名白名单；保存前提示是否会锁死当前管理员
+- **Sign-in allowlist**（登录域名白名单）：登录/开户域名白名单；保存前提示是否会锁死当前管理员
 - **Public sign-up**：默认关闭。单张 **Preflight** 清单展示全部检查：**Email relay**（host、port、可解析的 From）、**CAPTCHA**（provider、site key、secret），以及空域名白名单、验证链接指向 localhost/http 等提醒；每项标注 **Ready** / **Action needed** / **Advisory**，并只给一个去往对应配置分区的链接。存在阻塞项时无法保存为开启。**Re-check** 只重新读取当前配置，不改变开关。开启只会让登录页出现 **Create account** 与注册表单，不改变域名白名单或新账号的角色
 - **SSO / federation**：**JIT provision on SSO**（首次第三方登录且已验证邮箱无本地用户时是否自动开户）
 - **CAPTCHA**：Turnstile / hCaptcha，作用于登录与密码重置

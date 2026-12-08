@@ -541,7 +541,7 @@ GitHub / Google / 飞书 / 微信 / OIDC 均使用此路径；平台差异只体
 
 | 来源 | 位置 | 优先级 |
 |------|------|--------|
-| `app_settings.auth.allowed_email_domains` | Dashboard → Settings → **Email domain allowlist**，或 `GET/PATCH /api/v1/admin/settings/sign-in` | 高于环境变量 |
+| `app_settings.auth.allowed_email_domains` | Dashboard → Settings → **Sign-in allowlist**，或 `GET/PATCH /api/v1/admin/settings/sign-in` | 高于环境变量 |
 | `SIGNET_ALLOWED_EMAIL_DOMAINS` | 环境变量（逗号或空白分隔） | 仅在该配置行缺失时作为默认值 |
 
 `GET` 返回 `{ "allowed_email_domains": [...], "origin": "setting" | "environment" | "unrestricted" }`；`PATCH` 的 body 为 `{ "allowed_email_domains": [...] }`。传 `null`（或省略该字段）表示**删除该配置行**、回退到环境变量；传空数组则是显式写入「不限制」（`origin` 仍为 `setting`）—— 两者都放行所有人，但只有前者能被「取消环境变量」撤销。域列表保存前会规范化（去空白、小写、去重）并校验：空条目、含有 `@`（把地址当域名填）、通配符一律 400 拒绝。
