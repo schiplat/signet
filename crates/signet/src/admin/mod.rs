@@ -50,9 +50,10 @@ pub fn router() -> Router<AppState> {
             post(revoke_user_sessions),
         )
         .route("/admin/users/{id}/apps", get(list_user_apps))
+        .route("/admin/users/{id}/identities", get(get_user_identities))
         .route(
             "/admin/users/{id}/identities/{provider_code}",
-            delete(force_unlink_identity).get(get_user_identities),
+            delete(force_unlink_identity),
         )
         .route(
             "/admin/users/{id}/apps/{client_id}",
