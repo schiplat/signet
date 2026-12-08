@@ -198,6 +198,34 @@ pub fn identity_unlinked(account: &str, provider: &str) -> Email {
     )
 }
 
+/// Every session of the account was signed out by an administrator.
+pub fn sessions_revoked(account: &str, revoked: usize) -> Email {
+    Email::new(
+        format!("Your sessions were signed out ({account})"),
+        Audience::Account,
+    )
+    .lead("An administrator signed the account out of every session.")
+    .fact("Account", account)
+    .fact("Sessions", revoked.to_string())
+    .fact("When", now_line())
+    .advice("Sign in again to continue. If this was not you, contact your administrator.")
+}
+
+/// One session (one signed-in device) was signed out by an administrator.
+pub fn session_revoked(account: &str) -> Email {
+    Email::new(
+        format!("A session was signed out ({account})"),
+        Audience::Account,
+    )
+    .lead("An administrator signed out one of the account's sessions (one signed-in device).")
+    .fact("Account", account)
+    .fact("When", now_line())
+    .advice(
+        "That device must sign in again. If this was not you, change your password and check \
+         your active sessions.",
+    )
+}
+
 /// One digest for the conflicts a sync run newly opened.
 pub fn sync_conflicts(source: &str, run_lines: &[String]) -> Email {
     let mut email = Email::new(

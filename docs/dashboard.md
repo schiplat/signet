@@ -113,9 +113,13 @@ their own page at `/directory-sync`. Each user row carries three live counts:
   granted consent, the platform's enabled state, scopes, grant date), with
   per-platform **Revoke** for administrators - revoking withdraws the grant and
   the platform's refresh tokens for that user, so it can no longer act for them
-- **Sessions** — the account's live sign-ins; click to open the session panel
-  with **Revoke all sessions** for administrators (the per-session list stays in
-  the person's own My security page — the admin action is all-or-nothing)
+- **Sessions** — the account's live sign-ins; click for the session panel:
+  one row per signed-in device with the platform (parsed like the audit rows),
+  sign-in and last-seen times and the client IP, a per-device **Sign out**
+  (self-service semantics: that device signs in again, no RP back-channel
+  logout — kicking one device is not an account-wide sign-out) and, at the
+  bottom, **Revoke all sessions** for administrators (the account-wide funnel:
+  RPs are logged out and the tokens die with it)
 - **SSO** — the linked third-party identities; click the chips to open the
   identities panel, where administrators can **Unlink** a provider (the same
   last-login-method guard as the self-service unlink, and the owner always

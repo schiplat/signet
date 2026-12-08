@@ -118,8 +118,14 @@ unified credential teardown, PAT lifecycle rules, and the manager boundary.
   `GET /api/v1/admin/consents`). Integrations keeps webhooks, SCIM and
   WebAuthn.
 - **Directory user rows carry live sessions and identity management.** A
-  Sessions count per user (click for the panel with "revoke all sessions"),
-  and the SSO chips open the identities panel where an administrator can
+  Sessions count per user; the panel lists every signed-in device (platform
+  parsed like the audit rows, sign-in / last-seen times, client IP) with
+  per-device sign-out (`GET/DELETE /api/v1/admin/users/{id}/sessions/{sid}`,
+  the self-service semantics - no back-channel logout for a single device)
+  alongside revoke-all. Admin session revocations now reach the account
+  through the on-by-default `sessions_revoked` / `session_revoked` alerts
+  (the revoke-all alert existed in the catalogue but was never dispatched).
+  The SSO chips open the identities panel where an administrator can
   force-unlink a third-party identity
   (`GET/DELETE /api/v1/admin/users/{id}/identities/{provider_code}`) - the
   same last-login-method guard as the self-service unlink, and the owner

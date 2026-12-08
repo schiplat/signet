@@ -251,6 +251,14 @@ pub const ALERTS: &[AlertSpec] = &[
         "An administrator signed the account out of every session.",
     ),
     account(
+        "session_revoked",
+        "user.session_revoked",
+        true,
+        false,
+        "A session signed out by an administrator",
+        "An administrator signed out one of the account's sessions (one signed-in device).",
+    ),
+    account(
         "account_disabled",
         "user.disable",
         true,

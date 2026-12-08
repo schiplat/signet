@@ -225,7 +225,9 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
 | `POST` | `/api/v1/admin/users/batch-disable` | 批量冻结 `{ "ids": [] }` |
 | `POST` | `/api/v1/admin/users/import` | **admin** 批量导入 `{ users: [...], update?: bool, dry_run?: bool }`，≤1000 行；逐行校验、行级错误不中断批次；`update=true` 时更新已存在账号的资料（**不改密码**）；会降级最后一个活跃管理员的那一行作为该行的错误返回，试跑（dry run）时同样如此；导入携带的密码按首个密码规则视为临时凭据（强制首次改密）；`dry_run=true` 时全量校验并返回与真实执行相同的分类结果（响应多一个 `dry_run: true` 字段），**不写任何数据、不写审计**（响应含 `created/updated/skipped/errors`）；真实导入每行写 `user.create` 审计，另写一条 `user.import` 汇总 |
 | `GET` | `/api/v1/admin/users/export` | **staff** 用户 CSV（邮箱/用户名/显示名/角色/状态/组/手机，公式中和）；支持与列表相同的 `group_id` / `include_descendants` 过滤 |
-| `POST` | `/api/v1/admin/users/{id}/sessions/revoke` | 强制下线该用户全部会话 |
+| `POST` | `/api/v1/admin/users/{id}/sessions/revoke` | 强制下线该用户全部会话。账号级漏斗：对该主体触发 back-channel logout，refresh token 与管理员 API token 一并失效，账号收到（默认开启的）`sessions_revoked` 告警。审计 `user.sessions_revoked` |
+| `GET` | `/api/v1/admin/users/{id}/sessions` | **staff**：该用户的活跃会话，按最近活动倒序（`id`、`ip`、`user_agent`、与审计行同源解析的 `browser` / `os`、`created_at`、`last_seen_at`、`expires_at`），上限 100 条。对应 Directory 行的 Sessions 面板 |
+| `DELETE` | `/api/v1/admin/users/{id}/sessions/{sid}` | **staff**（适用 manager 边界）：下线该用户的一条会话（一台设备）。沿用自助语义：不触发 back-channel logout（单踢一台设备不是账号级登出），会话的 access token 靠短有效期自然失效。审计 `user.session_revoked`；账号收到（默认开启的）`session_revoked` 告警。非该用户的存活会话返回 404 |
 | `GET` | `/api/v1/admin/users/{id}/apps` | **staff**：该用户可登录的平台——每条授权一行（`client_id`、`client_name`、`enabled`、`scopes`、`granted_at`），按授权时间倒序。平台被禁用仍会列出（`enabled: false`）：授权还在，只是登录被拒。未知用户 404 |
 | `DELETE` | `/api/v1/admin/users/{id}/apps/{client_id}` | **admin**：撤销该平台对此用户的授权，并吊销平台持有的该用户 refresh token（与用户自己在账号菜单里撤销的语义一致），审计 `oauth.consent_revoke`；响应返回刷新后的列表。未知用户或授权 404 |
 | `GET` | `/api/v1/admin/users/{id}/identities` | **staff**：该账号绑定的第三方身份（`provider_code`、`provider_name`、`email`、`linked_at`），按绑定时间正序。未知用户 404 |

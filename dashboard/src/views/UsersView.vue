@@ -30,10 +30,13 @@ import {
   removeGroupMember,
   resumeDirectoryUsername,
   revokeUserApp,
+  revokeUserSession,
   revokeUserSessions,
+  fetchUserSessions,
   sendPasswordReset,
   unlinkDirectoryAccount,
   updateUser,
+  type AdminSession,
   type AdminUser,
   type AdminUserIdentity,
   type AdminUserSortKey,
@@ -156,20 +159,70 @@ async function onRevokeApp(app: ConnectedAppDetail) {
   }
 }
 
-/* Sessions: the live sign-ins behind the row badge. The list itself belongs
- * to the person (My security shows it); the admin surface is the count and
- * the one drastic action — revoke them all. */
+/* Sessions: the live sign-ins behind the row badge. One row per signed-in
+ * device — platform parsed like the audit rows, sign-in / last-seen times and
+ * the client IP — with a per-device sign-out and, at the bottom, revoke-all.
+ * Single-device sign-out uses the self-service semantics: the device must
+ * sign in again, but no RP back-channel logout fires (that stays reserved for
+ * account-wide revocation). */
 const sessionsPanel = ref<HTMLElement | null>(null);
 const sessionsUser = ref<AdminUser | null>(null);
 const a11ySessions = useDialog(sessionsPanel, sessionsUser);
+const sessionsRows = ref<AdminSession[]>([]);
+const sessionsLoading = ref(false);
 const sessionsRevoking = ref(false);
+const sessionsRevokingId = ref<string | null>(null);
 const sessionsError = ref("");
 const sessionsNote = ref("");
 
-function openSessions(u: AdminUser) {
+async function openSessions(u: AdminUser) {
   sessionsError.value = "";
   sessionsNote.value = "";
   sessionsUser.value = u;
+  sessionsRows.value = [];
+  sessionsLoading.value = true;
+  try {
+    const res = await fetchUserSessions(u.id);
+    sessionsRows.value = res.sessions;
+    const row = pageItems.value.find((item) => item.id === u.id);
+    if (row) row.active_sessions = res.sessions.length;
+  } catch (e) {
+    sessionsError.value = e instanceof Error ? e.message : "Failed to load sessions";
+  } finally {
+    sessionsLoading.value = false;
+  }
+}
+
+function platformOf(s: AdminSession) {
+  return [s.browser, s.os].filter(Boolean).join(" · ") || s.user_agent || "Unknown device";
+}
+
+async function onRevokeOneSession(s: AdminSession) {
+  const user = sessionsUser.value;
+  if (!user) return;
+  if (
+    !(await confirm({
+      title: "Sign out this device?",
+      message: `${platformOf(s)} (${s.ip || "unknown IP"}) must sign in again. Applications keep running until their access token expires.`,
+      confirmText: "Sign out",
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  sessionsError.value = "";
+  sessionsRevokingId.value = s.id;
+  try {
+    await revokeUserSession(user.id, s.id);
+    sessionsRows.value = sessionsRows.value.filter((row) => row.id !== s.id);
+    sessionsNote.value = "The device was signed out.";
+    const row = pageItems.value.find((item) => item.id === user.id);
+    if (row) row.active_sessions = sessionsRows.value.length;
+  } catch (e) {
+    sessionsError.value = e instanceof Error ? e.message : "Revoke failed";
+  } finally {
+    sessionsRevokingId.value = null;
+  }
 }
 
 async function onRevokeAllSessions() {
@@ -189,6 +242,7 @@ async function onRevokeAllSessions() {
   sessionsRevoking.value = true;
   try {
     const res = await revokeUserSessions(user.id);
+    sessionsRows.value = [];
     sessionsNote.value = `${res.revoked} session${res.revoked === 1 ? "" : "s"} revoked.`;
     const row = pageItems.value.find((item) => item.id === user.id);
     if (row) row.active_sessions = 0;
@@ -1771,29 +1825,92 @@ async function onBatchDisable() {
           aria-modal="true"
           :aria-label="`Sessions of ${sessionsUser.email}`"
           tabindex="-1"
-          class="surface-card relative z-10 my-auto max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto overscroll-contain p-6 focus:outline-none"
+          class="surface-card relative z-10 my-auto max-h-[calc(100dvh-2rem)] w-full max-w-2xl overflow-y-auto overscroll-contain p-6 focus:outline-none"
           @keydown="a11ySessions.onKeydown"
           @keydown.esc="sessionsUser = null"
         >
           <h3 class="text-[15px] font-semibold">Sessions</h3>
           <p class="type-meta mb-4 mt-1">{{ sessionsUser.email }}</p>
           <p v-if="sessionsError" class="field-error mb-3">{{ sessionsError }}</p>
-          <p class="notice notice-info text-xs">
-            {{
-              sessionsUser.active_sessions
-                ? `${sessionsUser.active_sessions} active session${sessionsUser.active_sessions === 1 ? "" : "s"} right now.`
-                : "No active sessions."
-            }}
-            The per-session list lives in the user's own My security page — the admin action
-            here is all-or-nothing.
+          <p
+            v-if="sessionsLoading"
+            class="py-6 text-center text-sm text-muted-foreground"
+          >
+            Loading…
           </p>
-          <p v-if="sessionsNote" class="type-meta mt-2 text-xs">{{ sessionsNote }}</p>
+          <p
+            v-else-if="sessionsRows.length === 0"
+            class="py-6 text-center text-sm text-muted-foreground"
+          >
+            {{ sessionsNote || "No active sessions — the account is signed in nowhere." }}
+          </p>
+          <div v-else class="overflow-x-auto">
+            <table class="w-full text-[13px]">
+              <thead>
+                <tr class="border-b border-border/40">
+                  <th class="px-3 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                    Platform
+                  </th>
+                  <th class="px-3 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                    Signed in
+                  </th>
+                  <th class="px-3 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                    Last seen
+                  </th>
+                  <th class="px-3 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                    Client IP
+                  </th>
+                  <th class="px-3 py-2.5 text-right text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="s in sessionsRows"
+                  :key="s.id"
+                  class="border-b border-border/40 last:border-0 hover:bg-muted/40"
+                >
+                  <td class="max-w-[14rem] px-3 py-3">
+                    <div class="truncate font-medium">{{ platformOf(s) }}</div>
+                    <div class="truncate font-mono text-[10px] text-muted-foreground/70" :title="s.user_agent ?? ''">
+                      {{ s.user_agent || "—" }}
+                    </div>
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-3 text-xs tabular-nums text-muted-foreground">
+                    {{ new Date(s.created_at).toLocaleString() }}
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-3 text-xs tabular-nums text-muted-foreground">
+                    {{ new Date(s.last_seen_at).toLocaleString() }}
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-3 font-mono text-xs">
+                    {{ s.ip || "—" }}
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-3 text-right">
+                    <UiButton
+                      variant="ghost"
+                      size="sm"
+                      class="text-destructive hover:bg-destructive/10"
+                      :disabled="sessionsRevokingId === s.id || sessionsRevoking"
+                      @click="onRevokeOneSession(s)"
+                    >
+                      <LogOut class="h-3.5 w-3.5" />
+                      Sign out
+                    </UiButton>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-if="sessionsNote && sessionsRows.length" class="type-meta mt-2 text-xs">
+            {{ sessionsNote }}
+          </p>
           <div class="mt-6 flex justify-between border-t border-border/40 pt-5">
             <UiButton
               variant="ghost"
               size="sm"
               class="text-destructive hover:bg-destructive/10"
-              :disabled="sessionsRevoking"
+              :disabled="sessionsRevoking || sessionsRows.length === 0"
               @click="onRevokeAllSessions"
             >
               <LogOut class="h-3.5 w-3.5" />

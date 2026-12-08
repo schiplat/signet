@@ -49,6 +49,11 @@ pub fn router() -> Router<AppState> {
             "/admin/users/{id}/sessions/revoke",
             post(revoke_user_sessions),
         )
+        .route("/admin/users/{id}/sessions", get(get_user_sessions))
+        .route(
+            "/admin/users/{id}/sessions/{sid}",
+            delete(revoke_user_session),
+        )
         .route("/admin/users/{id}/apps", get(list_user_apps))
         .route("/admin/users/{id}/identities", get(get_user_identities))
         .route(
@@ -2610,6 +2615,7 @@ async fn revoke_user_sessions(
         return Err(AppError::forbidden("cannot modify this user"));
     }
     let revoked = crate::auth::session::revoke_all_sessions_notifying(&state, id).await?;
+    let actor_id = actor.id;
     record(
         &state,
         AuditEvent {
@@ -2624,7 +2630,120 @@ async fn revoke_user_sessions(
         },
     )
     .await;
+    if revoked > 0 {
+        // The account hears which of its standing sessions were just ended;
+        // the alert is on by default (same class as identity unlink).
+        crate::notify::dispatch(
+            &state,
+            "sessions_revoked",
+            Some(id),
+            Some(actor_id),
+            crate::notify::events::sessions_revoked(&target.email, revoked as usize),
+        )
+        .await;
+    }
     Ok(Json(json!({ "revoked": revoked })))
+}
+
+/// The target user's live sessions: the list behind the Directory row's
+/// Sessions badge. One row per signed-in device — the platform the dashboard
+/// parses from the user agent, the sign-in and last-seen times, the client IP.
+async fn get_user_sessions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    require_staff_user(&state, &headers).await?;
+    user_by_id(&state.pool, id).await?;
+    type SessionRow = (
+        Uuid,
+        Option<String>,
+        Option<String>,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+    );
+    let rows: Vec<SessionRow> = sqlx::query_as(
+        "SELECT id, ip, user_agent, created_at, last_seen_at, expires_at \
+         FROM sessions WHERE user_id = $1 \
+         ORDER BY last_seen_at DESC LIMIT 100",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    let sessions: Vec<Value> = rows
+        .iter()
+        .map(
+            |(sid, ip, user_agent, created_at, last_seen_at, expires_at)| {
+                // The platform columns the panel renders come from the same
+                // parser the audit rows use, so the Directory panel and the
+                // audit log name a device identically.
+                let (browser, os) = user_agent
+                    .as_deref()
+                    .map(crate::http::user_agent::parse)
+                    .unwrap_or((None, None));
+                json!({
+                    "id": sid,
+                    "ip": ip,
+                    "user_agent": user_agent,
+                    "browser": browser,
+                    "os": os,
+                    "created_at": created_at.to_rfc3339(),
+                    "last_seen_at": last_seen_at.to_rfc3339(),
+                    "expires_at": expires_at.to_rfc3339(),
+                })
+            },
+        )
+        .collect();
+    Ok(Json(json!({ "sessions": sessions })))
+}
+
+/// Signs out one of the target user's sessions (one device). Deliberately the
+/// self-service semantics: no back-channel logout — kicking a single device is
+/// not an account-wide sign-out, so the RP notification that ends *every* RP
+/// session of the subject stays reserved for the account-wide funnel; the
+/// session's access token is short-lived and introspection-aware.
+async fn revoke_user_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    audit_ip: Option<Extension<AuditIp>>,
+    Path((id, sid)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    let actor = require_staff_user(&state, &headers).await?;
+    let ip = crate::http::extract::audit_ip(audit_ip);
+    let target = user_by_id(&state.pool, id).await?;
+    if !actor.can_mutate_user(&target) {
+        return Err(AppError::forbidden("cannot modify this user"));
+    }
+    let removed = crate::auth::session::revoke_session_by_id(&state.pool, id, sid).await?;
+    if !removed {
+        return Err(AppError::NotFound("session not found".into()));
+    }
+    let actor_id = actor.id;
+    record(
+        &state,
+        AuditEvent {
+            actor: Some(actor),
+            action: "user.session_revoked",
+            resource_type: "user",
+            resource_id: Some(id.to_string()),
+            detail: json!({ "email": target.email, "session_id": sid.to_string() }),
+            ip,
+            user_agent: crate::http::extract::user_agent(&headers),
+            client_id: None,
+        },
+    )
+    .await;
+    // The account hears that one of its signed-in devices was just signed out.
+    crate::notify::dispatch(
+        &state,
+        "session_revoked",
+        Some(id),
+        Some(actor_id),
+        crate::notify::events::session_revoked(&target.email),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// The transactional guard for every admin-API write that can shrink the active
