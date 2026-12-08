@@ -38,6 +38,7 @@ These English documents are the source of truth. Chinese translations live in
 | Document | What it covers |
 |---|---|
 | [Security design](./security.md) | Credential storage, authentication, sessions, MFA, OIDC hardening, audit, keys and configuration |
+| [GB/T 22239 (等保 2.0, Level 3)](./compliance.md) | **Compliance mapping** — each Level-3 requirement to the Signet capability, configuration path and audit evidence that satisfies it |
 | [Groups and departments](./groups.md) | The organisation tree, ownership by source, the `groups` claim, API and permissions |
 
 ## Not implemented yet
@@ -51,9 +52,12 @@ yet and are listed here so no page promises them:
 | SCIM groups in `directory_groups`: dashboard tree membership editing | SCIM membership rides `directory_groups` and shows in counts and the claim, but the tree's member editor writes the local column for SCIM-owned groups; removing a SCIM member from the tree clears it from either column |
 | Upstream sample probe: raw-attribute view | The probe returns the normalized entry (what a run reads); the raw upstream attribute document still comes from a paste |
 | Webhook receiver management | Subscription is set at creation and via `PATCH /admin/webhooks/{id}`; a full webhook edit form (URL/kind rotation in place) is not built |
+| Audit hash-chain verification | Audit rows are append-only with no delete path; a per-row hash chain (`signet audit verify`) for tamper evidence beyond DB permissions is planned, not built |
+| Password max-age policy | `password_changed_at` is recorded and forced change exists, but a password expiry switch (login blocks until change) is not built yet |
 
 Deliberately out of scope: SAML, DingTalk/WeCom connectors, horizontal scaling
-with multiple active instances, and hierarchical department-prefix matching.
+with multiple active instances, hierarchical department-prefix matching, and
+WebAuthn attestation pinning (any WebAuthn authenticator is accepted).
 
 ## Conventions in these documents
 

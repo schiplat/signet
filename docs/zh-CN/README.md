@@ -36,6 +36,7 @@ Signet 是面向内部系统的统一身份认证服务（OIDC IdP）。本页�
 | 文档 | 内容 |
 |---|---|
 | [安全设计](../security.md) | 凭证存储、认证、会话、MFA、OIDC 加固、审计、密钥与配置 |
+| [等保 2.0 三级对照（GB/T 22239）](../compliance.md) | **合规映射**——每条三级要求对应到 Signet 的能力、配置位置与审计证据 |
 | [组与部门](../groups.md) | 组织树、按来源归属、`groups` claim、API 与权限 |
 
 ## 尚未实现
@@ -48,8 +49,11 @@ Signet 是面向内部系统的统一身份认证服务（OIDC IdP）。本页�
 | SCIM 组写入 `directory_groups`：目录树的成员编辑 | SCIM 成员关系走 `directory_groups`，计数与 claim 均已生效；但目录树对 SCIM 组的成员编辑仍写本地列，从树上移除 SCIM 成员会同时清理两列 |
 | 上游样例 probe 的原始属性视图 | probe 返回规范化条目（同步实际读到的字段）；原始上游属性文档仍需粘贴 |
 | Webhook 接收方管理 | 订阅在创建时设置，`PATCH /admin/webhooks/{id}` 可改；URL/kind 的就地编辑表单未实现 |
+| 审计哈希链校验 | 审计行 append-only、无删除路径；数据库权限之外的防篡改（逐行哈希链 + `signet audit verify`）已规划、未实现 |
+| 口令最长有效期策略 | `password_changed_at` 已记录、强制改密已有，但「过期后登录即拦截要求改密」的开关尚未实现 |
 
-有意不做：SAML、钉钉/企微连接器、多活动实例水平扩展、部门层级前缀匹配。
+有意不做：SAML、钉钉/企微连接器、多活动实例水平扩展、部门层级前缀匹配，
+以及 WebAuthn attestation 绑定（接受任何 WebAuthn 认证器）。
 
 ## 文档约定
 
