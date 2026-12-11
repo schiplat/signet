@@ -191,12 +191,15 @@ async fn a_conflict_opens_once_and_resolves_when_the_collision_ends() {
             common::with_users(state.clone(), vec![holder], |state, _| async move {
                 let entry = person(&source, "e-1", "holder@corp.test", "fresh-name");
 
+                // Shared audit table: assert deltas, not absolute counts.
+                let opened_before =
+                    audit_count(&state.pool, "directory.conflict.opened", "e-1").await;
                 let first = sync(&state, &source, std::slice::from_ref(&entry)).await;
                 assert_eq!(first.counts().conflicts, 1, "{first:?}");
                 assert_eq!(conflict_count(&state.pool, source.id, "e-1").await, 1);
                 assert_eq!(
                     audit_count(&state.pool, "directory.conflict.opened", "e-1").await,
-                    1
+                    opened_before + 1
                 );
 
                 // The same collision on the next run is the same problem, not a new one.
@@ -204,11 +207,13 @@ async fn a_conflict_opens_once_and_resolves_when_the_collision_ends() {
                 assert_eq!(conflict_count(&state.pool, source.id, "e-1").await, 1);
                 assert_eq!(
                     audit_count(&state.pool, "directory.conflict.opened", "e-1").await,
-                    1,
+                    opened_before + 1,
                     "the second run must not re-open the conflict"
                 );
 
                 // The directory fixes the address: the problem is gone.
+                let resolved_before =
+                    audit_count(&state.pool, "directory.conflict.resolved", "e-1").await;
                 let _third = sync(
                     &state,
                     &source,
@@ -218,7 +223,7 @@ async fn a_conflict_opens_once_and_resolves_when_the_collision_ends() {
                 assert_eq!(conflict_count(&state.pool, source.id, "e-1").await, 0);
                 assert_eq!(
                     audit_count(&state.pool, "directory.conflict.resolved", "e-1").await,
-                    1
+                    resolved_before + 1
                 );
             })
             .await;
@@ -247,6 +252,8 @@ async fn a_link_decision_is_confirmed_by_the_next_run() {
                 let _run = sync(&state, &source, std::slice::from_ref(&entry)).await;
 
                 let (_, cookie) = common::admin_cookie(&state).await;
+                // Shared audit table: deltas against this run, not absolutes.
+                let linked_before = audit_count(&state.pool, "directory.link", "e-1").await;
                 let (id, ..) = conflict_row(&state.pool, source.id, "e-1").await;
                 let (status, body) = call(
                     &conflicts_router(&state),
@@ -277,17 +284,19 @@ async fn a_link_decision_is_confirmed_by_the_next_run() {
                 assert_eq!(dn.as_deref(), Some("uid=e-1,ou=people,dc=corp"));
 
                 // The next run treats the entry as linked and closes the problem.
+                let resolved_before =
+                    audit_count(&state.pool, "directory.conflict.resolved", "e-1").await;
                 let _run = sync(&state, &source, &[entry]).await;
                 assert_eq!(conflict_count(&state.pool, source.id, "e-1").await, 0);
                 assert_eq!(
                     audit_count(&state.pool, "directory.conflict.resolved", "e-1").await,
-                    1
+                    resolved_before + 1
                 );
                 // The account took the directory's email, as any linked entry would.
                 assert_eq!(email_of(&state.pool, holder).await, "same@corp.test");
                 assert_eq!(
                     audit_count(&state.pool, "directory.link", "e-1").await,
-                    1,
+                    linked_before + 1,
                     "the decision itself is audited"
                 );
             })
@@ -336,7 +345,9 @@ async fn linking_is_refused_for_staff_accounts() {
                 let (_, status, _) = conflict_row(&state.pool, source.id, "e-1").await;
                 assert_eq!(status, "open", "nothing was decided");
 
-                // Ignoring the entry is still fine.
+                // Ignoring the entry is still fine. Shared audit table: the
+                // count is asserted as a delta against the run, not absolute.
+                let ignore_before = audit_count(&state.pool, "directory.ignore", "e-1").await;
                 let (status, body) = call(
                     &conflicts_router(&state),
                     &cookie,
@@ -347,7 +358,10 @@ async fn linking_is_refused_for_staff_accounts() {
                 .await;
                 assert_eq!(status, StatusCode::OK, "{body}");
                 assert_eq!(conflict_count(&state.pool, source.id, "e-1").await, 0);
-                assert_eq!(audit_count(&state.pool, "directory.ignore", "e-1").await, 1);
+                assert_eq!(
+                    audit_count(&state.pool, "directory.ignore", "e-1").await,
+                    ignore_before + 1
+                );
             })
             .await;
         },

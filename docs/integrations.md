@@ -243,7 +243,7 @@ the account exist and is the role right", SSO decides "may this person sign in".
 ### 3.1 Enabling
 
 The SCIM bearer token is generated / rotated / revoked under **Dashboard →
-Integrations → SCIM v2**:
+Directory sync → SCIM v2**:
 
 - **Generate token** (or **Rotate token**) returns a new token. The **plaintext
   is shown once** — copy it immediately; only the hash is stored and it cannot be

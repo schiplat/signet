@@ -92,6 +92,7 @@ const runtimeRows: {
   { key: "lockout_minutes", label: "Lockout duration", hint: "minutes the account stays locked", min: 1, max: 1440 },
   { key: "password_min_length", label: "Minimum password length", hint: "characters required for a new password", min: 8, max: 128 },
   { key: "password_history_size", label: "Password history", hint: "previous passwords that cannot be reused (0 = off)", min: 0, max: 24 },
+  { key: "password_max_age_days", label: "Password max age", hint: "days before sign-in demands a change (0 = never expires)", min: 0, max: 3650 },
   { key: "audit_retention_days", label: "Audit retention", hint: "days audit rows are kept before the hourly sweep", min: 1, max: 3650 },
   { key: "rate_limit_per_minute", label: "Rate limit", hint: "requests per minute per client IP", min: 1, max: 100000 },
 ];
@@ -272,6 +273,7 @@ const requireHttpsDraft = ref(false);
 // decision with its own warnings, not part of the issuer flow.
 const cookieDomainDraft = ref("");
 const cookieDomainSaving = ref(false);
+
 const cookieDomainSaved = ref(false);
 
 async function onSaveCookieDomain() {
@@ -1298,6 +1300,36 @@ function scrollSettingsTop() {
           <p v-if="server.public_base_url" class="type-meta mt-1 text-[11px]">
             Absolute links keep using <code>SIGNET_PUBLIC_BASE_URL</code> =
             {{ server.public_base_url }}.
+          </p>
+        </div>
+
+        <!-- WebAuthn relying party: derived from the issuer, not a field.
+             A separately stored pair drifts from the (web-editable) issuer and
+             the mismatch only shows up in the browser, so there is nothing to
+             edit here — only what the deployment will actually use. -->
+        <div class="rounded-xl bg-muted/40 space-y-2 p-4">
+          <div>
+            <p class="text-[12px] font-medium">WebAuthn relying party</p>
+            <p class="type-meta mt-1">
+              Derived from the issuer and not configurable: passkeys are bound to
+              the origin users actually sign in from, so the pair follows the
+              issuer automatically.
+            </p>
+          </div>
+          <dl class="space-y-1.5 text-sm">
+            <div class="flex items-start gap-2">
+              <dt class="w-28 shrink-0 text-xs text-muted-foreground">RP ID</dt>
+              <dd class="min-w-0 break-all font-mono text-xs">{{ server.webauthn.rp_id }}</dd>
+            </div>
+            <div class="flex items-start gap-2">
+              <dt class="w-28 shrink-0 text-xs text-muted-foreground">RP origin</dt>
+              <dd class="min-w-0 break-all font-mono text-xs">{{ server.webauthn.rp_origin }}</dd>
+            </div>
+          </dl>
+          <p class="notice notice-warning text-[11px] leading-relaxed">
+            Changing the issuer changes these too, and every registered passkey
+            stops matching (credentials are bound to the RP ID). Users register
+            their authenticators again after an issuer change.
           </p>
         </div>
 

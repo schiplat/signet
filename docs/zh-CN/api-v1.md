@@ -97,7 +97,7 @@ curl -sS -b /tmp/signet.cookies -X DELETE "$ISSUER/api/v1/admin/tokens/<id>"
   `client_secret_basic` 或 `client_secret_post`；userinfo 使用
   `Authorization: Bearer <access token>`。见
   [client-integration.md](./client-integration.md)。
-- SCIM（`/scim/v2/*`）：`Authorization: Bearer <SCIM token>`，在 Integrations →
+- SCIM（`/scim/v2/*`）：`Authorization: Bearer <SCIM token>`，在 Directory sync →
   SCIM v2 生成。见 [integrations.md](./integrations.md)。
 - RFC 7591 注册（`POST /oauth/register`）：一次性 initial access token，放在
   `Authorization: Bearer` 或 `initial_access_token` 字段。
@@ -571,6 +571,6 @@ GitHub / Google / 飞书 / 微信 / OIDC 均使用此路径；平台差异只体
 | 密码重置 | 静默：仍返回 `200 {"ok": true}`，但不发信（不泄露账号是否存在） |
 | 首次部署 `/setup` | **不受限制**：否则全新部署连第一个管理员都建不出来 |
 
-每个 SSO provider 还可以配一份自己的 `allowed_email_domains`（§12 管理端 API / Dashboard → Integrations），它只会**进一步收窄**全局名单，不能放宽：provider 名单为空 = 不额外限制。
+每个 SSO provider 还可以配一份自己的 `allowed_email_domains`（§12 管理端 API / Dashboard → Providers），它只会**进一步收窄**全局名单，不能放宽：provider 名单为空 = 不额外限制。
 
 审计：拒绝登录记 `auth.sign_in_blocked`，拒绝开户记 `user.provision_blocked`（`detail.via` 区分 `password`（含 MFA 挑战）/ `passkey` / `sso` / `sso_jit` / `admin` / `scim`），改配置记 `settings.sign_in_allowlist_update`。

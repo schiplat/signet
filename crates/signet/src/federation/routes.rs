@@ -1005,7 +1005,7 @@ async fn finish_sign_in(
     session_user_id: Option<uuid::Uuid>,
     return_to: Option<String>,
 ) -> Result<Response, AppError> {
-    let user: crate::models::User = sqlx::query_as(&format!(
+    let mut user: crate::models::User = sqlx::query_as(&format!(
         "SELECT {} FROM users WHERE id = $1 AND status = 'active'",
         crate::models::USER_COLS
     ))
@@ -1028,6 +1028,9 @@ async fn finish_sign_in(
 
     // (purpose, next step) for the gate the account must still pass, if any.
     let gate: Option<(&str, &str)> = if session_user_id != Some(user.id) {
+        // An SSO identity may be linked to an account whose *local* password is
+        // the aged credential; the max-age check skips passwordless rows itself.
+        crate::mfa::enforce_password_max_age(&state, &mut user).await?;
         if user.must_change_password {
             Some(("change_password", "/login?sso_step=password_change"))
         } else if user.totp_enabled {

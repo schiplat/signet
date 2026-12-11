@@ -8,6 +8,10 @@ import {
   Plus,
   Power,
   PowerOff,
+  Copy,
+  Check,
+  Globe,
+  KeyRound,
   RefreshCw,
   ServerCog,
   Trash2,
@@ -30,6 +34,10 @@ import {
   setDirectorySourceEnabled,
   triggerDirectorySync,
   updateDirectorySource,
+  fetchIntegrations,
+  generateScimToken,
+  revokeScimToken,
+  type Integrations,
   type DirectoryRun,
   type DirectorySource,
   type DirectorySourceBody,
@@ -51,6 +59,83 @@ const busyCode = ref<string | null>(null);
 const historyFor = ref<DirectorySource | null>(null);
 const runs = ref<DirectoryRun[]>([]);
 const runsLoading = ref(false);
+
+// --- SCIM push (inbound provisioning) -------------------------------------
+//
+// The other half of "how do users get in": a pull source runs on a schedule,
+// a SCIM client (Okta / Entra / an HR system) pushes. Same page, because the
+// operator's question is one question; different card, because the mechanism,
+// the bookkeeping (`scim_managed` vs `directory_entries`) and the failure
+// semantics are its own.
+const scim = ref<Integrations["scim"] | null>(null);
+const scimWorking = ref(false);
+const scimErr = ref("");
+const scimToken = ref("");
+const showScimToken = ref(false);
+const scimCopied = ref(false);
+const scimPanel = ref<HTMLElement | null>(null);
+const a11yScim = useDialog(scimPanel, showScimToken);
+
+async function loadScim() {
+  try {
+    scim.value = (await fetchIntegrations()).scim;
+  } catch {
+    /* the card shows "unknown" rather than failing the page */
+  }
+}
+
+async function onGenerateScimToken() {
+  scimErr.value = "";
+  scimWorking.value = true;
+  try {
+    const { token } = await generateScimToken();
+    scimToken.value = token;
+    showScimToken.value = true;
+    await loadScim();
+  } catch (e) {
+    scimErr.value = e instanceof Error ? e.message : "Failed to generate token";
+  } finally {
+    scimWorking.value = false;
+  }
+}
+
+async function onRevokeScimToken() {
+  scimErr.value = "";
+  scimWorking.value = true;
+  try {
+    await revokeScimToken();
+    await loadScim();
+  } catch (e) {
+    scimErr.value = e instanceof Error ? e.message : "Failed to revoke token";
+  } finally {
+    scimWorking.value = false;
+  }
+}
+
+async function copyScimToken() {
+  const text = scimToken.value;
+  if (!text) return;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      scimCopied.value = true;
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      scimCopied.value = document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+  } catch {
+    scimCopied.value = false;
+  }
+  window.setTimeout(() => {
+    scimCopied.value = false;
+  }, 2000);
+}
 
 // --- Create/edit modal ---
 const showModal = ref(false);
@@ -579,6 +664,7 @@ function onConflictsChanged() {
 }
 
 onMounted(async () => {
+  void loadScim();
   try {
     await refresh();
   } catch (e) {
@@ -703,7 +789,7 @@ function duration(r: DirectoryRun): string {
   <div class="space-y-6">
     <PageHeader
       title="Directory sync"
-      description="Pull users from an external LDAP directory. Synced attributes are read-only here, and those users sign in with their directory password."
+      description="Bring users in from your directory: a pull source runs on a schedule, or a SCIM client (Okta / Entra / HR) pushes them in. Synced attributes are read-only here, and those users sign in with their directory password."
     >
       <template #actions>
         <UiButton size="sm" @click="openCreate">
@@ -880,6 +966,117 @@ function duration(r: DirectoryRun): string {
         </p>
       </div>
     </section>
+
+    <!-- SCIM push: the inbound half of provisioning. Pull sources above run
+         on their own schedule; a SCIM client pushes into `/scim/v2` instead.
+         Same page (one question: how do directory users get in), its own card
+         (different mechanism, bookkeeping and failure semantics). -->
+    <section class="surface-card p-6">
+      <div class="mb-3">
+        <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
+          <Globe class="h-4 w-4 text-muted-foreground" />
+          SCIM v2 (push)
+        </h2>
+        <p class="mt-1 text-xs text-muted-foreground">
+          Provisioning API consumed by Okta / Entra ID / HR systems — the push counterpart to the
+          pull sources above. Accounts it creates stay SCIM-managed: their attributes are written
+          upstream, and they are exempt from local password rules. The bearer token is stored
+          hashed and shown only once.
+        </p>
+      </div>
+
+      <dl class="space-y-2 text-sm">
+        <div class="flex items-center gap-2">
+          <dt class="w-32 shrink-0 text-xs text-muted-foreground">Status</dt>
+          <dd>
+            <span
+              class="chip"
+              :class="scim?.enabled ? 'chip-success' : 'bg-muted/40 text-muted-foreground'"
+            >
+              {{ scim === null ? "Unknown" : scim.enabled ? "Enabled" : "Not configured" }}
+            </span>
+          </dd>
+        </div>
+        <div class="flex items-center gap-2">
+          <dt class="w-32 shrink-0 text-xs text-muted-foreground">Endpoint</dt>
+          <dd class="break-all font-mono text-xs">{{ scim?.base_url ?? "—" }}</dd>
+        </div>
+        <div class="flex items-center gap-2">
+          <dt class="w-32 shrink-0 text-xs text-muted-foreground">Bearer token</dt>
+          <dd class="text-xs">
+            {{ scim === null ? "—" : scim.token_configured ? "Configured" : "Missing" }}
+          </dd>
+        </div>
+      </dl>
+
+      <div class="mt-4 flex items-center gap-2">
+        <UiButton
+          size="sm"
+          :disabled="scimWorking || scim === null"
+          @click="onGenerateScimToken"
+        >
+          <KeyRound v-if="!scim?.enabled" class="h-3.5 w-3.5" />
+          <RefreshCw v-else class="h-3.5 w-3.5" />
+          {{ scim?.enabled ? "Rotate token" : "Generate token" }}
+        </UiButton>
+        <UiButton
+          v-if="scim?.enabled"
+          variant="ghost"
+          size="sm"
+          :disabled="scimWorking"
+          @click="onRevokeScimToken"
+        >
+          <Trash2 class="h-3.5 w-3.5 text-destructive" />
+          Revoke
+        </UiButton>
+      </div>
+      <p v-if="scimErr" class="field-error mt-2">{{ scimErr }}</p>
+    </section>
+
+    <!-- SCIM token reveal modal -->
+    <Teleport to="body">
+      <div
+        v-if="showScimToken"
+        class="fixed inset-0 z-50 flex items-center justify-center"
+      >
+        <div class="absolute inset-0 bg-black/30 backdrop-blur-sm" @click="showScimToken = false" />
+        <div
+          ref="scimPanel"
+          role="dialog"
+          aria-modal="true"
+          aria-label="SCIM bearer token"
+          tabindex="-1"
+          class="relative z-10 mx-4 w-full max-w-md overflow-y-auto surface-card p-6 focus:outline-none"
+          @keydown="a11yScim.onKeydown"
+          @keydown.esc="showScimToken = false"
+        >
+          <div class="mb-3 flex items-center justify-between">
+            <h2 class="text-base font-semibold">SCIM bearer token</h2>
+            <button
+              class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+              aria-label="Close"
+              @click="showScimToken = false"
+            >
+              <X class="h-4 w-4" />
+            </button>
+          </div>
+          <p class="type-meta mb-3 text-xs">
+            Copy it now — it is shown only once and cannot be retrieved again.
+          </p>
+          <div class="mb-4 flex items-center gap-2">
+            <code class="flex-1 break-all surface-inset px-3 py-2 font-mono text-xs">{{ scimToken }}</code>
+            <UiButton size="sm" variant="outline" :class="scimCopied ? 'text-emerald-600' : ''" @click="copyScimToken">
+              <Check v-if="scimCopied" class="h-3.5 w-3.5" />
+              <Copy v-else class="h-3.5 w-3.5" />
+              {{ scimCopied ? "Copied" : "Copy" }}
+            </UiButton>
+          </div>
+          <div class="flex justify-end">
+            <UiButton size="sm" @click="showScimToken = false">Done</UiButton>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- Create/edit modal -->
     <Teleport to="body">

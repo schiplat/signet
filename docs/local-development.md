@@ -59,7 +59,7 @@ folder must exist before `cargo build`).
 - The first-run **`/setup`** page creates the initial `admin`
 - Optional **MFA** (global or per-user enforced); users may self-enroll from the
   account menu
-- Optional **third-party providers** under **Integrations**; users manage linked
+- Optional **third-party providers** under **Identity → Providers**; users manage linked
   accounts from the account menu
 
 ## 5. Observability

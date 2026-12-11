@@ -381,6 +381,54 @@ pub async fn challenge_password_change(
     ))
 }
 
+/// Flags a password that has outlived `password_max_age_days` for a forced
+/// change, right where the first factor has been verified but no session or
+/// challenge exists yet. One conditional UPDATE, so the flag lands once — a
+/// concurrent second sign-in either sees the flag (and takes the ordinary
+/// `must_change_password` challenge) or sets it here; neither issues a session.
+///
+/// Accounts whose password Signet does not own are skipped, mirroring
+/// [`set_user_password`]'s refusal: an empty `password_hash` means SSO JIT /
+/// directory-provisioned (there is no local password to age), a live directory
+/// link means bind-through owns the credential, and `scim_managed` means the
+/// upstream delegated it — forcing a change would strand those users on a gate
+/// no local password change can clear.
+///
+/// 0 (the default) disables the policy. `password_changed_at` is NOT NULL with
+/// a `NOW()` default (migration 006), so every row carries a stamp to age
+/// against.
+pub async fn enforce_password_max_age(state: &AppState, user: &mut User) -> AppResult<()> {
+    let max_age = state.rt().password_max_age_days;
+    if max_age <= 0 || user.must_change_password || user.password_hash.is_empty() {
+        return Ok(());
+    }
+    let updated: Option<bool> = sqlx::query_scalar(
+        r#"
+        UPDATE users SET must_change_password = TRUE, updated_at = NOW()
+        WHERE id = $1
+          AND password_hash <> ''
+          AND NOT scim_managed
+          AND password_changed_at + make_interval(days => $2) < NOW()
+          AND NOT EXISTS (
+              SELECT 1 FROM directory_entries e
+              JOIN directory_sources s ON s.id = e.source_id
+              WHERE e.user_id = $1 AND s.enabled
+          )
+        RETURNING TRUE
+        "#,
+    )
+    .bind(user.id)
+    .bind(max_age as i32)
+    .fetch_optional(&state.pool)
+    .await?;
+    if updated.is_some() {
+        // The caller's copy predates the UPDATE; the gate below reads this
+        // field, so the change has to be visible without a re-read.
+        user.must_change_password = true;
+    }
+    Ok(())
+}
+
 /// Called from auth login after the first factor succeeded. `via` names the
 /// factor (`password`, `passkey`, `sso`) and follows the challenge through to
 /// the session the continuation issues.
@@ -393,6 +441,8 @@ pub async fn begin_login_mfa_flow(
     client_id: Option<String>,
     via: &str,
 ) -> AppResult<impl IntoResponse> {
+    let mut user = user;
+    enforce_password_max_age(state, &mut user).await?;
     if user.must_change_password {
         return challenge_password_change(state, jar, user, via).await;
     }

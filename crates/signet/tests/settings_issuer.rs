@@ -564,3 +564,56 @@ async fn require_https_blocks_http_issuers_and_http_fallbacks() {
     })
     .await;
 }
+
+/// The relying party is **derived from the effective issuer** — with nothing
+/// to save and nothing to override. That is the property that keeps passkeys
+/// working after an issuer change: the browser checks the ceremony against the
+/// origin it is actually on, so a relying party that did not move with the
+/// issuer would reject every one, and the server would never see why.
+#[tokio::test]
+async fn the_webauthn_relying_party_is_derived_from_the_issuer() {
+    let _guard = ISSUER_LOCK.lock().await;
+    let Some(state) = common::state().await else {
+        return;
+    };
+    clear_server_rows(&state.pool).await;
+    let (_, cookie) = common::admin_cookie(&state).await;
+
+    let (status, body) = call(&state, "GET", "/admin/settings/server", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let issuer = body["issuer"].as_str().expect("issuer is a string");
+    let host = url::Url::parse(issuer)
+        .expect("issuer parses")
+        .host_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        body["webauthn"]["rp_origin"].as_str(),
+        Some(issuer.trim_end_matches('/')),
+        "the RP origin is the effective issuer: {body}"
+    );
+    assert_eq!(
+        body["webauthn"]["rp_id"], host,
+        "its hostname, nothing else"
+    );
+
+    // And it moves with the issuer: save a new issuer and the pair follows in
+    // the same response, with no separate relying-party setting involved.
+    let (status, body) = call(
+        &state,
+        "PATCH",
+        "/admin/settings/server",
+        Some(&cookie),
+        Some(json!({ "issuer": "https://sso.example.com", "allow_repeat_changes": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["webauthn"]["rp_id"], "sso.example.com");
+    assert_eq!(body["webauthn"]["rp_origin"], "https://sso.example.com");
+
+    clear_server_rows(&state.pool).await;
+    let effective = signet::settings::effective_issuer(&state.pool, &state.config)
+        .await
+        .expect("issuer");
+    state.publish_issuer(effective.clone());
+}

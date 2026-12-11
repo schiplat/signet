@@ -47,6 +47,36 @@ pub async fn state_with(adjust: impl FnOnce(&mut Config)) -> Option<AppState> {
             return None;
         }
     };
+    // The suite must never run against a development database. `.env` points
+    // `SIGNET_DATABASE_URL` at `signet_local` for local work, and several
+    // cleanups delete rows wholesale (`DELETE FROM users WHERE role = 'admin'`
+    // to establish "no administrator"), which wiped a real local admin twice.
+    // CI already sets a `signet_test` URL explicitly; locally, when the
+    // environment does not name a scratch database, redirect to `signet_test`
+    // and skip loudly if it does not exist.
+    if !std::env::var("SIGNET_TEST_DATABASE_URL").is_ok()
+        && !cfg
+            .database_url
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .ends_with("_test")
+    {
+        let test_url = std::env::var("SIGNET_TEST_DATABASE_URL").unwrap_or_else(|_| {
+            let base = cfg
+                .database_url
+                .rsplit_once('/')
+                .map(|(b, _)| b)
+                .unwrap_or_default();
+            format!("{base}/signet_test")
+        });
+        eprintln!(
+            "tests: redirecting {from} to {test_url} (the suite deletes rows wholesale; \
+             set SIGNET_TEST_DATABASE_URL to choose another scratch database)",
+            from = cfg.database_url
+        );
+        cfg.database_url = test_url;
+    }
     adjust(&mut cfg);
 
     // A machine with no PostgreSQL at all skips: that is a developer's laptop,
@@ -611,7 +641,10 @@ pub async fn cleanup(pool: &PgPool, source: &SourceRow) {
         .await
         .expect("delete the test source");
 
-    sqlx::query("DELETE FROM audit_logs WHERE detail ->> 'source' = $1")
+    // The hash chain (migration 054) makes a deleted stamped row permanent
+    // tamper evidence: verify reports it as a break. Cleanups therefore only
+    // remove unchained rows; new rows stay and counting tests stay delta-based.
+    sqlx::query("DELETE FROM audit_logs WHERE detail ->> 'source' = $1 AND row_hash IS NULL")
         .bind(&source.code)
         .execute(pool)
         .await

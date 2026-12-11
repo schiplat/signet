@@ -249,13 +249,27 @@ pub async fn build_state(cfg: Config) -> anyhow::Result<AppState> {
     // Deliberately fatal: carrying on would leave `secret_enc` NULL and
     // silently downgrade webhook deliveries to unsigned.
     bootstrap::encrypt_webhook_secrets(&pool, &encryptor).await?;
-    let webauthn = {
-        let origin = url::Url::parse(&cfg.webauthn_rp_origin)
-            .context("invalid SIGNET_WEBAUTHN_RP_ORIGIN")?;
-        webauthn_rs::WebauthnBuilder::new(&cfg.webauthn_rp_id, &origin)
-            .context("invalid webauthn configuration")?
-            .build()
-            .context("invalid webauthn configuration")?
+    // The relying party is derived from the effective issuer (the origin users
+    // actually sign in from), not configured separately: a pair stored or set
+    // apart from the issuer drifts from it, and the browser — not the server —
+    // is what notices. Rebuilt whenever the issuer changes.
+    //
+    // Derivation can fail while the issuer itself is legal: WebAuthn requires a
+    // registrable-domain RP ID, so an IP-literal origin has no usable relying
+    // party. That disables passkey ceremonies, not the deployment — the rest
+    // of the sign-in surface must still boot.
+    let webauthn = match settings::build_webauthn(&issuer) {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                issuer = %issuer,
+                "the issuer has no usable WebAuthn relying party; passkey ceremonies are \
+                 unavailable until the issuer is a domain name"
+            );
+            settings::build_webauthn("http://localhost:8443")
+                .context("build the fallback webauthn configuration")?
+        }
     };
     Ok(AppState {
         pool,
@@ -270,7 +284,7 @@ pub async fn build_state(cfg: Config) -> anyhow::Result<AppState> {
         client_secret_key,
         forward_auth_key,
         rate_limiter: Arc::new(http::ratelimit::RateLimiter::new(rate_limit_per_minute)),
-        webauthn: Arc::new(webauthn),
+        webauthn: Arc::new(arc_swap::ArcSwap::from_pointee(webauthn)),
         passkey_challenges: auth::passkey::new_store(),
     })
 }

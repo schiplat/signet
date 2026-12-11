@@ -6,6 +6,7 @@ import SortableTh from "@/components/ui/SortableTh.vue";
 import TablePagination from "@/components/ui/TablePagination.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import { useDialog } from "@/composables/useDialog";
+import { useRoute, useRouter } from "vue-router";
 import {
   fetchAuditLogs,
   fetchAuditLogFacets,
@@ -16,6 +17,8 @@ import {
 import { useAuthStore } from "@/stores/auth";
 
 const auth = useAuthStore();
+const route = useRoute();
+const router = useRouter();
 const loading = ref(true);
 const error = ref("");
 const items = ref<AuditLogItem[]>([]);
@@ -23,7 +26,8 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = ref(20);
 const searchQuery = ref("");
-const actionFilter = ref("");
+const routeAction = typeof route.query.action === "string" ? route.query.action : "";
+const actionFilter = ref(routeAction);
 const clientFilter = ref("");
 const browserFilter = ref("");
 const osFilter = ref("");
@@ -110,6 +114,15 @@ watch([page, pageSize], () => {
 
 watch([searchQuery, actionFilter, clientFilter, browserFilter, osFilter], () => {
   page.value = 1;
+  // Keep the action filter in the URL so a filtered view survives a reload and
+  // can be shared (the Overview posture panel links in with `?action=`). Only
+  // the action is mirrored: the free-text search stays out of the address bar.
+  const next = { ...route.query };
+  if (actionFilter.value) next.action = actionFilter.value;
+  else delete next.action;
+  if (next.action !== route.query.action) {
+    void router.replace({ query: next });
+  }
   void load();
 });
 
@@ -291,9 +304,9 @@ function deviceLabel(row: AuditLogItem) {
                 <td class="whitespace-nowrap px-5 py-3 text-xs text-muted-foreground">
                   {{ formatTime(row.created_at) }}
                 </td>
-                <td class="px-5 py-3 text-xs">
-                  <div>{{ row.actor_email || "—" }}</div>
-                  <div class="text-muted-foreground">{{ row.actor_role || "" }}</div>
+                <td class="max-w-xs px-5 py-3 text-xs">
+                  <div class="truncate">{{ row.actor_email || "—" }}</div>
+                  <div class="truncate text-muted-foreground">{{ row.actor_role || "" }}</div>
                 </td>
                 <td class="px-5 py-3 font-mono text-xs">
                   <span
@@ -307,7 +320,7 @@ function deviceLabel(row: AuditLogItem) {
                   </span>
                 </td>
                 <td class="px-5 py-3 text-xs">
-                  <span v-if="row.client_id" class="rounded-lg bg-muted/40/40 px-1.5 py-0.5 font-mono">
+                  <span v-if="row.client_id" class="break-all rounded-lg bg-muted/40 px-1.5 py-0.5 font-mono">
                     {{ row.client_id }}
                   </span>
                   <span v-else class="text-muted-foreground">—</span>
@@ -358,26 +371,26 @@ function deviceLabel(row: AuditLogItem) {
               <dt class="type-meta text-[11px] uppercase tracking-wide">Action</dt>
               <dd class="mt-0.5 font-mono text-xs">{{ detailRow.action }}</dd>
             </div>
-            <div class="grid grid-cols-2 gap-3">
-              <div>
-                <dt class="type-meta text-[11px] uppercase tracking-wide">Actor</dt>
-                <dd class="mt-0.5">{{ detailRow.actor_email || "—" }}</dd>
-                <dd class="text-xs text-muted-foreground">{{ detailRow.actor_role || "" }}</dd>
-              </div>
-              <div>
-                <dt class="type-meta text-[11px] uppercase tracking-wide">Resource</dt>
-                <dd class="mt-0.5">{{ detailRow.resource_type }}</dd>
-                <dd class="font-mono text-xs text-muted-foreground">{{ detailRow.resource_id || "—" }}</dd>
-              </div>
+            <div>
+              <dt class="type-meta text-[11px] uppercase tracking-wide">Actor</dt>
+              <dd class="mt-0.5 break-all">{{ detailRow.actor_email || "—" }}</dd>
+              <dd class="text-xs text-muted-foreground">{{ detailRow.actor_role || "" }}</dd>
+            </div>
+            <div>
+              <dt class="type-meta text-[11px] uppercase tracking-wide">Resource</dt>
+              <dd class="mt-0.5">{{ detailRow.resource_type }}</dd>
+              <dd class="break-all font-mono text-xs text-muted-foreground">
+                {{ detailRow.resource_id || "—" }}
+              </dd>
             </div>
             <div class="grid grid-cols-2 gap-3">
-              <div>
+              <div class="min-w-0">
                 <dt class="type-meta text-[11px] uppercase tracking-wide">IP</dt>
-                <dd class="mt-0.5 font-mono text-xs">{{ detailRow.ip || "—" }}</dd>
+                <dd class="mt-0.5 break-all font-mono text-xs">{{ detailRow.ip || "—" }}</dd>
               </div>
-              <div>
+              <div class="min-w-0">
                 <dt class="type-meta text-[11px] uppercase tracking-wide">Device</dt>
-                <dd class="mt-0.5 text-xs">{{ deviceLabel(detailRow) }}</dd>
+                <dd class="mt-0.5 break-all text-xs">{{ deviceLabel(detailRow) }}</dd>
               </div>
             </div>
             <div>
@@ -385,7 +398,7 @@ function deviceLabel(row: AuditLogItem) {
               <dd class="mt-0.5">
                 <span
                   v-if="detailRow.client_id"
-                  class="rounded-lg bg-muted/40/40 px-1.5 py-0.5 font-mono text-xs"
+                  class="break-all rounded-lg bg-muted/40 px-1.5 py-0.5 font-mono text-xs"
                 >
                   {{ detailRow.client_id }}
                 </span>

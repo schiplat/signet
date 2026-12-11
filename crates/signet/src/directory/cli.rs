@@ -44,6 +44,25 @@ pub enum Command {
         #[command(subcommand)]
         command: AdminCommand,
     },
+    /// Audit trail operations.
+    Audit {
+        #[command(subcommand)]
+        command: AuditCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuditCommand {
+    /// Verify the audit hash chain over every retained row.
+    ///
+    /// Walks the chain in write order and checks each row twice: its content
+    /// must reproduce its stored hash, and it must link to its predecessor's
+    /// hash — an edited detail, a deleted middle row or a forged row is
+    /// reported as the first break, with its seq and id. The earliest retained
+    /// chained row is the trust anchor (retention may have pruned what it
+    /// linked to), and rows written before hashing was enabled are reported
+    /// as unchained, not as a break. Read-only; exits non-zero on a break.
+    Verify,
 }
 
 #[derive(Debug, Subcommand)]

@@ -57,6 +57,9 @@ pub struct RuntimeSettings {
     pub lockout_minutes: i64,
     pub password_min_length: usize,
     pub password_history_size: i64,
+    /// Days after which a sign-in must change the password (0 = never expires).
+    /// The check rides the existing `must_change_password` pipeline.
+    pub password_max_age_days: i64,
     pub audit_retention_days: i64,
     pub rate_limit_per_minute: usize,
 }
@@ -75,6 +78,7 @@ impl RuntimeSettings {
             lockout_minutes: cfg.lockout_minutes,
             password_min_length: cfg.password_min_length,
             password_history_size: cfg.password_history_size,
+            password_max_age_days: cfg.password_max_age_days,
             audit_retention_days: cfg.audit_retention_days,
             rate_limit_per_minute: cfg.rate_limit_per_minute,
         }
@@ -87,7 +91,7 @@ impl RuntimeSettings {
     /// creation, a password minimum of 1 is not a policy, and a retention of 0
     /// deletes the whole audit trail.
     fn validate(&self) -> Result<(), String> {
-        let checks: [(&str, i64, i64, i64); 8] = [
+        let checks: [(&str, i64, i64, i64); 9] = [
             ("session_ttl_hours", self.session_ttl_hours, 1, 720),
             ("auth_code_ttl_secs", self.auth_code_ttl_secs, 30, 3600),
             (
@@ -106,6 +110,7 @@ impl RuntimeSettings {
             ("max_login_attempts", self.max_login_attempts, 1, 100),
             ("lockout_minutes", self.lockout_minutes, 1, 1440),
             ("password_history_size", self.password_history_size, 0, 24),
+            ("password_max_age_days", self.password_max_age_days, 0, 3650),
         ];
         for (name, value, min, max) in checks {
             if !(min..=max).contains(&value) {
@@ -168,6 +173,7 @@ pub async fn load(pool: &PgPool, cfg: &Config) -> (RuntimeSettings, Vec<&'static
     int_field!(lockout_minutes, i64);
     int_field!(password_min_length, usize);
     int_field!(password_history_size, i64);
+    int_field!(password_max_age_days, i64);
     int_field!(audit_retention_days, i64);
     int_field!(rate_limit_per_minute, usize);
 
@@ -192,6 +198,7 @@ pub struct RuntimePatch {
     lockout_minutes: Option<i64>,
     password_min_length: Option<usize>,
     password_history_size: Option<i64>,
+    password_max_age_days: Option<i64>,
     audit_retention_days: Option<i64>,
     rate_limit_per_minute: Option<usize>,
 }
@@ -250,7 +257,18 @@ pub fn spawn_refresher(state: AppState) {
             // The issuer is not part of the Copy snapshot: it lives behind its
             // own lock because token minting/validation read it per request.
             match effective_issuer(&state.pool, &state.config).await {
-                Ok(issuer) => state.publish_issuer(issuer),
+                Ok(issuer) => {
+                    state.publish_issuer(issuer.clone());
+                    // The relying party follows the issuer (or its own saved
+                    // override): rebuild so a peer converges too, not just the
+                    // replica that served the PATCH.
+                    match crate::settings::build_webauthn(&issuer) {
+                        Ok(webauthn) => state.webauthn.store(std::sync::Arc::new(webauthn)),
+                        Err(e) => {
+                            tracing::warn!(error = %e, "webauthn refresh failed; keeping the last value")
+                        }
+                    }
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "issuer refresh failed; keeping the last value")
                 }
@@ -525,6 +543,7 @@ const KNOWN_FIELDS: &[&str] = &[
     "lockout_minutes",
     "password_min_length",
     "password_history_size",
+    "password_max_age_days",
     "audit_retention_days",
     "rate_limit_per_minute",
 ];
@@ -664,6 +683,7 @@ async fn patch_runtime(
     apply!(lockout_minutes, "lockout_minutes");
     apply!(password_min_length, "password_min_length");
     apply!(password_history_size, "password_history_size");
+    apply!(password_max_age_days, "password_max_age_days");
     apply!(audit_retention_days, "audit_retention_days");
     apply!(rate_limit_per_minute, "rate_limit_per_minute");
 
@@ -685,6 +705,7 @@ async fn patch_runtime(
             "lockout_minutes" => json!(next.lockout_minutes),
             "password_min_length" => json!(next.password_min_length),
             "password_history_size" => json!(next.password_history_size),
+            "password_max_age_days" => json!(next.password_max_age_days),
             "audit_retention_days" => json!(next.audit_retention_days),
             "rate_limit_per_minute" => json!(next.rate_limit_per_minute),
             other => return Err(AppError::bad_request(format!("unknown field {other}"))),
@@ -796,6 +817,17 @@ struct ServerSettings {
     /// `SIGNET_PUBLIC_BASE_URL` when configured: absolute links then keep using
     /// it, so changing the issuer alone does not move them.
     public_base_url: Option<String>,
+    /// The WebAuthn relying-party identity, **derived from the issuer**
+    /// (`effective_webauthn`). Read-only by design: a separately stored pair
+    /// drifts from the web-editable issuer, and a mismatch is rejected by the
+    /// browser in a way the server cannot observe.
+    webauthn: WebauthnSettings,
+}
+
+#[derive(Debug, Serialize)]
+struct WebauthnSettings {
+    rp_id: String,
+    rp_origin: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -836,25 +868,52 @@ async fn stored_require_https(pool: &PgPool) -> Result<bool, sqlx::Error> {
     Ok(stored.unwrap_or(false))
 }
 
-/// The `server.require_https` policy, for boot seeding and the refresher.
+/// The `server.require_https` policy as stored (write path + boot read).
 pub async fn effective_require_https(pool: &PgPool) -> Result<bool, sqlx::Error> {
     stored_require_https(pool).await
 }
 
-/// Precedence: database > environment > built-in default.
-///
-/// A value saved in the dashboard is authoritative — the environment variable
-/// only seeds the value until that first save, and becomes effective again
-/// when the override is cleared, so the web stays editable even when
-/// `SIGNET_ISSUER` is present.
-///
-/// Also used by the boot path and the refresher; propagation to peer replicas
-/// is bounded by the refresh interval, exactly like runtime policy.
+/// The issuer every token, discovery document and public link must use:
+/// the saved dashboard value, else `SIGNET_ISSUER`, else the built-in default.
 pub async fn effective_issuer(pool: &PgPool, cfg: &Config) -> Result<String, sqlx::Error> {
     if let Some(stored) = stored_issuer(pool).await? {
         return Ok(stored);
     }
     Ok(cfg.issuer.clone())
+}
+
+/// The effective `(rp_id, rp_origin)` for WebAuthn: **derived from the
+/// issuer, not configurable**.
+///
+/// WebAuthn requires the RP origin to be the origin the page is actually on,
+/// and the RP ID to be that origin's host or a parent of it. Signet is a
+/// single-issuer deployment, so the only correct pair is the issuer and its
+/// hostname. A separately configured pair would be a second source of truth:
+/// it drifts from the (web-editable) issuer, and a mismatch is rejected by the
+/// browser in a way the server cannot observe.
+pub fn effective_webauthn(issuer: &str) -> (String, String) {
+    let origin = issuer.trim_end_matches('/').to_string();
+    let rp_id = url::Url::parse(&origin)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "localhost".to_string());
+    (rp_id, origin)
+}
+
+/// Builds the `Webauthn` instance for the given effective issuer.
+///
+/// Called at boot and whenever the effective issuer changes (the settings
+/// refresher and the PATCH path both rebuild it), so a dashboard change applies
+/// to the next ceremony without a restart.
+pub fn build_webauthn(issuer: &str) -> anyhow::Result<webauthn_rs::Webauthn> {
+    let (rp_id, rp_origin) = effective_webauthn(issuer);
+    let origin = url::Url::parse(&rp_origin)
+        .map_err(|e| anyhow::anyhow!("invalid WebAuthn RP origin {rp_origin}: {e}"))?;
+    webauthn_rs::WebauthnBuilder::new(&rp_id, &origin)
+        .map_err(|e| anyhow::anyhow!("invalid webauthn configuration: {e}"))?
+        .build()
+        .map_err(|e| anyhow::anyhow!("invalid webauthn configuration: {e}"))
 }
 
 async fn server_settings(state: &AppState) -> AppResult<ServerSettings> {
@@ -866,6 +925,7 @@ async fn server_settings(state: &AppState) -> AppResult<ServerSettings> {
         None if env_fallback => (state.config.issuer.clone(), "environment"),
         None => (state.config.issuer.clone(), "default"),
     };
+    let (rp_id, rp_origin) = effective_webauthn(&issuer);
     Ok(ServerSettings {
         cookie_domain: effective_cookie_domain(&state.pool, &state.config).await,
         issuer,
@@ -875,6 +935,7 @@ async fn server_settings(state: &AppState) -> AppResult<ServerSettings> {
         require_https: stored_require_https(&state.pool).await?,
         locked: stored.is_some() && !allow_repeat,
         public_base_url: state.config.public_base_url.clone(),
+        webauthn: WebauthnSettings { rp_id, rp_origin },
     })
 }
 
@@ -1046,6 +1107,23 @@ async fn patch_server(
         let effective = effective_issuer(&state.pool, &state.config).await?;
         state.publish_issuer(effective.clone());
         state.publish_require_https(require_https_after);
+        // The relying party is derived from the issuer, so it must move with
+        // it: rebuild the live instance now. This can fail even for a legal
+        // issuer: WebAuthn requires a registrable-domain RP ID, so an
+        // IP-literal origin (a bare-IP deployment, or a test host) has no
+        // usable relying party at all. That is a passkey limitation, not an
+        // issuer error — the save succeeds and passkey ceremonies keep the
+        // previous instance (and fail, correctly, until the origin is a
+        // hostname).
+        match build_webauthn(&effective) {
+            Ok(rebuilt) => state.webauthn.store(std::sync::Arc::new(rebuilt)),
+            Err(e) => tracing::warn!(
+                error = %e,
+                issuer = %effective,
+                "the derived relying party is unusable; passkeys stay on the previous origin \
+                 (WebAuthn requires a domain, not an IP)"
+            ),
+        }
 
         // Named constants, not bare literals: the alert catalogue and the
         // exhaustiveness scan both key off the identifier as much as the text.
@@ -1178,14 +1256,18 @@ async fn reset_server(
         )));
     }
 
-    sqlx::query("DELETE FROM app_settings WHERE key IN ($1, $2)")
-        .bind(ISSUER_KEY)
-        .bind(ISSUER_ALLOW_REPEAT_KEY)
+    sqlx::query("DELETE FROM app_settings WHERE key = ANY($1)")
+        .bind(vec![ISSUER_KEY, ISSUER_ALLOW_REPEAT_KEY])
         .execute(&state.pool)
         .await?;
 
     let effective = effective_issuer(&state.pool, &state.config).await?;
     state.publish_issuer(effective.clone());
+    // The relying party is derived from the issuer, so the reset moved it too
+    // (unless the fallback origin has no usable domain — see the PATCH path).
+    if let Ok(webauthn) = crate::settings::build_webauthn(&effective) {
+        state.webauthn.store(std::sync::Arc::new(webauthn));
+    }
 
     record(
         &state,

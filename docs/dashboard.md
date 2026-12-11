@@ -11,12 +11,12 @@ Develop: `pnpm dev` under `dashboard/` (proxies `/api` → `:8443`).
 ## 1. Roles and navigation
 
 The sidebar groups the staff areas: **Access** (Directory), **Identity**
-(Applications / Providers / Devices / Consents), **Observability** (Audit logs)
-and **System** (My apps, My security, Settings, Integrations, Directory sync).
+(Applications / Providers / Devices / Consents), **Observability** (Audit logs,
+Webhooks) and **System** (My apps, My security, Settings, Directory sync).
 
 | Role | Visible areas |
 |------|----------|
-| `admin` | everything below, including the admin-only pages: Providers, Settings, Integrations, Directory sync |
+| `admin` | everything below, including the admin-only pages: Providers, Settings, Webhooks, Directory sync |
 | `manager` | Overview, Directory, Applications, Devices, Consents, Audit logs (no admin-only pages; the audit view hides deletion events) |
 | `member` | My apps, My security; the account menu (profile / password / 2FA / sessions) |
 
@@ -93,6 +93,16 @@ an OAuth client and becomes its owner, with no administrator approval involved.
 - **Logins by app**: per-app sign-ins over 30 days (top 10 horizontal bars;
   `(direct)` grouped together)
 - **Browsers / OS**: browser and operating-system distribution over 30 days
+- **Security posture**: live counters (failed sign-ins over 7 days, accounts in a
+  lockout window, MFA coverage over active users, unexpired sessions) next to the
+  policy switches that explain them (global MFA, password max age, CAPTCHA,
+  audit-chain coverage) — the snapshot an assessor or operator can read at a
+  glance; `signet audit verify` remains the chain's verifier. Each tile opens the
+  rows behind its number; the panel is capped at 200 rows and shows the true
+  total ("Showing 200 of 12,400"), with a link into the list page that owns
+  filtering and pagination (Audit logs for failed sign-ins — the action filter is
+  carried in `?action=`, so the link lands pre-filtered — and Directory for
+  locked / MFA-pending accounts and sessions)
 - **Setup guide**: for administrators on a deployment that has not finished setup — a
   live check panel (issuer reachability/HTTPS, SMTP completeness, first enabled
   client, and an advisory **second administrator** step: `/setup` opens exactly
@@ -204,7 +214,12 @@ same pane:
   (off by default) makes it an error instead, also blocking Reset from falling
   back to an http environment/default. HSTS is sent whenever the issuer is
   https; Signet does not terminate TLS, so the reverse proxy in front of it
-  should redirect plain http
+  should redirect plain http. The same card also shows the **WebAuthn relying
+  party** (RP ID / RP origin) **read-only**: both are derived from the issuer
+  and not configurable, because WebAuthn requires the RP origin to be the origin
+  users actually sign in from — a separately stored pair would drift from the
+  web-editable issuer and only the browser would notice. An IP-literal issuer
+  has no usable RP ID, so passkey ceremonies are unavailable in that case.
 - **Branding**: the **logo upload** (PNG/JPEG/WebP ≤256 KB, SVG refused; served from
   the sidebar and every sign-in / reset / setup / consent page; without one, the
   product name's initials). A replaced logo gets a fresh versioned URL, so it
@@ -243,15 +258,36 @@ same pane:
   them here (or through `/api/v1/admin/tokens`); the plaintext is shown once and
   only its hash is stored, and the list shows owner, last use and expiry
 
-### Integrations (admin only)
+### Directory sync (admin only, `/directory-sync`)
 
-- Webhooks: list / create / delete, type **Feishu** or **Generic**, plus the latest
-  delivery status
-- SCIM v2: the enable state and its endpoint, plus **generate / rotate / revoke** of the
-  bearer token (the plaintext is shown once; only its hash is stored)
-- WebAuthn: RP ID / RP Origin
+Both ways directory users get into Signet, on one page:
 
-Third-party sign-in providers moved to **Identity → Providers**.
+- **Sources** (pull): LDAP or HTTP JSON sources, one row each with its
+  endpoint, schedule and enabled state; **New source** opens the create/edit
+  dialog (mapping panel per kind), the row menu offers **Edit**, **Sync now**
+  and **Delete**. Lowest priority wins when two directories list the same
+  person; turning a source off stops its users signing in through it and hands
+  their accounts back to local administration. Sync conflicts appear in their
+  own panel above the list (`directory.conflict.opened` / `.resolved`)
+- **SCIM v2 (push)**: the provisioning API consumed by Okta / Entra ID / HR
+  systems — the push counterpart to the pull sources. Shows the enable state
+  and the endpoint, and offers **generate / rotate / revoke** for the bearer
+  token (plaintext shown once, only its hash stored). Accounts it creates stay
+  `scim_managed`: attributes are written upstream and they are exempt from
+  local password rules
+
+### Webhooks (admin only, `/webhooks`)
+
+The outbound side of the audit trail: every audit event is pushed to each
+enabled subscription, so this page lives next to **Audit logs**.
+
+- List / create / delete subscriptions, type **Feishu** (custom bot with card
+  rendering and signature verification) or **Generic** (raw JSON plus an
+  `x-signet-signature` HMAC header)
+- Per-subscription recent deliveries with the status code and outcome
+- The old `/integrations` URL redirects here. SCIM provisioning moved to
+  **Directory sync** and the WebAuthn relying-party identity to **Settings →
+  Server identity**.
 
 ### Account menu (top right, every role)
 
@@ -312,7 +348,7 @@ Third-party sign-in providers moved to **Identity → Providers**.
 The dashboard is usable by keyboard and by screen reader; these behaviours are
 stable and can be relied on:
 
-- **Dialogs** (Clients, Users, My apps, Directory, Integrations, the account menu):
+- **Dialogs** (Clients, Users, My apps, Directory, Webhooks, the account menu):
   `Esc` closes them unless a request is in flight; focus moves to the first field
   on open and returns to the control that opened the dialog on close; `Tab` stays
   inside while it is open, and the page behind does not scroll.

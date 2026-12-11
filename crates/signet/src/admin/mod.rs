@@ -31,6 +31,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/admin/stats", get(stats))
         .route("/admin/stats/failed-logins", get(failed_login_stats))
+        .route("/admin/stats/security", get(security_stats))
+        .route("/admin/stats/security/detail", get(security_detail))
         .route("/admin/users", get(list_users).post(create_user))
         .route("/admin/users/import", post(import_users))
         .route("/admin/users/export", get(export_users))
@@ -85,16 +87,16 @@ async fn integrations(
     let _ = require_admin_user(&state, &headers).await?;
     let scim_configured: bool = scim_token_configured(&state.pool).await?;
     let base = state.public_base();
+    // Derived from the effective issuer, same as Settings -> Server identity:
+    // there is no separately configurable relying party.
+    let (rp_id, rp_origin) = crate::settings::effective_webauthn(&state.issuer());
     Ok(Json(json!({
         "scim": {
             "enabled": scim_configured,
             "base_url": format!("{base}/scim/v2"),
             "token_configured": scim_configured,
         },
-        "webauthn": {
-            "rp_id": state.config.webauthn_rp_id,
-            "rp_origin": state.config.webauthn_rp_origin,
-        },
+        "webauthn": { "rp_id": rp_id, "rp_origin": rp_origin },
     })))
 }
 
@@ -582,6 +584,245 @@ async fn failed_login_stats(
         "total": total,
         "accounts": accounts,
     })))
+}
+
+/// The security summary behind the Overview posture card: live counters plus
+/// the policy switches that explain them, in one read-only response. Every
+/// number is a plain COUNT over existing rows — nothing here is state the
+/// caller could change, and nothing is expensive enough to need caching.
+#[derive(Debug, Serialize)]
+struct SecuritySummary {
+    /// Rejected passwords in the last 7 days (every failed first factor).
+    failed_logins_7d: i64,
+    /// Accounts currently in a lockout window.
+    locked_accounts: i64,
+    /// Active accounts waiting on a forced password change (first login,
+    /// administrative reset, or the max-age policy).
+    must_change_password: i64,
+    /// Active accounts with a second factor enrolled (TOTP or a passkey).
+    mfa_enabled_users: i64,
+    users_active: i64,
+    /// Unexpired dashboard sessions.
+    active_sessions: i64,
+    mfa_required_global: bool,
+    /// 0 = the password max-age policy is off.
+    password_max_age_days: i64,
+    captcha_enabled: bool,
+    /// Hash-chain coverage (migration 054); `signet audit verify` is the
+    /// verifier — this is just how much of the trail is chained right now.
+    audit_chain_rows: i64,
+    audit_chain_head_seq: Option<i64>,
+}
+
+async fn security_stats(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<SecuritySummary>> {
+    require_staff_user(&state, &headers).await?;
+
+    // Users and sessions are independent scans; the login-failure and chain
+    // counts scan audit_logs, so they run alongside them rather than serially.
+    let (users, failed, sessions, chain) = tokio::try_join!(
+        sqlx::query_as::<_, (i64, i64, i64, i64)>(
+            r#"
+            SELECT
+                COUNT(*) FILTER (WHERE status = 'active') AS active,
+                COUNT(*) FILTER (WHERE status = 'active' AND (
+                    totp_enabled OR EXISTS (
+                        SELECT 1 FROM webauthn_credentials w WHERE w.user_id = users.id
+                    )
+                )) AS mfa_enabled,
+                COUNT(*) FILTER (WHERE status = 'active' AND must_change_password) AS must_change,
+                COUNT(*) FILTER (
+                    WHERE status = 'active' AND locked_until IS NOT NULL AND locked_until > NOW()
+                ) AS locked
+            FROM users
+            "#,
+        )
+        .fetch_one(&state.pool),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM audit_logs \
+             WHERE action = 'auth.login_failed' \
+               AND created_at > NOW() - INTERVAL '7 days'",
+        )
+        .fetch_one(&state.pool),
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sessions WHERE expires_at > NOW()",)
+            .fetch_one(&state.pool),
+        sqlx::query_as::<_, (i64, Option<i64>)>(
+            "SELECT COUNT(*), MAX(seq) FROM audit_logs WHERE row_hash IS NOT NULL",
+        )
+        .fetch_one(&state.pool),
+    )?;
+    let mfa_global = crate::mfa::global_mfa_required(&state.pool).await?;
+    let (users_active, mfa_enabled_users, must_change_password, locked_accounts) = users;
+    let (audit_chain_rows, audit_chain_head_seq) = chain;
+
+    Ok(Json(SecuritySummary {
+        failed_logins_7d: failed,
+        locked_accounts,
+        must_change_password,
+        mfa_enabled_users,
+        users_active,
+        active_sessions: sessions,
+        mfa_required_global: mfa_global,
+        password_max_age_days: state.rt().password_max_age_days,
+        captcha_enabled: crate::captcha::resolve(&state).await.is_some(),
+        audit_chain_rows,
+        audit_chain_head_seq,
+    }))
+}
+
+/// The drill-down behind the posture tiles: `?kind=failed|locked|mfa|sessions`
+/// returns the rows the matching counter counted, plus the true total.
+///
+/// The total is not decoration: the list is capped (`SECURITY_DETAIL_LIMIT`),
+/// and a panel that says "first 200 rows" while the counter above says 12,400
+/// reads as "there are 200" — the cap has to be visible as a fraction of the
+/// real number, or the operator stops looking. One route rather than four: the
+/// four lists share the "what does this number mean" shape (a title, rows, a
+/// total, a way out), and the dashboard opens them in the same panel.
+#[derive(Debug, Deserialize)]
+struct SecurityDetailQuery {
+    kind: String,
+}
+
+/// How many rows one drill-down answers with. Deliberately small enough to
+/// paint instantly and large enough to cover the ordinary case; beyond it the
+/// panel points at the list page that owns filtering and pagination.
+const SECURITY_DETAIL_LIMIT: i64 = 200;
+
+async fn security_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<SecurityDetailQuery>,
+) -> AppResult<Json<Value>> {
+    require_staff_user(&state, &headers).await?;
+    match q.kind.as_str() {
+        "failed" => {
+            // One statement with a window count: the same scan produces the
+            // page and the total, so the two cannot disagree under concurrent
+            // logins.
+            type Counted = (Option<Uuid>, Option<String>, i64, String, i64);
+            let rows: Vec<Counted> = sqlx::query_as(
+                r#"
+                SELECT actor_user_id, actor_email, COUNT(*) AS attempts,
+                       MAX(created_at)::text AS last_seen,
+                       COUNT(*) OVER () AS total
+                FROM audit_logs
+                WHERE action = 'auth.login_failed'
+                  AND created_at > NOW() - INTERVAL '7 days'
+                GROUP BY actor_user_id, actor_email
+                ORDER BY attempts DESC, 4 DESC
+                LIMIT $1
+                "#,
+            )
+            .bind(SECURITY_DETAIL_LIMIT)
+            .fetch_all(&state.pool)
+            .await?;
+            let total = rows.first().map(|r| r.4).unwrap_or(0);
+            Ok(Json(json!({
+                "kind": "failed",
+                "title": "Failed sign-ins (7 days)",
+                "total": total,
+                "rows": rows.iter().map(|(id, email, attempts, last_seen, _)| json!({
+                    "user_id": id,
+                    "email": email,
+                    "attempts": attempts,
+                    "last_seen": last_seen,
+                })).collect::<Vec<_>>(),
+            })))
+        }
+        "locked" => {
+            type Row = (Uuid, String, String, String, i64);
+            let rows: Vec<Row> = sqlx::query_as(
+                r#"
+                SELECT id, email, role, locked_until::text,
+                       COUNT(*) OVER () AS total
+                FROM users
+                WHERE status = 'active' AND locked_until IS NOT NULL AND locked_until > NOW()
+                ORDER BY locked_until ASC
+                LIMIT $1
+                "#,
+            )
+            .bind(SECURITY_DETAIL_LIMIT)
+            .fetch_all(&state.pool)
+            .await?;
+            let total = rows.first().map(|r| r.4).unwrap_or(0);
+            Ok(Json(json!({
+                "kind": "locked",
+                "title": "Locked accounts",
+                "total": total,
+                "rows": rows.iter().map(|(id, email, role, until, _)| json!({
+                    "user_id": id,
+                    "email": email,
+                    "role": role,
+                    "locked_until": until,
+                })).collect::<Vec<_>>(),
+            })))
+        }
+        "mfa" => {
+            // The complement of the coverage counter: active accounts without
+            // a second factor, which is the list an operator would work down.
+            type Row = (Uuid, String, String, i64);
+            let rows: Vec<Row> = sqlx::query_as(
+                r#"
+                SELECT id, email, role, COUNT(*) OVER () AS total
+                FROM users u
+                WHERE status = 'active' AND NOT (
+                    totp_enabled OR EXISTS (
+                        SELECT 1 FROM webauthn_credentials w WHERE w.user_id = u.id
+                    )
+                )
+                ORDER BY email
+                LIMIT $1
+                "#,
+            )
+            .bind(SECURITY_DETAIL_LIMIT)
+            .fetch_all(&state.pool)
+            .await?;
+            let total = rows.first().map(|r| r.3).unwrap_or(0);
+            Ok(Json(json!({
+                "kind": "mfa",
+                "title": "Active accounts without a second factor",
+                "total": total,
+                "rows": rows.iter().map(|(id, email, role, _)| json!({
+                    "user_id": id,
+                    "email": email,
+                    "role": role,
+                })).collect::<Vec<_>>(),
+            })))
+        }
+        "sessions" => {
+            type Row = (Uuid, String, Option<String>, String, String, i64);
+            let rows: Vec<Row> = sqlx::query_as(
+                r#"
+                SELECT s.id, u.email, s.ip, s.last_seen_at::text, s.expires_at::text,
+                       COUNT(*) OVER () AS total
+                FROM sessions s JOIN users u ON u.id = s.user_id
+                WHERE s.expires_at > NOW()
+                ORDER BY s.last_seen_at DESC
+                LIMIT $1
+                "#,
+            )
+            .bind(SECURITY_DETAIL_LIMIT)
+            .fetch_all(&state.pool)
+            .await?;
+            let total = rows.first().map(|r| r.5).unwrap_or(0);
+            Ok(Json(json!({
+                "kind": "sessions",
+                "title": "Active sessions",
+                "total": total,
+                "rows": rows.iter().map(|(sid, email, ip, last_seen, expires, _)| json!({
+                    "session_id": sid,
+                    "email": email,
+                    "ip": ip,
+                    "last_seen_at": last_seen,
+                    "expires_at": expires,
+                })).collect::<Vec<_>>(),
+            })))
+        }
+        other => Err(AppError::bad_request(format!("unknown kind {other}"))),
+    }
 }
 
 async fn stats(

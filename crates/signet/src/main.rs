@@ -188,6 +188,61 @@ async fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Some(SignetCommand::Audit { command }) => match command {
+            signet::directory::cli::AuditCommand::Verify => {
+                // Read-only over the database the instance uses; a
+                // verification changes nothing and so is not itself audited.
+                let pool = signet::db::connect(&cfg.database_url, 1).await?;
+                let report = signet::audit::verify_chain(&pool).await?;
+                match (report.ok, &report.break_reason) {
+                    (true, _) => {
+                        println!("audit chain OK");
+                        match (report.genesis_seq, report.head_seq) {
+                            (Some(g), Some(h)) => {
+                                println!(
+                                    "{chained} chained rows (seq {g}..{h}), {unchained} unchained",
+                                    chained = report.chained_rows,
+                                    unchained = report.unchained_rows
+                                );
+                            }
+                            _ => println!(
+                                "{chained} chained rows, {unchained} unchained",
+                                chained = report.chained_rows,
+                                unchained = report.unchained_rows
+                            ),
+                        }
+                        if report.unchained_rows > 0 {
+                            println!(
+                                "unchained rows predate hashing (migration 054) and are \
+                                 outside the chain; retention prunes them"
+                            );
+                        }
+                    }
+                    (false, Some(reason)) => {
+                        eprintln!("audit chain BROKEN");
+                        eprintln!(
+                            "first break: seq {seq} id {id}: {reason}",
+                            seq = report.break_seq.unwrap_or_default(),
+                            id = report
+                                .break_id
+                                .map(|u| u.to_string())
+                                .unwrap_or_else(|| "?".into()),
+                        );
+                        eprintln!(
+                            "verified {before} row(s) before the break",
+                            before = report
+                                .break_seq
+                                .zip(report.genesis_seq)
+                                .map(|(b, g)| b.saturating_sub(g))
+                                .unwrap_or(0)
+                        );
+                        anyhow::bail!("audit chain verification failed");
+                    }
+                    (false, None) => anyhow::bail!("audit chain verification failed"),
+                }
+                Ok(())
+            }
+        },
         Some(SignetCommand::Admin { command }) => {
             match command {
                 signet::directory::cli::AdminCommand::Create { email } => {

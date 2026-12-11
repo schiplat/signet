@@ -113,7 +113,7 @@ browser-driven OIDC endpoints (`/oauth/authorize`, `/oauth/consent`,
   takes the access token as `Authorization: Bearer`. See
   [client-integration.md](./client-integration.md).
 - SCIM (`/scim/v2/*`): `Authorization: Bearer <SCIM token>`, generated under
-  Integrations → SCIM v2. See [integrations.md](./integrations.md).
+  Directory sync → SCIM v2. See [integrations.md](./integrations.md).
 - RFC 7591 registration (`POST /oauth/register`): a single-use initial access
   token, sent as `Authorization: Bearer` or as `initial_access_token`.
 - Webhook delivery is outbound and signed, not authenticated by Signet; the
@@ -816,7 +816,7 @@ accounts that fall out of scope.
 | First-deployment `/setup` | **Unrestricted**: otherwise a brand-new deployment could not create its first administrator |
 
 Each SSO provider may also carry its own `allowed_email_domains` (§12 admin API /
-Dashboard → Integrations); it only **narrows** the global list, never widens it —
+Dashboard → Providers); it only **narrows** the global list, never widens it —
 an empty provider list means no extra restriction.
 
 Audit: refused sign-ins record `auth.sign_in_blocked`; refused provisioning

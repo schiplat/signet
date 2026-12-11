@@ -56,7 +56,11 @@ pub struct AppState {
     /// from the application key under its own label.
     pub forward_auth_key: Arc<[u8; 32]>,
     pub rate_limiter: Arc<RateLimiter>,
-    pub webauthn: Arc<Webauthn>,
+    /// The WebAuthn relying-party configuration, behind an [`ArcSwap`]:
+    /// RP ID / origin are web-managed (Settings → Server identity) and follow
+    /// the issuer unless saved, so a change must apply without a restart.
+    /// Load at the point of use (`webauthn.load()`).
+    pub webauthn: Arc<ArcSwap<Webauthn>>,
     pub(crate) passkey_challenges: ChallengeStore,
 }
 
