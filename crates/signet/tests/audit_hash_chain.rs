@@ -86,23 +86,30 @@ async fn ordinary_writes_land_chained_and_the_walk_passes() {
     );
     assert!(report.break_reason.is_none());
 
-    // The three rows form a contiguous sub-chain: each row's prev_hash is the
-    // previous row's row_hash (they were stamped under one lock in seq order).
-    let links: Vec<(Uuid, Option<Vec<u8>>, Vec<u8>)> = sqlx::query_as(
-        "SELECT id, prev_hash, row_hash FROM audit_logs \
-         WHERE id = ANY($1) ORDER BY seq",
+    // `write_and_ids` holds the binary's LOCK, so no other test in this file
+    // interleaves — but other binaries still can. Assert linkage in seq order
+    // per row (previous chained row), not merely among this batch.
+    let broken: Vec<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT cur.id
+        FROM audit_logs cur
+        JOIN LATERAL (
+            SELECT prev.row_hash FROM audit_logs prev
+            WHERE prev.seq < cur.seq AND prev.row_hash IS NOT NULL
+            ORDER BY prev.seq DESC LIMIT 1
+        ) p ON TRUE
+        WHERE cur.id = ANY($1)
+          AND cur.prev_hash IS DISTINCT FROM p.row_hash
+        "#,
     )
     .bind(&ids)
     .fetch_all(&state.pool)
     .await
     .expect("read the stamped rows");
-    for pair in links.windows(2) {
-        assert_eq!(
-            pair[1].1.as_deref(),
-            Some(pair[0].2.as_slice()),
-            "each row links to its predecessor"
-        );
-    }
+    assert!(
+        broken.is_empty(),
+        "each row links to its seq predecessor: {broken:?}"
+    );
 }
 
 /// Concurrent writers must not fork the chain: they serialize on the chain
@@ -128,28 +135,40 @@ async fn concurrent_writers_do_not_fork_the_chain() {
     }
     while tasks.join_next().await.is_some() {}
 
-    // The eight rows must form a sub-chain: each links to the previous, and
-    // the walk over the whole trail still passes.
+    // The whole trail must still be one linear chain. That is the global
+    // invariant, and the only correct one here: other test binaries write the
+    // same table in parallel, so these eight rows need not be seq-adjacent —
+    // they only have to link onto whatever preceded each of them. The walk
+    // asserts exactly that, row by row, over everything retained.
     let report = verify_chain(&state.pool).await.expect("the walk answers");
     assert!(
         report.ok,
         "concurrent writes must leave one linear chain: {report:?}"
     );
-    let links: Vec<(Option<Vec<u8>>, Vec<u8>)> = sqlx::query_as(
-        "SELECT prev_hash, row_hash FROM audit_logs \
-         WHERE action = 'auth.login' AND resource_id = ANY($1) ORDER BY seq",
+
+    // Each of this test's own rows must link to the chain row immediately
+    // before it in seq order (which may be another binary's write).
+    let broken: Vec<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT cur.id
+        FROM audit_logs cur
+        JOIN LATERAL (
+            SELECT prev.row_hash FROM audit_logs prev
+            WHERE prev.seq < cur.seq AND prev.row_hash IS NOT NULL
+            ORDER BY prev.seq DESC LIMIT 1
+        ) p ON TRUE
+        WHERE cur.id = ANY($1)
+          AND cur.prev_hash IS DISTINCT FROM p.row_hash
+        "#,
     )
-    .bind(ids.iter().map(|u| u.to_string()).collect::<Vec<String>>())
+    .bind(&ids)
     .fetch_all(&state.pool)
     .await
     .expect("read the raced rows");
-    for pair in links.windows(2) {
-        assert_eq!(
-            pair[1].0.as_deref(),
-            Some(pair[0].1.as_slice()),
-            "a raced write must chain onto its predecessor, not fork"
-        );
-    }
+    assert!(
+        broken.is_empty(),
+        "a raced write must chain onto its seq predecessor, not fork: {broken:?}"
+    );
 }
 
 /// A throwaway copy of the audit table for the destructive cases, on its own

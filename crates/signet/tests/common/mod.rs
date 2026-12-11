@@ -54,7 +54,7 @@ pub async fn state_with(adjust: impl FnOnce(&mut Config)) -> Option<AppState> {
     // CI already sets a `signet_test` URL explicitly; locally, when the
     // environment does not name a scratch database, redirect to `signet_test`
     // and skip loudly if it does not exist.
-    if !std::env::var("SIGNET_TEST_DATABASE_URL").is_ok()
+    if std::env::var("SIGNET_TEST_DATABASE_URL").is_err()
         && !cfg
             .database_url
             .rsplit('/')
