@@ -937,7 +937,7 @@ performs the same initialisation as the server:
 
 Two operational requirements follow:
 
-1. **The database, key paths and `SIGNET_WEBAUTHN_RP_ID` / `RP_ORIGIN` must match
+1. **The database and key paths must match
    the server.** Running the CLI with a different `SIGNET_ENCRYPTION_KEY_PATH`
    generates a **new** key file in place and then fails to decrypt existing
    ciphertext; even if it happens to work, it leaves a key artifact inconsistent

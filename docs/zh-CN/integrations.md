@@ -214,7 +214,7 @@ Signet 实现 **SCIM 2.0 Server** 侧，供 Okta / Entra ID / HR 系统**供给*
 
 ### 3.1 启用
 
-SCIM 的 bearer token 可在**管理后台 → Integrations → SCIM v2** 里生成 / 轮换 / 吊销：
+SCIM 的 bearer token 可在**管理后台 → Directory sync → SCIM v2** 里生成 / 轮换 / 吊销：
 
 - 点击 **Generate token**（或 **Rotate token**）会返回一段新 token，**明文只显示一次**，请立即复制；库里只存哈希，之后无法回看。
 - 点击 **Revoke** 立即禁用 SCIM 接口，直到下次生成。

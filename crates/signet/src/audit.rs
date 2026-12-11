@@ -11,6 +11,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -134,11 +135,19 @@ fn prepare(event: AuditEvent) -> Prepared {
 /// setup time, and the transaction should not grow a delivery attempt.
 ///
 /// Column order mirrors the batch INSERT in [`write`]; keep them in step.
+/// Both paths stamp the hash chain through [`stamp_chain_rows`], and both
+/// take the chain advisory lock **last** in their transaction — every writer
+/// acquires business locks first and the chain lock second, so the shared
+/// lock cannot form a cycle.
 pub async fn record_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     event: AuditEvent,
 ) -> AppResult<()> {
     let p = prepare(event);
+    // The chain lock precedes the INSERT so seq assignment happens under it
+    // (see [`lock_audit_chain`]); it is taken last in the caller's transaction,
+    // after all business locks — the one order that cannot deadlock.
+    lock_audit_chain(tx).await?;
     sqlx::query(
         r#"
         INSERT INTO audit_logs (
@@ -151,20 +160,355 @@ pub async fn record_in_tx(
     )
     .bind(p.id)
     .bind(p.actor_id)
-    .bind(p.actor_email)
-    .bind(p.actor_role)
+    .bind(p.actor_email.clone())
+    .bind(p.actor_role.clone())
     .bind(p.action)
     .bind(p.resource_type)
-    .bind(p.resource_id)
+    .bind(p.resource_id.clone())
     .bind(p.detail.to_string())
-    .bind(p.ip)
-    .bind(p.user_agent)
-    .bind(p.browser)
-    .bind(p.os)
-    .bind(p.client_id)
+    .bind(p.ip.clone())
+    .bind(p.user_agent.clone())
+    .bind(p.browser.clone())
+    .bind(p.os.clone())
+    .bind(p.client_id.clone())
     .execute(&mut **tx)
     .await?;
+    stamp_chain_rows(tx, std::slice::from_ref(&p)).await?;
     Ok(())
+}
+
+// --- audit hash chain (migration 054) --------------------------------------
+//
+// Every row carries `row_hash = SHA256(prev_row_hash || canonical(row))`, in
+// `seq` order. The chain gives the retention window tamper evidence: an
+// altered detail, a deleted middle row or a forged row all break the walk,
+// and `signet audit verify` names the first break.
+
+/// The advisory-lock key serializing every audit write from its INSERT (which
+/// assigns the row's seq) through its chain stamp. Holding it across the whole
+/// write is what stops two concurrent writers from claiming the same
+/// predecessor — or from stamping in a different order than their rows' seqs,
+/// which is the same fork seen from the walk's side. It spells "auditchn", in
+/// step with the other spelled advisory keys (`setup::SETUP_LOCK_KEY` spells
+/// "Signet").
+const AUDIT_CHAIN_LOCK_KEY: i64 = 0x6175_6469_7463_686E;
+
+/// Takes the audit-chain advisory lock. Must run **before** the INSERT whose
+/// rows will be stamped: `seq` is assigned at insert time, and the chain's
+/// order *is* seq order — so the insert has to happen while holding the lock,
+/// or a writer whose insert landed first could stamp last and invert the two
+/// orders (a fork on the very next walk).
+async fn lock_audit_chain(executor: &mut sqlx::PgConnection) -> AppResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(AUDIT_CHAIN_LOCK_KEY)
+        .execute(&mut *executor)
+        .await?;
+    Ok(())
+}
+
+/// Stamps `prev_hash`/`row_hash` onto rows that were just inserted, chaining
+/// them onto the current head.
+///
+/// Rows are inserted first and read back (`RETURNING`), because the hash must
+/// cover what the database actually stored: PostgreSQL normalizes jsonb, so
+/// the canonical form uses `detail::text` as the database returns it — the
+/// verifier hashes exactly that text, and the two agree byte for byte. The
+/// caller holds the chain advisory lock (see [`lock_audit_chain`]), so the
+/// head read and the stamp are one atomic step and all audit writers stamp in
+/// seq order.
+async fn stamp_chain_rows(
+    executor: &mut sqlx::PgConnection,
+    prepared: &[Prepared],
+) -> AppResult<()> {
+    if prepared.is_empty() {
+        return Ok(());
+    }
+
+    // The newest row that is part of the chain — read BEFORE stamping, so this
+    // batch chains onto it even though its own rows are already visible.
+    let head: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT row_hash FROM audit_logs WHERE row_hash IS NOT NULL ORDER BY seq DESC LIMIT 1",
+    )
+    .fetch_optional(&mut *executor)
+    .await?;
+    let mut prev: Option<[u8; 32]> =
+        head.map(|b| b.try_into().expect("row_hash is a SHA-256 digest"));
+
+    // id -> (seq, created_at, detail text) for exactly the rows just written.
+    let written: Vec<(Uuid, i64, DateTime<Utc>, String)> = sqlx::query_as(
+        "SELECT id, seq, created_at, detail::text FROM audit_logs WHERE id = ANY($1) ORDER BY seq",
+    )
+    .bind(prepared.iter().map(|p| p.id).collect::<Vec<Uuid>>())
+    .fetch_all(&mut *executor)
+    .await?;
+    debug_assert_eq!(
+        written.len(),
+        prepared.len(),
+        "just-inserted rows are visible"
+    );
+
+    let mut ids = Vec::with_capacity(written.len());
+    let mut prev_hashes = Vec::with_capacity(written.len());
+    let mut row_hashes = Vec::with_capacity(written.len());
+    for (id, _seq, created_at, detail_text) in &written {
+        let p = prepared
+            .iter()
+            .find(|p| &p.id == id)
+            .expect("returned rows are the ones inserted");
+        let canonical = chain_canonical(&CanonicalRow {
+            id: &id.to_string(),
+            created_at,
+            actor_email: p.actor_email.as_deref(),
+            actor_role: p.actor_role.as_deref(),
+            action: p.action,
+            resource_type: p.resource_type,
+            resource_id: p.resource_id.as_deref(),
+            detail_text,
+            ip: p.ip.as_deref(),
+            user_agent: p.user_agent.as_deref(),
+            browser: p.browser.as_deref(),
+            os: p.os.as_deref(),
+            client_id: p.client_id.as_deref(),
+        });
+        let h = chain_hash(prev, &canonical);
+        ids.push(*id);
+        prev_hashes.push(prev.map(|b| b.to_vec()));
+        row_hashes.push(h.to_vec());
+        prev = Some(h);
+    }
+    sqlx::query(
+        r#"
+        UPDATE audit_logs SET prev_hash = s.prev_hash, row_hash = s.row_hash
+        FROM UNNEST($1::uuid[], $2::bytea[], $3::bytea[]) AS s(id, prev_hash, row_hash)
+        WHERE audit_logs.id = s.id
+        "#,
+    )
+    .bind(&ids)
+    .bind(&prev_hashes)
+    .bind(&row_hashes)
+    .execute(&mut *executor)
+    .await?;
+    Ok(())
+}
+
+/// The canonical bytes one chained row is hashed over: length-prefixed fields
+/// (`len \x1f bytes`, `-1 \x1f` for NULL) so no separator can be smuggled
+/// through a value and `None` can never collide with an empty string. The
+/// writer and the verifier both build this — it is the definition of "the
+/// row's content" the chain commits to. `detail_text` is the database's own
+/// jsonb text form (see [`stamp_chain_rows`]).
+///
+/// `actor_user_id` is deliberately NOT hashed: it is an FK to `users` with
+/// `ON DELETE SET NULL`, so it changes when the account behind an audit row is
+/// deleted — hashing it would break the chain on every account deletion. The
+/// hashed attribution is the `actor_email`/`actor_role` TEXT snapshots, which
+/// survive deletion by design (the same reason `client_id` is a TEXT
+/// snapshot).
+struct CanonicalRow<'a> {
+    id: &'a str,
+    created_at: &'a DateTime<Utc>,
+    actor_email: Option<&'a str>,
+    actor_role: Option<&'a str>,
+    action: &'a str,
+    resource_type: &'a str,
+    resource_id: Option<&'a str>,
+    detail_text: &'a str,
+    ip: Option<&'a str>,
+    user_agent: Option<&'a str>,
+    browser: Option<&'a str>,
+    os: Option<&'a str>,
+    client_id: Option<&'a str>,
+}
+
+fn chain_canonical(r: &CanonicalRow) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(512);
+    fn field(buf: &mut Vec<u8>, v: Option<&str>) {
+        match v {
+            Some(s) => {
+                buf.extend_from_slice(s.len().to_string().as_bytes());
+            }
+            None => buf.extend_from_slice(b"-1"),
+        }
+        buf.push(0x1f);
+        if let Some(s) = v {
+            buf.extend_from_slice(s.as_bytes());
+        }
+    }
+    field(&mut buf, Some(r.id));
+    field(
+        &mut buf,
+        Some(&r.created_at.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()),
+    );
+    field(&mut buf, r.actor_email);
+    field(&mut buf, r.actor_role);
+    field(&mut buf, Some(r.action));
+    field(&mut buf, Some(r.resource_type));
+    field(&mut buf, r.resource_id);
+    field(&mut buf, Some(r.detail_text));
+    field(&mut buf, r.ip);
+    field(&mut buf, r.user_agent);
+    field(&mut buf, r.browser);
+    field(&mut buf, r.os);
+    field(&mut buf, r.client_id);
+    buf
+}
+
+/// `SHA256(prev_hash || canonical)`; a `None` predecessor (chain genesis)
+/// hashes over the canonical bytes alone.
+fn chain_hash(prev: Option<[u8; 32]>, canonical: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    if let Some(prev) = prev {
+        h.update(prev);
+    }
+    h.update(canonical);
+    h.finalize().into()
+}
+
+/// A row as the verifier reads it back from the database.
+#[derive(sqlx::FromRow)]
+struct ChainRow {
+    seq: i64,
+    id: Uuid,
+    created_at: DateTime<Utc>,
+    actor_email: Option<String>,
+    actor_role: Option<String>,
+    action: String,
+    resource_type: String,
+    resource_id: Option<String>,
+    detail_text: String,
+    ip: Option<String>,
+    user_agent: Option<String>,
+    browser: Option<String>,
+    os: Option<String>,
+    client_id: Option<String>,
+    prev_hash: Option<Vec<u8>>,
+    row_hash: Vec<u8>,
+}
+
+/// What one walk of the chain found. `ok` means every chained row's content
+/// matches its hash and every row links to its predecessor (in `seq` order).
+/// Rows written before migration 054 have no hash and count as `unchained`;
+/// they are outside the chain, not a break in it.
+#[derive(Debug, Serialize)]
+pub struct ChainVerification {
+    pub ok: bool,
+    pub chained_rows: i64,
+    pub unchained_rows: i64,
+    pub genesis_seq: Option<i64>,
+    pub head_seq: Option<i64>,
+    pub break_seq: Option<i64>,
+    pub break_id: Option<Uuid>,
+    pub break_reason: Option<String>,
+}
+
+/// Walks the whole retained chain and reports the first break, if any.
+///
+/// The earliest retained chained row is the trust anchor: its `prev_hash`
+/// may point at a row retention has already pruned, so linkage is not checked
+/// for it — its *content* is (the stored hash must reproduce from the stored
+/// fields). Every later row is checked twice: its `prev_hash` must equal the
+/// previous chained row's `row_hash` (catches deletions, out-of-order inserts
+/// and altered predecessors), and its stored `row_hash` must reproduce from
+/// its content (catches in-place edits).
+pub async fn verify_chain(pool: &PgPool) -> AppResult<ChainVerification> {
+    let mut conn = pool.acquire().await?;
+    verify_chain_on(&mut conn, "audit_logs").await
+}
+
+/// [`verify_chain`] against an arbitrary relation with the audit shape.
+///
+/// Public only so the integration tests can run the destructive cases
+/// (tampered detail, deleted rows) against a throwaway copy — a break is by
+/// definition permanent, and the tests must not leave one behind in the real
+/// trail. Every production caller passes `"audit_logs"`.
+pub async fn verify_chain_on(
+    conn: &mut sqlx::PgConnection,
+    relation: &str,
+) -> AppResult<ChainVerification> {
+    let unchained: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM {relation} WHERE row_hash IS NULL"
+    ))
+    .fetch_one(&mut *conn)
+    .await?;
+    let rows: Vec<ChainRow> = sqlx::query_as(&format!(
+        r#"
+        SELECT seq, id, created_at, actor_email, actor_role,
+               action, resource_type, resource_id, detail::text AS detail_text,
+               ip, user_agent, browser, os, client_id, prev_hash, row_hash
+        FROM {relation} WHERE row_hash IS NOT NULL ORDER BY seq
+        "#
+    ))
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut report = ChainVerification {
+        ok: true,
+        chained_rows: rows.len() as i64,
+        unchained_rows: unchained,
+        genesis_seq: rows.first().map(|r| r.seq),
+        head_seq: rows.last().map(|r| r.seq),
+        break_seq: None,
+        break_id: None,
+        break_reason: None,
+    };
+
+    let mut prev: Option<&ChainRow> = None;
+    for row in &rows {
+        if let Some(prev_row) = prev {
+            if row.prev_hash.as_deref() != Some(prev_row.row_hash.as_slice()) {
+                report.ok = false;
+                report.break_seq = Some(row.seq);
+                report.break_id = Some(row.id);
+                report.break_reason = Some(format!(
+                    "links to predecessor hash {} but the previous retained chained row (seq {}) hashes to {}",
+                    hex(row.prev_hash.as_deref().unwrap_or(&[])),
+                    prev_row.seq,
+                    hex(&prev_row.row_hash)
+                ));
+                return Ok(report);
+            }
+        }
+        let canonical = chain_canonical(&CanonicalRow {
+            id: &row.id.to_string(),
+            created_at: &row.created_at,
+            actor_email: row.actor_email.as_deref(),
+            actor_role: row.actor_role.as_deref(),
+            action: &row.action,
+            resource_type: &row.resource_type,
+            resource_id: row.resource_id.as_deref(),
+            detail_text: &row.detail_text,
+            ip: row.ip.as_deref(),
+            user_agent: row.user_agent.as_deref(),
+            browser: row.browser.as_deref(),
+            os: row.os.as_deref(),
+            client_id: row.client_id.as_deref(),
+        });
+        let stored: Option<[u8; 32]> = row.row_hash.as_slice().try_into().ok();
+        // The row committed against its own recorded predecessor, not against
+        // its own hash: recompute with what it stored as prev.
+        let recorded_prev: Option<[u8; 32]> = row
+            .prev_hash
+            .as_deref()
+            .and_then(|b| <[u8; 32]>::try_from(b).ok());
+        let recomputed = chain_hash(recorded_prev, &canonical);
+        if stored != Some(recomputed) {
+            report.ok = false;
+            report.break_seq = Some(row.seq);
+            report.break_id = Some(row.id);
+            report.break_reason = Some(format!(
+                "content does not reproduce its hash (recomputed {}, stored {})",
+                hex(&recomputed),
+                hex(&row.row_hash)
+            ));
+            return Ok(report);
+        }
+        prev = Some(row);
+    }
+    Ok(report)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 async fn write(state: &AppState, events: Vec<AuditEvent>) {
@@ -183,6 +527,23 @@ async fn write(state: &AppState, events: Vec<AuditEvent>) {
     // `detail` is bound as text and cast in SQL: `jsonb[]` has no encoder for a
     // `Vec<serde_json::Value>` here, and the cast is exact — the text is
     // `serde_json`'s own output.
+    // Insert and hash-stamp share one transaction: a row without its chain
+    // stamp is a row outside the chain, so the stamp is part of "the audit was
+    // written". The whole write stays best-effort — any failure warns and the
+    // operation that produced the event still succeeds.
+    let mut tx = match state.pool.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            tracing::warn!(error = %e, events = prepared.len(), "audit write failed: no transaction");
+            return;
+        }
+    };
+    // The chain lock precedes the INSERT so seq assignment happens under it
+    // (see [`lock_audit_chain`]).
+    if let Err(e) = lock_audit_chain(&mut tx).await {
+        tracing::warn!(error = %e, events = prepared.len(), "audit write failed: chain lock");
+        return;
+    }
     let insert = sqlx::query(
         r#"
         INSERT INTO audit_logs (
@@ -254,7 +615,7 @@ async fn write(state: &AppState, events: Vec<AuditEvent>) {
             .collect::<Vec<_>>(),
     );
 
-    if let Err(e) = insert.execute(&state.pool).await {
+    if let Err(e) = insert.execute(&mut *tx).await {
         // Still named, for the same reason as before: the batch is best-effort.
         tracing::warn!(
             error = %e,
@@ -262,6 +623,21 @@ async fn write(state: &AppState, events: Vec<AuditEvent>) {
             first_action = prepared.first().map(|p| p.action).unwrap_or_default(),
             "failed to write audit log"
         );
+        return;
+    }
+    if let Err(e) = stamp_chain_rows(&mut tx, &prepared).await {
+        tracing::warn!(
+            error = %e,
+            events = prepared.len(),
+            "audit rows written but the hash chain stamp failed; they stay outside the chain"
+        );
+        // Roll back so the rows do not linger unchained: the caller's operation
+        // still succeeded, and the next attempt at these actions will re-audit.
+        let _ = tx.rollback().await;
+        return;
+    }
+    if let Err(e) = tx.commit().await {
+        tracing::warn!(error = %e, events = prepared.len(), "failed to commit audit log");
         return;
     }
 

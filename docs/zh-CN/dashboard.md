@@ -11,11 +11,11 @@ Vue 3 + Vite + Tailwind CSS v4，构建产物嵌入 Rust（`rust-embed`）。
 
 ## 1. 角色与导航
 
-侧边栏将 staff 区域分组：**Access**（Directory）、**Identity**（Applications / Providers / Devices / Consents）、**Observability**（Audit logs）与 **System**（My apps、My security、Settings、Integrations、Directory sync）。
+侧边栏将 staff 区域分组：**Access**（Directory）、**Identity**（Applications / Providers / Devices / Consents）、**Observability**（Audit logs、Webhooks）与 **System**（My apps、My security、Settings、Directory sync）。
 
 | 角色 | 可见区域 |
 |------|----------|
-| `admin` | 全部，包括 admin 专属页：Providers、Settings、Integrations、Directory sync |
+| `admin` | 全部，包括 admin 专属页：Providers、Settings、Webhooks、Directory sync |
 | `manager` | Overview、Directory、Applications、Devices、Consents、Audit logs（无 admin 专属页；审计不含删除类） |
 | `member` | My apps、My security；账户菜单（资料 / 密码 / 2FA / 会话） |
 
@@ -61,6 +61,7 @@ GitHub「Developer settings」式自助注册：**任何登录用户**都可申�
 - **登录趋势**：近 30 日一张图叠加 **当日 / 7 日滚动 / 30 日滚动** 登录次数；右上角仍显示当前 24h·7d·30d 合计
 - **Logins by app**：近 30 天各应用登录次数对比图（Top 10 横向条形；`(direct)` 归并展示）
 - **Browsers / OS**：近 30 天登录事件的浏览器与操作系统分布图
+- **Security posture（安全摘要）**：实时计数（近 7 天失败登录、锁定中的账号、MFA 覆盖 / 活跃用户、未过期会话）与解释它们的策略开关（全局 MFA、口令有效期、CAPTCHA、审计链覆盖行数）——运营方与测评人员一眼可读的安全态势快照；链的校验器仍是 `signet audit verify`。每个瓦片可点开查看背后的行；面板最多 200 行并显示真实总数（「Showing 200 of 12,400」），并给出通往对应列表页的链接（失败登录 → Audit logs，action 过滤随 `?action=` 带入；锁定 / 未绑 MFA / 会话 → Directory），由列表页负责过滤、分页与导出
 - 登录明细统一在 **Audit logs** 查看（Overview 不内嵌最近登录列表，避免与 Audit logs / Activity 重复）
 
 ### Directory（staff）
@@ -109,7 +110,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 
 左侧子导航按 General / Access / Operations / Developer 分区，一次显示一个分区（窄屏为横向滚动标签）；当前分区记录在 `?section=`，刷新或分享链接会停留在同一分区：
 
-- **Server identity**：issuer（来源标注 `default` / `environment` / `saved here`）。优先级 **数据库 > `SIGNET_ISSUER` > 默认**：本页保存的值覆盖环境变量并即时生效（对端副本 30s 内收敛），首次保存后锁定，需显式 **Unlock to change**（风险确认 + 审计）才能再次修改；**Reset override** 清除保存值、回退到环境变量/默认（审计 `settings.issuer_reset`）。**每次保存前都会弹确认框**，列出影响（旧 token 失效、客户端与第三方 SSO 回调需同步更新）。输入框边输边校验——只接受绝对 http(s) origin，无 path、query、fragment 和凭据，保存值规范化（scheme/host 小写、省略默认端口），`HTTPS://SSO.Example.com` 与 `https://sso.example.com` 落库为同一字符串。允许保存 http issuer 并给出警告；**Require HTTPS**（默认关闭）将其升级为错误，并阻止 Reset 回退到 http 的环境变量/默认值。issuer 为 https 时响应携带 HSTS；Signet 自身不终结 TLS，其前置反向代理应负责重定向明文 http
+- **Server identity**：issuer（来源标注 `default` / `environment` / `saved here`）。优先级 **数据库 > `SIGNET_ISSUER` > 默认**：本页保存的值覆盖环境变量并即时生效（对端副本 30s 内收敛），首次保存后锁定，需显式 **Unlock to change**（风险确认 + 审计）才能再次修改；**Reset override** 清除保存值、回退到环境变量/默认（审计 `settings.issuer_reset`）。**每次保存前都会弹确认框**，列出影响（旧 token 失效、客户端与第三方 SSO 回调需同步更新）。输入框边输边校验——只接受绝对 http(s) origin，无 path、query、fragment 和凭据，保存值规范化（scheme/host 小写、省略默认端口），`HTTPS://SSO.Example.com` 与 `https://sso.example.com` 落库为同一字符串。允许保存 http issuer 并给出警告；**Require HTTPS**（默认关闭）将其升级为错误，并阻止 Reset 回退到 http 的环境变量/默认值。issuer 为 https 时响应携带 HSTS；Signet 自身不终结 TLS，其前置反向代理应负责重定向明文 http。同一张卡还**只读展示** **WebAuthn relying party**（RP ID / RP origin）：两者都由 issuer 派生、不可配置——WebAuthn 要求 RP origin 等于用户实际登录的 origin，单独存储的一对值会与网页可改的 issuer 漂移、且只有浏览器能发现；若 issuer 是 IP 地址则没有可用的 RP ID，此时 passkey 不可用。
 - **Branding**：**Logo 上传**（PNG/JPEG/WebP，≤256 KB，拒绝 SVG；显示于侧栏与所有登录/重置/初始化/同意页，未设置时回退为名称首字母）。替换后 URL 带版本号，立即生效无需强刷。产品名不在此配置，由部署环境决定（`SIGNET_BRAND_NAME`，默认 "Signet"）
 - **Security**：全局 **Require MFA for all users**
 - **Security alerts**：哪些**管理侧**事件发送邮件（新增管理员、issuer/中继/CAPTCHA/运行时策略、密钥轮换、删除、SCIM，以及告警开关自身）+ 实例总开关。常用项直出，其余折进 **Advanced**，折叠标题标出其中已关闭的条数。个人的账户侧告警在 My security 页，不在此处。清单来自服务端事件目录，新增事件无需改前端。未配置中继（告警只进日志）与没有其他活跃管理员（管理面告警无人可收）时给出警告
@@ -121,13 +122,20 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 - **Email relay (SMTP)**：主机/端口/账号/From，保存后可发送测试邮件；密码只写不回显
 - **API tokens**：admin API 机器凭据（PAT）。在此创建/吊销（或走 `/api/v1/admin/tokens`）；明文仅展示一次，库中只存哈希；列表显示属主、最近使用与过期时间
 
-### Integrations（admin only）
+### Directory sync（admin only，`/directory-sync`）
 
-- Webhooks：列出 / 新建 / 删除，类型可选 **飞书（Feishu）** 或 **Generic**，可查看最近投递状态
-- SCIM v2：展示启用状态与端点，并支持 **生成 / 轮换 / 吊销** Bearer token（明文仅展示一次，库中只存哈希）
-- WebAuthn：展示 RP ID / RP Origin
+目录用户进入 Signet 的两条路径，同页分卡：
 
-第三方登录 provider 已移至 **Identity → Providers**。
+- **Sources（拉取）**：LDAP 或 HTTP JSON 源，每行展示端点、调度与启停；**New source** 打开新建/编辑弹窗（按 kind 提供映射面板），行菜单提供 **Edit**、**Sync now**、**Delete**。两个目录列同一人时优先级低者胜；关闭某源会停止其用户经该源登录，并把账号交还本地管理。同步冲突在列表上方的独立面板中处理（`directory.conflict.opened` / `.resolved`）
+- **SCIM v2（推送）**：Okta / Entra ID / HR 系统调用的供给 API，是拉取源的推送对偶面。展示启用状态与端点，并提供 Bearer token 的 **生成 / 轮换 / 吊销**（明文仅展示一次，库中只存哈希）。它创建的账号保持 `scim_managed`：属性由上游写入，且豁免本地口令规则
+
+### Webhooks（admin only，`/webhooks`）
+
+审计链的出站面：每条审计事件都会推送到每个启用的订阅，因此这一页与 **Audit logs** 并列。
+
+- 列出 / 新建 / 删除订阅，类型可选 **飞书（Feishu）**（自定义机器人，卡片渲染 + 签名校验）或 **Generic**（原始 JSON + `x-signet-signature` HMAC 头）
+- 每个订阅可查看最近投递及状态码
+- 旧的 `/integrations` 地址会重定向到本页。SCIM 供给已移入 **Directory sync**，WebAuthn relying party 已移入 **Settings → Server identity**。
 
 ### 账户菜单（右上角，全角色）
 
@@ -164,7 +172,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 
 管理台可完全用键盘和读屏软件操作，以下行为是稳定的，可以依赖：
 
-- **弹窗**（Clients、Users、My apps、Directory、Integrations、账户菜单）：请求进行中时不会关闭；`Esc` 关闭；打开时焦点进入第一个输入框，关闭后回到触发它的控件；`Tab` 不会跑出弹窗，背后的页面不滚动。
+- **弹窗**（Clients、Users、My apps、Directory、Webhooks、账户菜单）：请求进行中时不会关闭；`Esc` 关闭；打开时焦点进入第一个输入框，关闭后回到触发它的控件；`Tab` 不会跑出弹窗，背后的页面不滚动。
 - **一次性密钥弹窗是例外**：不绑定 `Esc`，因为密钥只显示一次——**Done** 是唯一出口。
 - **确认框**（删除、冻结、轮换、撤销）打开时焦点落在 **Cancel**，`Enter` 不会条件反射地确认破坏性操作；`Esc` 取消。
 - **表单字段都有真实 label**：点击 label 聚焦对应输入框，读屏会读出字段名。

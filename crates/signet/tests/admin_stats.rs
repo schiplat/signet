@@ -143,7 +143,10 @@ async fn the_login_counters_still_respect_their_windows() {
     );
     assert!(body["clients_total"].as_i64().is_some(), "{body}");
 
-    let _ = sqlx::query("DELETE FROM audit_logs WHERE client_id = $1")
+    // The hash chain (migration 054) makes a deleted stamped row permanent
+    // tamper evidence: verify reports it as a break. Cleanups therefore only
+    // remove unchained rows; new rows stay and counting tests stay delta-based.
+    let _ = sqlx::query("DELETE FROM audit_logs WHERE client_id = $1 AND row_hash IS NULL")
         .bind(&client)
         .execute(&state.pool)
         .await;

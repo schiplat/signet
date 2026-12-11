@@ -29,10 +29,13 @@ import HBarRank from "@/components/ui/HBarRank.vue";
 import LoginTrendChart from "@/components/ui/LoginTrendChart.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import UiButton from "@/components/ui/UiButton.vue";
+import { useDialog } from "@/composables/useDialog";
 import { useBrandingStore } from "@/stores/branding";
 import { confirm } from "@/lib/confirm";
 import {
   fetchAdminStats,
+  fetchSecurityDetail,
+  fetchSecuritySummary,
   fetchServerSettings,
   fetchSmtpSettings,
   listClients,
@@ -40,6 +43,9 @@ import {
   type AdminStats,
   type AdminClient,
   type NameCount,
+  type SecurityDetail,
+  type SecurityDetailRow,
+  type SecuritySummary,
   type ServerSettings,
   type SmtpSettings,
   fetchFailedLogins,
@@ -55,6 +61,7 @@ const loading = ref(true);
 const error = ref("");
 const stats = ref<AdminStats | null>(null);
 const failedLogins = ref<FailedLoginAccount[]>([]);
+const security = ref<SecuritySummary | null>(null);
 
 // --- first-run setup guide ------------------------------------------------
 //
@@ -443,12 +450,185 @@ async function load() {
     stats.value = await fetchAdminStats(clientFilter.value || undefined);
 
     failedLogins.value = (await fetchFailedLogins(24)).accounts;
+    // The posture card is admin-facing but non-critical: a failure leaves the
+    // previous summary (or nothing) instead of failing the whole page.
+    try {
+      security.value = await fetchSecuritySummary();
+    } catch {
+      /* keep the previous summary */
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : "Failed to load overview";
   } finally {
     loading.value = false;
   }
 }
+
+// --- security posture --------------------------------------------------------
+//
+// Live counters next to the policy switches that explain them. What "calm"
+// means is deliberately coarse: any rejected password or cooling-down lockout
+// tints its tile amber; empty tiles read as the good state. The audit-chain
+// figure is coverage only — `signet audit verify` is the verifier.
+//
+// Each tile opens the rows behind its number in a drill-down panel
+// (`/admin/stats/security/detail?kind=`). The tiles are buttons, not links:
+// the panel is a read-only view over live counters and closing it should
+// return to the same page state.
+const postureDetail = ref<SecurityDetail | null>(null);
+const postureDetailKind = ref<SecurityDetail["kind"] | null>(null);
+const postureDetailLoading = ref(false);
+const postureDetailError = ref("");
+const posturePanel = ref<HTMLElement | null>(null);
+const postureA11y = useDialog(posturePanel, computed(() => postureDetailKind.value !== null));
+
+async function openPostureDetail(kind: SecurityDetail["kind"]) {
+  postureDetailKind.value = kind;
+  postureDetail.value = null;
+  postureDetailError.value = "";
+  postureDetailLoading.value = true;
+  try {
+    postureDetail.value = await fetchSecurityDetail(kind);
+  } catch (e) {
+    postureDetailError.value = e instanceof Error ? e.message : "Failed to load detail";
+  } finally {
+    postureDetailLoading.value = false;
+  }
+}
+
+function closePostureDetail() {
+  postureDetailKind.value = null;
+  postureDetail.value = null;
+  postureDetailError.value = "";
+}
+
+/// The three column labels each kind's table carries: who the row is about,
+/// what the counted value is, and when.
+function postureDetailTitle(kind: SecurityDetail["kind"], col: "who" | "value" | "when") {
+  const labels = {
+    failed: { who: "Account", value: "Attempts", when: "Last seen" },
+    locked: { who: "Account", value: "Locked until", when: "" },
+    mfa: { who: "Account", value: "Enrolled", when: "" },
+    sessions: { who: "Account", value: "Client IP", when: "Last seen" },
+  } as const;
+  return labels[kind][col];
+}
+
+function postureDetailValue(kind: SecurityDetail["kind"], row: SecurityDetailRow) {
+  switch (kind) {
+    case "failed":
+      return row.attempts ?? 0;
+    case "locked":
+      return row.locked_until ? new Date(row.locked_until).toLocaleString() : "—";
+    case "mfa":
+      return "none";
+    case "sessions":
+      return row.ip ?? "—";
+  }
+}
+
+/// Where a drill-down continues once it outgrows the panel. The list page
+/// behind each link owns filtering, pagination and export — the panel's job is
+/// to answer "what is this number", not to become a second list screen.
+function postureDetailLink(kind: SecurityDetail["kind"]): string | null {
+  switch (kind) {
+    case "failed":
+      return "/audit-logs?action=auth.login_failed";
+    case "locked":
+    case "mfa":
+      return "/directory";
+    case "sessions":
+      return "/directory";
+  }
+}
+
+function postureDetailLinkLabel(kind: SecurityDetail["kind"]): string {
+  switch (kind) {
+    case "failed":
+      return "Open in Audit logs";
+    case "locked":
+    case "mfa":
+      return "Open Directory";
+    case "sessions":
+      return "Open Directory";
+  }
+}
+
+function postureDetailWhen(_kind: SecurityDetail["kind"], row: SecurityDetailRow) {
+  const iso = row.last_seen ?? row.last_seen_at ?? null;
+  return iso ? new Date(iso).toLocaleString() : "—";
+}
+
+const postureTiles = computed(() => {
+  const s = security.value;
+  return [
+    {
+      key: "failed",
+      eyebrow: "Failed sign-ins",
+      value: fmt(s?.failed_logins_7d),
+      meta: "last 7 days",
+      warn: (s?.failed_logins_7d ?? 0) > 0,
+      kind: "failed" as SecurityDetail["kind"],
+    },
+    {
+      key: "locked",
+      eyebrow: "Locked accounts",
+      value: fmt(s?.locked_accounts),
+      meta: "cooling down",
+      warn: (s?.locked_accounts ?? 0) > 0,
+      kind: "locked" as SecurityDetail["kind"],
+    },
+    {
+      key: "mfa",
+      eyebrow: "MFA coverage",
+      value: `${fmt(s?.mfa_enabled_users)} / ${fmt(s?.users_active)}`,
+      meta: "active users with a second factor",
+      warn: false,
+      kind: "mfa" as SecurityDetail["kind"],
+    },
+    {
+      key: "sessions",
+      eyebrow: "Active sessions",
+      value: fmt(s?.active_sessions),
+      meta: "unexpired dashboard sessions",
+      warn: false,
+      kind: "sessions" as SecurityDetail["kind"],
+    },
+  ];
+});
+
+interface PostureChip {
+  key: string;
+  label: string;
+  tone: "success" | "info" | "warning" | "danger";
+}
+
+const postureChips = computed<PostureChip[]>(() => {
+  const s = security.value;
+  if (!s) return [];
+  const chips: PostureChip[] = [
+    s.mfa_required_global
+      ? { key: "mfa", label: "MFA enforced", tone: "success" }
+      : { key: "mfa", label: "MFA optional", tone: "info" },
+    s.password_max_age_days > 0
+      ? { key: "maxage", label: `password max age ${s.password_max_age_days}d`, tone: "info" }
+      : { key: "maxage", label: "password max age off", tone: "info" },
+    s.captcha_enabled
+      ? { key: "captcha", label: "CAPTCHA on", tone: "success" }
+      : { key: "captcha", label: "CAPTCHA off", tone: "warning" },
+    s.audit_chain_rows > 0
+      ? { key: "chain", label: `audit chain ${s.audit_chain_rows} rows`, tone: "success" }
+      : { key: "chain", label: "audit chain empty", tone: "info" },
+  ];
+  if ((s.must_change_password ?? 0) > 0) {
+    chips.push({
+      key: "pending",
+      label: `${s.must_change_password} awaiting password change`,
+      tone: "warning",
+    });
+  }
+  return chips;
+});
 
 // --- directory sync conflicts ----------------------------------------------
 // One line, only when something is waiting: the sync page owns the detail.
@@ -919,6 +1099,55 @@ function formatShortTime(iso: string) {
         </div>
     </section>
 
+    <!-- Security posture: live counters next to the policy switches that
+         explain them. Empty/quiet tiles are the good state; the chips carry
+         the colour, the numbers stay neutral. -->
+    <section v-if="security" class="surface-card px-5 py-6">
+      <div class="mb-4 flex items-center justify-between gap-3">
+        <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
+          <ShieldCheck class="h-4 w-4 text-muted-foreground" />
+          Security posture
+        </h2>
+        <span class="type-meta">Live</span>
+      </div>
+      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <button
+          v-for="tile in postureTiles"
+          :key="tile.key"
+          type="button"
+          class="group rounded-xl bg-muted/40 px-3 py-3 text-left transition-colors hover:bg-muted"
+          @click="openPostureDetail(tile.kind)"
+        >
+          <p class="type-eyebrow flex items-center justify-between gap-2">
+            {{ tile.eyebrow }}
+            <ArrowUpRight
+              class="h-3 w-3 shrink-0 text-muted-foreground/0 transition-colors group-hover:text-muted-foreground"
+            />
+          </p>
+          <p class="mt-1.5 text-xl font-semibold tracking-tight tabular-nums">
+            {{ tile.value }}
+          </p>
+          <p class="type-meta mt-1 flex items-center gap-1.5">
+            <span
+              v-if="tile.warn"
+              class="inline-block h-1.5 w-1.5 rounded-full bg-amber-500"
+            />
+            {{ tile.meta }}
+          </p>
+        </button>
+      </div>
+      <div class="mt-4 flex flex-wrap gap-2">
+        <span
+          v-for="chip in postureChips"
+          :key="chip.key"
+          class="chip"
+          :class="`chip-${chip.tone}`"
+        >
+          {{ chip.label }}
+        </span>
+      </div>
+    </section>
+
     <!-- Failed sign-ins: the accounts absorbing rejected passwords, with the
          follow-up actions an incident needs. Always rendered for
          administrators: an empty card is itself the signal ("nothing absorbing
@@ -1086,4 +1315,93 @@ function formatShortTime(iso: string) {
       </div>
     </section>
   </div>
+
+  <!-- Posture drill-down: the rows behind one tile's number. Read-only, in the
+       shared modal recipe; the close returns to the same page state. -->
+  <Teleport to="body">
+    <div v-if="postureDetailKind" class="fixed inset-0 z-50 flex items-center justify-center">
+      <div class="absolute inset-0 bg-black/30 backdrop-blur-sm" @click="closePostureDetail()" />
+      <div
+        ref="posturePanel"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="postureDetail?.title ?? 'Security posture detail'"
+        tabindex="-1"
+        class="relative z-10 mx-4 max-h-[85vh] w-full max-w-2xl overflow-y-auto surface-card p-6 focus:outline-none"
+        @keydown="postureA11y.onKeydown"
+        @keydown.esc="closePostureDetail()"
+      >
+        <div class="mb-4 flex items-center justify-between gap-3">
+          <h3 class="text-[15px] font-semibold">
+            {{ postureDetail?.title ?? "Security posture detail" }}
+          </h3>
+          <button
+            type="button"
+            class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30"
+            aria-label="Close"
+            @click="closePostureDetail()"
+          >
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+
+        <p v-if="postureDetailError" class="field-error">{{ postureDetailError }}</p>
+        <div v-else-if="postureDetailLoading" class="py-10 text-center text-sm text-muted-foreground">
+          Loading…
+        </div>
+        <div
+          v-else-if="!postureDetail?.rows.length"
+          class="py-10 text-center text-sm text-muted-foreground"
+        >
+          Nothing here — the calm state.
+        </div>
+        <div v-else class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="border-b border-border/40 text-left text-[11px] uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th class="px-5 py-2.5 font-medium">{{ postureDetailTitle(postureDetail.kind, "who") }}</th>
+                <th class="px-5 py-2.5 text-right font-medium">{{ postureDetailTitle(postureDetail.kind, "value") }}</th>
+                <th class="px-5 py-2.5 text-right font-medium">{{ postureDetailTitle(postureDetail.kind, "when") }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(row, idx) in postureDetail.rows"
+                :key="row.session_id ?? row.user_id ?? idx"
+                class="border-b border-border/40 last:border-0"
+              >
+                <td class="max-w-[22rem] px-5 py-3">
+                  <div class="break-all text-xs font-medium">{{ row.email ?? "(unknown)" }}</div>
+                  <div class="text-xs text-muted-foreground">{{ row.role ?? "" }}</div>
+                </td>
+                <td class="whitespace-nowrap px-5 py-3 text-right font-mono text-xs tabular-nums">
+                  {{ postureDetailValue(postureDetail.kind, row) }}
+                </td>
+                <td class="whitespace-nowrap px-5 py-3 text-right type-meta">
+                  {{ postureDetailWhen(postureDetail.kind, row) }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <!-- The cap has to read as a fraction of the real number: "first 200"
+               next to a counter saying 12,400 reads as "there are 200". -->
+          <div class="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-border/40 pt-3">
+            <p class="type-meta">
+              {{ postureDetail.rows.length === postureDetail.total
+                ? `${postureDetail.total} row${postureDetail.total === 1 ? "" : "s"}`
+                : `Showing ${postureDetail.rows.length} of ${postureDetail.total}` }}
+            </p>
+            <RouterLink
+              v-if="postureDetailLink(postureDetail.kind)"
+              :to="postureDetailLink(postureDetail.kind)!"
+              class="text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+              @click="closePostureDetail()"
+            >
+              {{ postureDetailLinkLabel(postureDetail.kind) }} →
+            </RouterLink>
+          </div>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>

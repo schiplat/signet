@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AppWindow, Blocks, BookUser, History, KeyRound, LayoutDashboard, Link2, MonitorSmartphone, PanelLeft, Plug, ScrollText, Settings, UserRound, Waypoints } from "@lucide/vue";
+import { AppWindow, Blocks, BookUser, History, KeyRound, LayoutDashboard, Link2, MonitorSmartphone, PanelLeft, ScrollText, Send, Settings, UserRound, Waypoints } from "@lucide/vue";
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import BrandLogo from "@/components/ui/BrandLogo.vue";
@@ -95,6 +95,17 @@ const allEntries: NavEntry[] = [
     to: "/audit-logs",
     staffOnly: true,
   },
+  {
+    // The outbound side of the same trail: the delivery fan-out for audit
+    // events. Admin-only because a webhook carries every event, including
+    // the deletion rows a staff reader cannot see.
+    kind: "link",
+    name: "webhooks",
+    label: "Webhooks",
+    icon: Send,
+    to: "/webhooks",
+    adminOnly: true,
+  },
   { kind: "section", label: "System" },
   {
     kind: "link",
@@ -116,14 +127,6 @@ const allEntries: NavEntry[] = [
     label: "Settings",
     icon: Settings,
     to: "/settings",
-    adminOnly: true,
-  },
-  {
-    kind: "link",
-    name: "integrations",
-    label: "Integrations",
-    icon: Plug,
-    to: "/integrations",
     adminOnly: true,
   },
   {

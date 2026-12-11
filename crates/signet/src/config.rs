@@ -57,6 +57,7 @@ pub struct Config {
     pub lockout_minutes: i64,
     pub password_min_length: usize,
     pub password_history_size: i64,
+    pub password_max_age_days: i64,
     pub audit_retention_days: i64,
     pub rate_limit_per_minute: usize,
     pub email_from: String,
@@ -68,8 +69,6 @@ pub struct Config {
     pub smtp_password: Option<String>,
     pub public_base_url: Option<String>,
     pub scim_bearer_token: Option<String>,
-    pub webauthn_rp_id: String,
-    pub webauthn_rp_origin: String,
     /// Fallback when `app_settings.sso.jit_provision` is missing. Prefer the
     /// Dashboard Settings toggle (persisted in DB). When true, SSO with a
     /// verified email that matches no local user creates a `member` (JIT).
@@ -198,6 +197,10 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(3),
+            password_max_age_days: env::var("SIGNET_PASSWORD_MAX_AGE_DAYS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
             audit_retention_days: {
                 let days: i64 = env::var("SIGNET_AUDIT_RETENTION_DAYS")
                     .ok()
@@ -227,10 +230,6 @@ impl Config {
             smtp_password: env::var("SIGNET_SMTP_PASSWORD").ok(),
             public_base_url: env::var("SIGNET_PUBLIC_BASE_URL").ok(),
             scim_bearer_token: env::var("SIGNET_SCIM_BEARER_TOKEN").ok(),
-            webauthn_rp_id: env::var("SIGNET_WEBAUTHN_RP_ID")
-                .unwrap_or_else(|_| "localhost".into()),
-            webauthn_rp_origin: env::var("SIGNET_WEBAUTHN_RP_ORIGIN")
-                .unwrap_or_else(|_| "http://localhost:8443".into()),
             // Default on: Feishu/Google/OIDC OA flows can first-login without
             // an admin pre-creating the user (requires verified email).
             sso_jit_provision: env::var("SIGNET_SSO_JIT_PROVISION")

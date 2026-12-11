@@ -344,6 +344,7 @@ export type RuntimeSettings = {
   lockout_minutes: number;
   password_min_length: number;
   password_history_size: number;
+  password_max_age_days: number;
   audit_retention_days: number;
   rate_limit_per_minute: number;
 };
@@ -708,6 +709,11 @@ export type ServerSettings = {
   locked: boolean;
   /** Absolute links keep using this origin when set. */
   public_base_url: string | null;
+  /** The WebAuthn relying-party identity, derived from the issuer (read-only). */
+  webauthn: {
+    rp_id: string;
+    rp_origin: string;
+  };
 };
 
 export async function fetchServerSettings() {
@@ -1237,6 +1243,61 @@ export async function fetchFailedLogins(windowHours = 24) {
     total: number;
     accounts: FailedLoginAccount[];
   }>(res);
+}
+
+/// Live security counters plus the policy switches that explain them, behind
+/// the Overview posture card.
+export type SecuritySummary = {
+  failed_logins_7d: number;
+  locked_accounts: number;
+  must_change_password: number;
+  mfa_enabled_users: number;
+  users_active: number;
+  active_sessions: number;
+  mfa_required_global: boolean;
+  password_max_age_days: number;
+  captcha_enabled: boolean;
+  audit_chain_rows: number;
+  audit_chain_head_seq: number | null;
+};
+
+export async function fetchSecuritySummary() {
+  const res = await fetch("/api/v1/admin/stats/security", {
+    credentials: "include",
+  });
+  return parseJson<SecuritySummary>(res);
+}
+
+/// The rows behind one posture tile, opened in the drill-down panel.
+export type SecurityDetailRow = {
+  user_id?: string | null;
+  session_id?: string;
+  email?: string | null;
+  role?: string;
+  attempts?: number;
+  ip?: string | null;
+  last_seen?: string;
+  last_seen_at?: string;
+  locked_until?: string;
+  expires_at?: string;
+};
+
+export type SecurityDetail = {
+  kind: "failed" | "locked" | "mfa" | "sessions";
+  title: string;
+  /** How many rows the kind really has; `rows` is capped, so this can exceed it. */
+  total: number;
+  rows: SecurityDetailRow[];
+};
+
+export async function fetchSecurityDetail(
+  kind: SecurityDetail["kind"],
+) {
+  const res = await fetch(
+    `/api/v1/admin/stats/security/detail?kind=${encodeURIComponent(kind)}`,
+    { credentials: "include" },
+  );
+  return parseJson<SecurityDetail>(res);
 }
 
 export async function fetchAdminStats(clientId?: string) {

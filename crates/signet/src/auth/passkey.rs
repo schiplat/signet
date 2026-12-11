@@ -197,6 +197,7 @@ async fn register_start(
 
     let (ccr, reg_state) = state
         .webauthn
+        .load()
         .start_passkey_registration(user.id, &user.email, &user.display_name, Some(exclude))
         .map_err(wa_err)?;
 
@@ -245,6 +246,7 @@ async fn register_finish(
 
     let passkey = state
         .webauthn
+        .load()
         .finish_passkey_registration(&cred, &reg_state)
         .map_err(wa_err)?;
 
@@ -398,6 +400,7 @@ async fn login_start(
 
     let (rcr, auth_state) = state
         .webauthn
+        .load()
         .start_passkey_authentication(&passkeys)
         .map_err(wa_err)?;
 
@@ -448,6 +451,7 @@ async fn login_finish(
 
     let auth_result = state
         .webauthn
+        .load()
         .finish_passkey_authentication(&cred, &auth_state)
         .map_err(wa_err)?;
 
@@ -475,7 +479,8 @@ async fn login_finish(
         return Err(AppError::unauthorized("passkey not recognized"));
     }
 
-    let user = active_user_by_id(&state.pool, user_id).await?;
+    let mut user = active_user_by_id(&state.pool, user_id).await?;
+    crate::mfa::enforce_password_max_age(&state, &mut user).await?;
     if user.must_change_password {
         return crate::mfa::challenge_password_change(
             &state,

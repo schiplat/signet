@@ -81,8 +81,19 @@ application layer** rather than stored in plaintext:
 - Complexity: must contain uppercase, lowercase and a digit.
 - History: a new password may not match the most recent
   `SIGNET_PASSWORD_HISTORY_SIZE` (default 3).
+- **Max age** (`password_max_age_days`, default 0 = never expires): when set, a
+  sign-in that verifies a password older than the window sets
+  `must_change_password` and continues into the existing forced-change
+  pipeline — the next step is the change-password challenge, not a session.
+  Accounts whose password Signet does not own are skipped: no local hash (SSO
+  JIT / directory-provisioned), a live directory link (bind-through owns the
+  credential), or SCIM-managed. The change itself is audited as
+  `auth.password_change` with `forced: true`.
 - Implementation: `crates/signet/src/auth/password.rs` (`set_user_password`
-  centralises the checks).
+  centralises the checks); the age check rides the login flow
+  (`enforce_password_max_age` in `crates/signet/src/mfa/mod.rs`). Both knobs
+  are editable in Settings → Access (`runtime.password_max_age_days` DB
+  override, `SIGNET_PASSWORD_MAX_AGE_DAYS` for the environment).
 
 ### 2.3 Email and phone uniqueness
 - `users.email` carries a database unique constraint (`users_email_key`);
@@ -418,7 +429,30 @@ refresh tokens are SHA-256 hashed.
   (`SIGNET_AUDIT_RETENTION_DAYS`, default 180; startup refuses values below 1;
   changeable at runtime).
 
-### 6.3 Observability
+### 6.3 Hash chain
+- Every audit row carries `row_hash = SHA256(prev_row_hash ‖ canonical row)`
+  in write order (`seq`), stamped in the same transaction as its insert under
+  an advisory lock held from the insert onward — concurrent writes cannot
+  claim the same predecessor and cannot stamp out of seq order, so the chain
+  stays linear (migration 054).
+- The canonical form is length-prefixed fields over the row's content, with
+  `detail` taken as the **database's** jsonb text form, so the writer and the
+  verifier hash exactly the same bytes. `actor_user_id` is excluded: it is an
+  FK that NULLs when the account is deleted, so the hashed attribution is the
+  `actor_email`/`actor_role` TEXT snapshots (which survive deletion), not the
+  FK column.
+- `signet audit verify` (CLI) walks the retained chain and names the first
+  break: an edited detail (content mismatch), a deleted middle row or a forged
+  row (linkage mismatch). Read-only; exits non-zero on a break.
+- Scope: integrity is verifiable within the retained, chained range — the
+  earliest retained row is the trust anchor (retention may have pruned what it
+  linked to). Rows written before hashing was enabled are reported as
+  unchained, not as breaks. This is tamper *evidence*, not permanent
+  tamper-proofing: an attacker with full database control can recompute the
+  whole tail, which is why exporting the chain head periodically belongs in
+  the operator's routine.
+
+### 6.4 Observability
 - `/metrics` is exposed on a **separate listener** (default `127.0.0.1:9464`,
   `SIGNET_METRICS_BIND`) and never on the public port:
   - Business counters: logins/failures, token issuance, MFA verifications
@@ -433,7 +467,7 @@ refresh tokens are SHA-256 hashed.
   otherwise a UUID is generated; it is echoed, written into the tracing span, and
   links access logs to business logs.
 
-### 6.4 Webhook event delivery
+### 6.5 Webhook event delivery
 - Each audit event is asynchronously POSTed to every enabled webhook; delivery
   outcomes are stored in `webhook_deliveries`.
 - Two types: `generic` (raw JSON plus an `x-signet-signature` HMAC header) and
@@ -441,10 +475,10 @@ refresh tokens are SHA-256 hashed.
 - The dashboard's Integrations page creates, deletes and inspects recent
   deliveries.
 
-### 6.5 SCIM v2
+### 6.6 SCIM v2
 - `/scim/v2/Users` and `/scim/v2/Groups` provide enterprise directory (Okta/Entra,
   …) user and group sync behind a bearer token.
-- The token is generated / rotated / revoked under Integrations → SCIM v2; the
+- The token is generated / rotated / revoked under Directory sync → SCIM v2; the
   plaintext is shown once and only its SHA-256 hash is stored.
   `SIGNET_SCIM_BEARER_TOKEN` only seeds the first start.
 
@@ -475,7 +509,7 @@ refresh tokens are SHA-256 hashed.
 | `SIGNET_OTEL_SAMPLE_RATIO` | `1.0` | Sampling ratio 0.0–1.0 (root spans sampled by trace id; an upstream decision is followed) |
 | `SIGNET_EMAIL_FROM` | — | Mail sender |
 | `SIGNET_SCIM_BEARER_TOKEN` | — | SCIM API token (optional; seeds the first start only, managed in the UI afterwards) |
-| `SIGNET_WEBAUTHN_RP_ID` / `_ORIGIN` | derived | Relying-party ID/origin (a real domain in production) |
+| — (derived) | — | WebAuthn relying party is **derived from the effective issuer** (RP origin = issuer, RP ID = its host): not configurable, because a separate pair drifts from the web-editable issuer and only the browser can detect the mismatch |
 | `SIGNET_CAPTCHA_PROVIDER` / `_SITE_KEY` / `_SECRET_KEY` | — | CAPTCHA (Turnstile or hCaptcha) on sign-in/reset; configurable under Settings → CAPTCHA (**DB > environment**, secret encrypted); enabled only when all three are present |
 | `SIGNET_CAPTCHA_VERIFY_URL` | — | siteverify endpoint override (self-hosted compatible service / tests) |
 | `SIGNET_BRAND_NAME` | `Signet` | Product name (sign-in/sidebar/title); set at deploy time only — not editable in the dashboard. Settings → Branding uploads a logo: PNG/JPEG/WebP only (**SVG refused**, to prevent same-origin script execution), magic-byte checked, ≤256 KiB, served from the public read-only `GET /api/v1/branding/logo` (`nosniff` + versioned immutable cache) |

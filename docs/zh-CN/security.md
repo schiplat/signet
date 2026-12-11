@@ -56,7 +56,8 @@
 - 最小长度 `SIGNET_PASSWORD_MIN_LENGTH`（默认 10）。
 - 复杂度：必须包含大写、小写字母与数字。
 - 历史复用：新密码不得与最近 `SIGNET_PASSWORD_HISTORY_SIZE`（默认 3）次历史相同。
-- 实现：`crates/signet/src/password.rs`（`set_user_password` 统一校验）。
+- **有效期**（`password_max_age_days`，默认 0 = 永不过期）：设置后，登录时发现口令已超过窗口，即置 `must_change_password` 并进入既有的强制改密管线——下一步是改密挑战而不是会话。密码不归 Signet 管的账号跳过：无本地哈希（SSO JIT / 目录供给）、目录在管（bind-through 持有凭证）、SCIM 托管。改密本身以 `auth.password_change`（`forced: true`）审计。
+- 实现：`crates/signet/src/auth/password.rs`（`set_user_password` 统一校验）；有效期检查挂在登录流程（`crates/signet/src/mfa/mod.rs` 的 `enforce_password_max_age`）。两个旋钮都在 Settings → Access 可改（DB 覆盖 `runtime.password_max_age_days`，环境变量 `SIGNET_PASSWORD_MAX_AGE_DAYS`）。
 
 ### 2.3 邮箱 / 手机唯一性与查重
 - `users.email` 有数据库唯一约束（`users_email_key`）；`users.phone` 有部分唯一索引（`users_phone_key`，仅非空值）。
@@ -201,7 +202,13 @@
 ### 6.2 保留策略
 - 小时巡检清理早于保留窗口的记录（`SIGNET_AUDIT_RETENTION_DAYS`，默认 180，启动时拒绝 < 1；运行时可改）。
 
-### 6.3 可观测
+### 6.3 哈希链
+- 每条审计行按写入顺序（`seq`）携带 `row_hash = SHA256(prev_row_hash ‖ 规范化行内容)`，盖章与插入同事务，且从 INSERT 之前就持有 advisory 锁——并发写入既不会认领同一个前驱，也不会乱序盖章，链保持线性（migration 054）。
+- 规范化形式是按字段长度前缀的行内容序列化，`detail` 取**数据库**返回的 jsonb 文本形式——写入方与校验方哈希的字节完全一致。`actor_user_id` 不参与哈希：它是外键，账号删除时会被置 NULL，因此哈希的归因是可留存的 `actor_email`/`actor_role` 文本快照，而非外键列。
+- `signet audit verify`（CLI）走查留存的链并报告首个断裂点：被改动的 detail（内容不符）、被删的中间行或伪造行（链接不符）。只读；断裂时非零退出。
+- 边界：完整性在「留存的已链范围」内可验证——最早留存的行即信任锚点（它链接的行可能已被 retention 清掉）；哈希启用前写入的行报告为未链、不算断裂。这是防篡改**取证**，不是永久防篡改：完全掌控数据库的攻击者可以重算整条尾链，因此周期性导出链头哈希属于运营方的例行工作。
+
+### 6.4 可观测
 - `/metrics` 在**独立监听**（默认 `127.0.0.1:9464`，`SIGNET_METRICS_BIND`）暴露，公开端口不提供：
   - 业务计数：登录/登录失败、token 签发、MFA 校验（成功/失败）。
   - HTTP：请求计数（按状态类 2xx/3xx/4xx/5xx）、在途请求、延迟直方图。
@@ -209,14 +216,14 @@
 - 全局速率限制：按客户端 IP 限流（`SIGNET_RATE_LIMIT_PER_MINUTE`，默认 300），超限返回 429。
 - **链路追踪（`x-request-id`）**：请求头透传/生成 UUID，回显到响应头，并写入 tracing span，访问日志与业务日志按 `request_id` 关联。
 
-### 6.4 Webhooks 事件推送
+### 6.5 Webhooks 事件推送
 - 每条审计事件写入后异步 POST 到所有启用的 webhook，投递结果写入 `webhook_deliveries`。
 - 两种类型：`generic`（原始 JSON + `x-signet-signature` HMAC 头）与 `feishu`（飞书卡片 + 加签 `timestamp`/`sign` 写入 body）。
 - 管理台「Integrations」页可增删 webhook 并查看最近投递状态。
 
-### 6.5 SCIM v2
+### 6.6 SCIM v2
 - `/scim/v2/Users`、`/scim/v2/Groups` 提供企业目录（Okta/Entra 等）用户与组同步，Bearer token 认证。
-- Token 在管理台「Integrations → SCIM v2」生成/轮换/吊销；明文仅展示一次，库中只存哈希（`sha256`）。`SIGNET_SCIM_BEARER_TOKEN` 仅作首次启动的种子。
+- Token 在管理台「Directory sync → SCIM v2」生成/轮换/吊销；明文仅展示一次，库中只存哈希（`sha256`）。`SIGNET_SCIM_BEARER_TOKEN` 仅作首次启动的种子。
 
 ---
 
@@ -246,7 +253,7 @@
 | `SIGNET_OTEL_SAMPLE_RATIO` | `1.0` | 采样比例 0.0–1.0（对 root span 按 trace id 取样，上游已决定的跟随上游） |
 | `SIGNET_EMAIL_FROM` | — | 邮件发件人 |
 | `SIGNET_SCIM_BEARER_TOKEN` | — | SCIM API 认证 token（可选，仅作首次启动种子；后续由后台 UI 管理） |
-| `SIGNET_WEBAUTHN_RP_ID` / `_ORIGIN` | 自动 | 依赖方 ID/来源（生产须为真实域名） |
+| —（派生） | — | WebAuthn relying party **由生效 issuer 派生**（RP origin = issuer，RP ID = 其 host）：不可配置——单独的一对值会与网页可改的 issuer 漂移，且只有浏览器能发现不匹配 |
 | `SIGNET_CAPTCHA_PROVIDER` / `_SITE_KEY` / `_SECRET_KEY` | — | 登录/重置页 CAPTCHA（Turnstile 或 hCaptcha）；可在后台 Settings → CAPTCHA 配置（**DB > 环境变量**，secret 加密落库），三要素齐备才启用 |
 | `SIGNET_CAPTCHA_VERIFY_URL` | — | siteverify 端点覆盖（自托管兼容服务/测试用） |
 | `SIGNET_BRAND_NAME` | `Signet` | 产品名（登录页/侧栏/标题）；仅在部署时设置，后台不可修改。Settings → Branding 可上传 logo：仅 PNG/JPEG/WebP（**拒绝 SVG**，防同源脚本执行）、校验魔数、≤256 KiB，经公开只读端点 `GET /api/v1/branding/logo` 提供（`nosniff` + 版本化 URL 的 immutable 缓存） |

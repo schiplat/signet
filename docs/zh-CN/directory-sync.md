@@ -645,7 +645,7 @@ CLI **不是**轻量客户端：它复用 `build_state`，因此启动时会做�
 
 由此引出两条运维硬要求：
 
-1. **DB、密钥路径、`SIGNET_WEBAUTHN_RP_ID` / `RP_ORIGIN` 必须与 server 一致**。用不同的 `SIGNET_ENCRYPTION_KEY_PATH` 跑 CLI 会就地生成一份**新**密钥文件，然后因解不开已有密文而失败；即使侥幸跑通，也会留下一份与 server 不一致的密钥产物。建议通过同一份 env（或容器内同 cwd）执行。
+1. **DB 与密钥路径必须与 server 一致**。用不同的 `SIGNET_ENCRYPTION_KEY_PATH` 跑 CLI 会就地生成一份**新**密钥文件，然后因解不开已有密文而失败；即使侥幸跑通，也会留下一份与 server 不一致的密钥产物。建议通过同一份 env（或容器内同 cwd）执行。
 2. `dotenvy` 会读取**当前工作目录**的 `.env`。在容器外手工执行时务必 `cd` 到装载 env 的目录，否则会静默退回内置默认值。
 
 生产环境的执行方式（容器内 `exec`）见 [deploy.md §4](./deploy.md#4-容器内执行目录同步-cli)。

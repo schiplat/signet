@@ -9,7 +9,7 @@ import DeviceView from "@/views/DeviceView.vue";
 import DevicesView from "@/views/DevicesView.vue";
 import DirectorySyncView from "@/views/DirectorySyncView.vue";
 import DirectoryView from "@/views/DirectoryView.vue";
-import IntegrationsView from "@/views/IntegrationsView.vue";
+import WebhooksView from "@/views/WebhooksView.vue";
 import LoginView from "@/views/LoginView.vue";
 import MyAppsView from "@/views/MyAppsView.vue";
 import OverviewView from "@/views/OverviewView.vue";
@@ -153,10 +153,19 @@ export const router = createRouter({
           meta: { title: "Settings", admin: true },
         },
         {
+          // Webhooks are the outbound side of the audit trail, so they live
+          // next to Audit logs. The old /integrations URL (webhooks + SCIM +
+          // WebAuthn in one page) redirects: SCIM now sits with the other
+          // provisioning path (Directory sync) and WebAuthn is deployment
+          // identity in Settings.
           path: "integrations",
-          name: "integrations",
-          component: IntegrationsView,
-          meta: { title: "Integrations", admin: true },
+          redirect: "/webhooks",
+        },
+        {
+          path: "webhooks",
+          name: "webhooks",
+          component: WebhooksView,
+          meta: { title: "Webhooks", admin: true },
         },
         {
           path: "directory-sync",

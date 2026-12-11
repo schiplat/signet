@@ -153,7 +153,7 @@ async fn cleanup(pool: &PgPool) {
         "DELETE FROM outbox WHERE email_to LIKE $1",
         "DELETE FROM signup_requests WHERE email LIKE $1",
         "DELETE FROM signup_attempts WHERE email LIKE $1",
-        "DELETE FROM audit_logs WHERE detail ->> 'email' LIKE $1",
+        "DELETE FROM audit_logs WHERE detail ->> 'email' LIKE $1 AND row_hash IS NULL",
         "DELETE FROM users WHERE email LIKE $1 OR username LIKE $1",
     ] {
         sqlx::query(sql)

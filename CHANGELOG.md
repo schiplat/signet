@@ -4,7 +4,66 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 semantic versioning.
 
-## [Unreleased]
+## [0.6.9] - 2026-12-11
+
+Compliance follow-through: the password lifecycle gains an expiry policy, the
+audit trail gains tamper evidence, and the Overview gains a read-only security
+posture card whose numbers open into the rows behind them. The Integrations
+page is dissolved into the pages the things on it actually belong to.
+
+### Added
+
+- **Password max-age policy** (`password_max_age_days`, default 0 = off): a
+  sign-in that verifies a password older than the window lands on the existing
+  forced-change challenge before any session exists. Accounts whose password
+  Signet does not own (directory link, SCIM-managed, no local hash) are
+  skipped. Configured in Settings → Access or `SIGNET_PASSWORD_MAX_AGE_DAYS`.
+- **Audit hash chain** (migration 054): every audit row commits to its content
+  and its predecessor (`row_hash = SHA256(prev_row_hash ‖ canonical row)`) in
+  write order, stamped under an advisory lock so concurrent writers cannot fork
+  the chain; the new `signet audit verify` CLI walks the retained chain and
+  names the first tamper (edited detail, deleted middle row, forged row) with a
+  non-zero exit. Integrity is verifiable within the retained, chained range.
+  The canonical form deliberately excludes `actor_user_id`: it is a foreign key
+  that NULLs when the account is deleted, so the hashed attribution is the
+  `actor_email`/`actor_role` text snapshots.
+- **Overview security posture card** (`GET /api/v1/admin/stats/security`): live
+  counters — failed sign-ins over 7 days, accounts in a lockout window, MFA
+  coverage, unexpired sessions, pending forced password changes — next to the
+  policy switches that explain them (global MFA, password max age, CAPTCHA,
+  audit-chain coverage). Each tile opens the rows behind its number
+  (`/admin/stats/security/detail`); the panel answers with the true total,
+  shows `Showing 200 of N` when capped, and links into the list page that owns
+  filtering and pagination.
+- Clickable page numbers on the admin list pagination (first, current ±2, last,
+  with ellipses).
+
+### Changed
+
+- **The Integrations page is gone; its three sections moved to where they
+  belong.** Webhooks now has its own page at `/webhooks`, grouped under
+  Observability next to Audit logs — it is the outbound side of that trail.
+  SCIM v2 provisioning moved to **Directory sync** (pull sources and push
+  provisioning are the same operator question, on one page in separate cards).
+  The WebAuthn relying party is now read-only in **Settings → Server identity**.
+  `/integrations` redirects to `/webhooks`.
+- **The WebAuthn relying party is derived from the effective issuer**
+  (`RP origin = issuer`, `RP ID = its hostname`) and is no longer configurable.
+  A separately configured pair drifts from the web-editable issuer, and only
+  the browser observes the mismatch. `SIGNET_WEBAUTHN_RP_ID` and
+  `SIGNET_WEBAUTHN_RP_ORIGIN` are **removed**; a deployment whose issuer is an
+  IP literal has no usable RP ID, so passkey ceremonies are unavailable there
+  (the deployment still boots, with a startup warning).
+- The Audit logs page reads and mirrors its action filter in `?action=`, so a
+  filtered view survives a reload and the posture panel can deep-link to it.
+- The audit detail dialog lays Actor and Resource out full-width (long
+  addresses and UUIDs wrap instead of overlapping the neighbouring column).
+
+### Security
+
+- **`lettre` 0.11.24 → 0.11.26** (5 advisories published 2026-12-09: SMTP
+  command injection, header injection, MIME boundary injection, path traversal
+  in `FileTransport`, quadratic line-ending conversion).
 
 ## [0.6.8] - 2026-12-08
 
