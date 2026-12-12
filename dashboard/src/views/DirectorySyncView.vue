@@ -47,6 +47,7 @@ import {
   type HttpJsonAuth,
   type HttpJsonPagination,
   type LdapSourceConfig,
+  type OrgSourceConfig,
 } from "@/lib/api";
 import { confirm } from "@/lib/confirm";
 
@@ -261,6 +262,7 @@ const form = ref<{
   ca_cert_pem: string;
   config: ConfigForm;
   http: HttpForm;
+  org: OrgSourceConfig;
 }>({
   kind: "ldap",
   code: "",
@@ -274,12 +276,26 @@ const form = ref<{
   ca_cert_pem: "",
   config: { ...LDAP_DEFAULTS },
   http: { ...HTTP_DEFAULTS },
+  org: { app_id: "", email_domain: "" },
 });
 
 /** One-line summary of a config, for the list row. */
 function endpointLabel(s: DirectorySource): string {
+  if ("app_id" in (s.config ?? {})) {
+    const c = s.config as unknown as OrgSourceConfig;
+    return `${orgKindLabel(s.kind)} · app_id ${c.app_id} · @${c.email_domain}`;
+  }
   return s.config?.url ?? "—";
 }
+
+/** The platform's own name for an org kind. */
+function orgKindLabel(kind: string): string {
+  return { dingtalk: "钉钉", wecom: "企业微信", feishu: "飞书" }[kind] ?? kind;
+}
+
+const isOrgKind = computed(() =>
+  ["dingtalk", "wecom", "feishu"].includes(form.value.kind),
+);
 
 function scheduleLabel(s: DirectorySource): string {
   return s.interval_minutes ? `every ${s.interval_minutes}m` : "manual only";
@@ -299,6 +315,7 @@ function openCreate() {
     ca_cert_pem: "",
     config: { ...LDAP_DEFAULTS },
     http: { ...HTTP_DEFAULTS },
+    org: { app_id: "", email_domain: "" },
   };
   formErr.value = "";
   testResult.value = null;
@@ -320,6 +337,23 @@ function openEdit(s: DirectorySource) {
     credential: "",
     ca_cert_pem: "",
   };
+  if (["dingtalk", "wecom", "feishu"].includes(s.kind)) {
+    const c = (s.config ?? {}) as OrgSourceConfig;
+    form.value = {
+      ...base,
+      kind: s.kind,
+      config: { ...LDAP_DEFAULTS },
+      http: { ...HTTP_DEFAULTS },
+      org: {
+        app_id: c.app_id ?? "",
+        email_domain: c.email_domain ?? "",
+      },
+    };
+    formErr.value = "";
+    testResult.value = null;
+    showModal.value = true;
+    return;
+  }
   if (s.kind === "http_json") {
     const c = (s.config ?? {}) as HttpJsonSourceConfig;
     const auth = c.auth ?? "none";
@@ -535,6 +569,24 @@ function buildBody(): DirectorySourceBody {
     };
   }
 
+  if (isOrgKind.value) {
+    return {
+      code: f.code.trim(),
+      name: f.name.trim(),
+      kind: f.kind,
+      enabled: f.enabled,
+      priority: Number(f.priority),
+      config: {
+        app_id: f.org.app_id.trim(),
+        email_domain: f.org.email_domain.trim().replace(/^@/, "").toLowerCase(),
+      },
+      credential: f.credential.trim(),
+      ca_cert_pem: undefined,
+      sync_groups: f.sync_groups,
+      interval_minutes: interval ? Number(interval) : null,
+    };
+  }
+
   // Trim before deciding what to omit: the inputs are the only place an operator
   // can introduce whitespace, and the server compares a blank optional attribute
   // against absent rather than against itself.
@@ -580,7 +632,7 @@ function buildBody(): DirectorySourceBody {
 
 /** Whether the selected kind + auth scheme needs a stored secret. */
 function needsCredential(): boolean {
-  if (form.value.kind === "ldap") return true;
+  if (form.value.kind === "ldap" || isOrgKind.value) return true;
   return form.value.http.auth !== "none";
 }
 
@@ -626,6 +678,23 @@ function validate(): string {
     return "Code may only contain letters, digits, - and _";
   }
   if (!f.name.trim()) return "Name is required";
+
+  if (isOrgKind.value) {
+    if (!f.org.app_id.trim()) {
+      return orgKindLabel(f.kind) + " 的 app_id 必填";
+    }
+    const domain = f.org.email_domain.trim().replace(/^@/, "");
+    if (!/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(domain)) {
+      return "email_domain 必须是一个域名（如 corp.example.com），用于为无邮箱成员合成登录锚点";
+    }
+    if (!editing.value && !f.credential.trim()) {
+      return "app_secret 必填";
+    }
+    if (f.interval_minutes.trim() && Number(f.interval_minutes) < 1) {
+      return "The interval must be at least 1 minute (leave it blank for manual only)";
+    }
+    return "";
+  }
 
   if (f.kind === "http_json") {
     const h = f.http;
@@ -1211,6 +1280,11 @@ function relativeTime(iso: string | null): string {
                 id="ds-source-kind" <select v-model="form.kind" class="field-input">
                   <option value="ldap">LDAP (LDAPS)</option>
                   <option value="http_json">HTTP JSON API</option>
+                  <optgroup label="Org platforms">
+                    <option value="dingtalk">钉钉 (DingTalk)</option>
+                    <option value="wecom">企业微信 (WeCom)</option>
+                    <option value="feishu">飞书 (Feishu)</option>
+                  </optgroup>
                 </select>
                 <p class="type-meta mt-1 text-[11px]">Cannot be changed later.</p>
               </div>
@@ -1400,7 +1474,55 @@ function relativeTime(iso: string | null): string {
               </div>
             </template>
 
-            <div class="border-t border-border/40 pt-4">
+            <template v-if="isOrgKind">
+              <div class="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-org-app-id">App ID</label>
+                  <input
+                    id="ds-org-app-id"
+                    v-model="form.org.app_id"
+                    class="field-input font-mono text-xs"
+                    :placeholder="{ dingtalk: 'AppKey', wecom: 'CorpID', feishu: 'cli_xxx' }[form.kind]"
+                    required
+                  />
+                  <p class="type-meta mt-1 text-[11px]">
+                    {{ { dingtalk: "开放平台应用的 AppKey", wecom: "企业 ID（我的企业页）", feishu: "开放平台应用的 App ID" }[form.kind] }}
+                  </p>
+                </div>
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-org-email-domain">Email domain</label>
+                  <input
+                    id="ds-org-email-domain"
+                    v-model="form.org.email_domain"
+                    class="field-input font-mono text-xs"
+                    placeholder="corp.example.com"
+                    required
+                  />
+                  <p class="type-meta mt-1 text-[11px]">
+                    无邮箱成员锚定在 user-id@该域名；有真实邮箱的成员优先用真实邮箱
+                  </p>
+                </div>
+              </div>
+              <p class="type-meta text-[11px] leading-relaxed">
+                App secret 填在下方凭据栏。通讯录读取范围由平台侧决定：应用可见多少部门，这里就同步多少。
+              </p>
+              <div>
+                <label class="type-label mb-1.5 block" for="ds-org-credential">
+                  App secret <span v-if="editing" class="font-normal">(留空保持不变)</span>
+                </label>
+                <input
+                  id="ds-org-credential"
+                  v-model="form.credential"
+                  type="password"
+                  class="field-input"
+                  placeholder="••••••••••"
+                  autocomplete="new-password"
+                  :required="!editing"
+                />
+              </div>
+            </template>
+
+            <div v-if="!isOrgKind" class="border-t border-border/40 pt-4">
               <div class="mb-3 flex items-baseline gap-2">
                 <h3 class="text-sm font-semibold">Field mapping</h3>
                 <p class="type-meta text-[11px]">

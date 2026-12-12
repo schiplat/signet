@@ -2225,7 +2225,19 @@ export async function forceUnlinkIdentity(userId: string, providerCode: string) 
 
 // --- Directory sync (LDAP pull) ---
 
-export type DirectorySourceKind = "ldap" | "scim" | "http_json";
+export type DirectorySourceKind = "ldap" | "scim" | "http_json" | "dingtalk" | "wecom" | "feishu";
+
+/**
+ * Typed `config` for the org-platform kinds (DingTalk / WeCom / Feishu): the
+ * app identity and the email fallback domain. The app secret rides in
+ * `credential`, never in `config`.
+ */
+export type OrgSourceConfig = {
+  /** Feishu app_id / DingTalk app_key / WeCom corp_id. */
+  app_id: string;
+  /** Members without a real address anchor at {user-id}@{email_domain}. */
+  email_domain: string;
+};
 
 /** Typed `config` for a `kind = "ldap"` source (mirrors `LdapConfig`). */
 export type LdapSourceConfig = {
@@ -2301,7 +2313,7 @@ export type DirectorySource = {
   enabled: boolean;
   /** Lower wins when two sources manage the same user. */
   priority: number;
-  config: LdapSourceConfig | HttpJsonSourceConfig;
+  config: LdapSourceConfig | HttpJsonSourceConfig | OrgSourceConfig;
   /** Whether a credential is stored — the value itself is never returned. */
   credential_set: boolean;
   ca_cert_set: boolean;
@@ -2343,7 +2355,7 @@ export type DirectorySourceBody = {
   kind: DirectorySourceKind;
   enabled: boolean;
   priority: number;
-  config: LdapSourceConfig | HttpJsonSourceConfig;
+  config: LdapSourceConfig | HttpJsonSourceConfig | OrgSourceConfig;
   /**
    * Tri-state on update: omit to keep the stored credential, send "" to clear
    * it, send a value to replace it. The stored secret is never sent to the

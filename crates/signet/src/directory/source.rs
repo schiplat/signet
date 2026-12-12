@@ -16,7 +16,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// Source kinds accepted by the `directory_sources.kind` CHECK constraint.
-pub const KINDS: &[&str] = &["ldap", "scim", "http_json"];
+pub const KINDS: &[&str] = &["ldap", "scim", "http_json", "dingtalk", "wecom", "feishu"];
 
 /// API-shaped source row. Deliberately excludes `credential_enc` and the
 /// certificate body: the admin UI only needs to know whether they are set.
@@ -623,6 +623,7 @@ fn validate_max_pages(max_pages: u32) -> Result<(), String> {
 pub enum SourceConfig {
     Ldap(Box<LdapConfig>),
     HttpJson(Box<HttpJsonConfig>),
+    Org(Box<super::org::OrgConfig>),
 }
 
 impl SourceConfig {
@@ -631,6 +632,9 @@ impl SourceConfig {
         match kind {
             "ldap" => Ok(Self::Ldap(Box::new(LdapConfig::parse(config)?))),
             "http_json" => Ok(Self::HttpJson(Box::new(HttpJsonConfig::parse(config)?))),
+            "dingtalk" | "wecom" | "feishu" => Ok(Self::Org(Box::new(
+                super::org::OrgConfig::parse(kind, config)?,
+            ))),
             other => Err(AppError::bad_request(format!(
                 "source kind `{other}` has no connector yet"
             ))),
@@ -646,6 +650,10 @@ impl SourceConfig {
         match self {
             Self::Ldap(cfg) => cfg.scope(),
             Self::HttpJson(cfg) => cfg.scope(),
+            // An org platform owns exactly its own tree; there is no second
+            // axis to filter on, and a half-configured scope would silently
+            // exclude departments nobody remembers excluding.
+            Self::Org(_) => ScopeFilter::default(),
         }
     }
 
@@ -657,6 +665,9 @@ impl SourceConfig {
         match self {
             Self::Ldap(cfg) => cfg.group_base_dn.is_some(),
             Self::HttpJson(cfg) => cfg.groups_configured(),
+            // The department tree IS the group structure of an org platform;
+            // there is no separate "groups configured" switch to consult.
+            Self::Org(_) => true,
         }
     }
 
@@ -671,6 +682,8 @@ impl SourceConfig {
         match self {
             Self::Ldap(_) => true,
             Self::HttpJson(cfg) => cfg.auth.requires_credential(),
+            // Every org API authenticates with the app secret on every call.
+            Self::Org(_) => true,
         }
     }
 
@@ -679,6 +692,7 @@ impl SourceConfig {
         match self {
             Self::Ldap(_) => "ldap",
             Self::HttpJson(_) => "http_json",
+            Self::Org(cfg) => cfg.platform.kind(),
         }
     }
 }
@@ -739,6 +753,11 @@ pub fn validate_payload(
         "http_json" => {
             HttpJsonConfig::parse(config)?;
         }
+        // DingTalk / WeCom / Feishu: config parse validates app_id and the
+        // required email fallback domain; the secret is checked at connect.
+        "dingtalk" | "wecom" | "feishu" => {
+            super::org::OrgConfig::parse(kind, config)?;
+        }
         // The SCIM *pull* connector lands in P5 alongside the inbound push work;
         // accepting and storing its config now would only produce runs that fail
         // at connect time.
@@ -781,7 +800,9 @@ pub async fn ensure_destination_allowed(state: &AppState, cfg: &SourceConfig) ->
     match cfg {
         // LDAP does not use the HTTP client. Its transport is LDAPS-only with
         // mandatory certificate verification, enforced by `LdapConfig::validate`.
-        SourceConfig::Ldap(_) => Ok(()),
+        // Org platforms always talk to their vendor's fixed HTTPS origin, which
+        // the pinned client validates on every request — nothing to pre-check.
+        SourceConfig::Ldap(_) | SourceConfig::Org(_) => Ok(()),
         SourceConfig::HttpJson(cfg) => {
             crate::outbound::ensure_allowed(&cfg.url, state.config.outbound_allow_private)
                 .await

@@ -38,6 +38,7 @@ pub mod ldap;
 pub mod ldif;
 pub mod mapping;
 pub mod model;
+pub mod org;
 pub mod plan;
 pub mod scheduler;
 pub mod source;

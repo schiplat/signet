@@ -271,11 +271,11 @@ same pane:
 
 Both ways directory users get into Signet, on one page:
 
-- **Sources** (pull): LDAP or HTTP JSON sources, one row each with its
+- **Sources** (pull): LDAP, HTTP JSON or org-platform (钉钉 / 企业微信 / 飞书) sources, one row each with its
   endpoint, schedule, enabled state and **the last run inline** (status chip,
   how long ago, and the error on a failure) — the list answers "is this source
   healthy?" without opening the run history; **New source** opens the create/edit
-  dialog (mapping panel per kind) whose **Test connection** button opens a real
+  dialog (mapping panel for LDAP/HTTP; a two-field form for org platforms) whose **Test connection** button opens a real
   connection with the form's values as typed, before anything is saved; the row
   menu offers **Edit**, **Sync now** and **Delete**. Lowest priority wins when
   two directories list the same person; turning a source off stops its users

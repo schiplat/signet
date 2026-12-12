@@ -80,6 +80,9 @@ them (§5).
 |---|---|---|---|---|
 | **LDAP** | pull | Signet → directory | CLI / schedule | LDAPS + service-account search; bind-through for sign-in |
 | **Generic HTTP JSON** | pull | Signet → upstream | CLI / schedule | Most flexible; needs SSRF protection |
+| **钉钉 (DingTalk)** | pull | Signet → org platform | CLI / schedule | Contact API via app key + secret (§13.2) |
+| **企业微信 (WeCom)** | pull | Signet → org platform | CLI / schedule | Contact API via corp id + secret (§13.2) |
+| **飞书 (Feishu)** | pull | Signet → org platform | CLI / schedule | Contact API via app id + secret (§13.2) |
 | **SCIM** | push | Upstream → Signet | Upstream-driven | The existing `/scim/v2`, needs hardening (§14) |
 
 > ⚠️ **LDAP has no push semantics.** Documentation and requirements must say
@@ -1392,6 +1395,44 @@ empty string — which would have pushed the frontend to preview
 Consistency rests on this: preview and save read the same form values, and "save
 omits empty optional keys" is interpreted by the backend as "empty means unset",
 so neither "preview passes but save fails" nor the reverse can occur.
+
+### 13.2 Org-platform sources: 钉钉 / 企业微信 / 飞书
+
+Three pull kinds read an organisation platform's contact API directly — for
+these deployments the platform IS the org tree, and standing up an HTTP JSON
+shim in front of it was the entire deployment cost. One connector shape, three
+vendor adapters:
+
+| Config | Meaning |
+|---|---|
+| `app_id` | Feishu app_id / DingTalk app_key / WeCom corp_id — one field name, one form |
+| `email_domain` | **Required.** Members without a real address anchor at `{user-id}@{email_domain}` |
+| credential (app secret) | Stored encrypted like every other kind's secret |
+
+- **Identity**: the external id is the platform's stable user id (Feishu
+  `user_id` with `user_id_type=user_id`, DingTalk/WeCom `userid`) — the same
+  identifier a federated sign-in connector must assert, so a platform that both
+  syncs and signs in lands on one account. The federated-bind rule for these
+  platforms matches the directory link first (the directory link IS the
+  platform-verified identity), with email matching as the later path.
+- **Email**: the real address wins; absent/empty synthesizes the anchor. The
+  synthesized address is an identifier, not a mailbox — mail to it is not
+  deliverable, so these members read alerts in-app.
+- **Groups**: each member's direct department names become their groups; the
+  department names are written as `source='directory'` group rows. Two
+  sub-trees sharing a department name collapse into one group — name your
+  departments uniquely, or accept the merge.
+- **Scope**: an org platform owns exactly its own tree; §7 email/department
+  scoping does not apply to these kinds.
+- **Fixed origins**: the connector only ever talks to the vendor's own API
+  origin (validated per request by the pinned client); a saved source cannot
+  redirect it anywhere else, so no per-source outbound pre-check is needed.
+- **Errors**: the platform's own envelope (`errcode` / `code`) is checked on
+  every response — a token rejection surfaces as "check app_id and the stored
+  secret" at the source, not as a bare fetch failure.
+- **The probe** returns the platform's raw member record (real email beside
+  the synthesized decision, department ids as the platform spells them) with
+  an `email_source` marker.
 
 ---
 

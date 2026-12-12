@@ -607,6 +607,11 @@ async fn fetch_and_plan(
             )
             .await?
         }
+        SourceConfig::Org(cfg) => {
+            let mut connector =
+                super::org::OrgConnector::connect((**cfg).clone(), credential.as_deref())?;
+            connector.fetch_users(opts.limit).await?
+        }
     };
 
     let local = model::load_local_state(&state.pool, row.id, &row.code).await?;

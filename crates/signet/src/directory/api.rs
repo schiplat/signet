@@ -10,6 +10,7 @@ use crate::directory::engine::{self, Trigger};
 use crate::directory::ldap::LdapConnector;
 use crate::directory::mapping;
 use crate::directory::model;
+use crate::directory::org::OrgConnector;
 use crate::directory::source::{self, SourceConfig, SourceView, SOURCE_VIEW_COLS};
 use crate::error::{AppError, AppResult};
 use crate::http::extract::AuditIp;
@@ -455,6 +456,11 @@ async fn probe_source(
             connector.unbind().await;
             fetched?.map(|sample| (raw_ldap(&sample.entry), sample.user))
         }
+        SourceConfig::Org(cfg) => {
+            let mut connector = OrgConnector::connect((**cfg).clone(), credential.as_deref())?;
+            let entry = connector.probe_entry().await?;
+            entry.map(|(user, raw)| (raw, Some(user)))
+        }
         SourceConfig::HttpJson(cfg) => crate::directory::http_json::fetch_sample(
             cfg,
             credential.as_deref(),
@@ -599,6 +605,16 @@ async fn test_connection(
             let fetched = connector.fetch_users(Some(1)).await;
             connector.unbind().await;
             match fetched {
+                Ok(entries) => !entries.is_empty(),
+                Err(e) => return Ok(Json(fail(e.to_string()))),
+            }
+        }
+        SourceConfig::Org(cfg) => {
+            let mut connector = match OrgConnector::connect((**cfg).clone(), credential) {
+                Ok(c) => c,
+                Err(e) => return Ok(Json(fail(e.to_string()))),
+            };
+            match connector.fetch_users(Some(1)).await {
                 Ok(entries) => !entries.is_empty(),
                 Err(e) => return Ok(Json(fail(e.to_string()))),
             }
