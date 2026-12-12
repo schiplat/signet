@@ -149,15 +149,15 @@ const SSO_TYPE_HELP: Record<SsoProviderType, { text: string; url?: string }> = {
     url: "https://console.cloud.google.com/apis/credentials",
   },
   feishu: {
-    text: "Create a company self-built app on the Feishu Open Platform. It must return email for first-time link / login: enable contact:user.email:readonly (and contact:user.employee:readonly for enterprise_email), then publish the app.",
+    text: "Create a company self-built app on the Feishu Open Platform; enable contact:user.email:readonly (and contact:user.employee:readonly for enterprise_email) so it returns email, then publish.",
     url: "https://open.feishu.cn/app",
   },
   wechat: {
-    text: "Register a website application on WeChat Open Platform. It provides no email, so accounts link via a pending password bind or an already-signed-in session.",
+    text: "Register a website application on WeChat Open Platform. It provides no email, so accounts link via password bind.",
     url: "https://open.weixin.qq.com",
   },
   oidc: {
-    text: "Point the issuer at your provider's OIDC discovery origin, then run the check below before saving — a typo'd issuer otherwise only fails at first sign-in.",
+    text: "Point the issuer at the provider's OIDC discovery origin, then run the check below before saving.",
   },
 };
 
@@ -735,9 +735,7 @@ async function copyText(text: string): Promise<boolean> {
                   required
                   @input="codeEdited = true"
                 />
-                <p class="type-meta mt-1 text-[11px]">
-                  {{ ssoEditing ? "The code is fixed once created — it is part of the callback URL." : "Suggested from the type; part of the provider's callback URL." }}
-                </p>
+                <p class="type-meta mt-1 text-[11px]">Part of the callback URL; fixed once created.</p>
               </div>
             </div>
 
@@ -792,8 +790,7 @@ async function copyText(text: string): Promise<boolean> {
                 </UiButton>
               </div>
               <p class="text-[11px] leading-relaxed text-muted-foreground">
-                Register this exact URL with the provider — it follows the code, so a renamed
-                code (new provider) changes it.
+                Register this exact URL with the provider's console.
               </p>
             </div>
 
@@ -817,7 +814,7 @@ async function copyText(text: string): Promise<boolean> {
                     size="sm"
                     class="shrink-0"
                     :disabled="discoveryLoading || !ssoForm.issuer_url.trim()"
-                    title="Fetch the discovery document now and show the endpoints it names"
+                    title="Fetch the discovery document now"
                     @click="onDiscoveryCheck"
                   >
                     <RefreshCw class="h-3.5 w-3.5" :class="discoveryLoading && 'animate-spin'" />
@@ -825,14 +822,14 @@ async function copyText(text: string): Promise<boolean> {
                   </UiButton>
                 </div>
                 <p class="type-meta mt-1 text-[11px]">
-                  Discovery is read from issuer + /.well-known/openid-configuration
+                  Read from issuer + /.well-known/openid-configuration
                 </p>
               </div>
               <div v-if="discoveryResult" class="space-y-1.5">
                 <p v-if="discoveryResult.ok" class="notice notice-success text-xs">
-                  Discovery answered: authorization and token endpoints read.
+                  Discovery answered.
                   <template v-if="discoveryResult.issuer_reported">
-                    The document reports issuer
+                    Issuer reported:
                     <code class="font-mono">{{ discoveryResult.issuer_reported }}</code>.
                   </template>
                 </p>
@@ -870,9 +867,8 @@ async function copyText(text: string): Promise<boolean> {
                   placeholder="corp.example"
                 />
                 <p class="type-meta mt-1 text-[11px]">
-                  Comma separated. Only these domains may sign in <em>through this provider</em>;
-                  subdomains are included. It narrows the global allowlist in Settings and can never
-                  widen it. Blank means this provider adds no restriction.
+                  Comma separated; subdomains included. Narrows the global allowlist in Settings —
+                  never widens it. Blank adds no restriction.
                 </p>
               </div>
               <div class="grid grid-cols-2 gap-3">
@@ -884,9 +880,8 @@ async function copyText(text: string): Promise<boolean> {
                     <option value="off">Never (override global on)</option>
                   </select>
                   <p class="type-meta mt-1 text-[11px]">
-                    First sign-in with a trusted email creates a local member. “Never” keeps
-                    sign-in to linking existing accounts — typical for open platforms like
-                    GitHub, while a corporate Feishu/Google tenant is safe to auto-create.
+                    A first sign-in with a trusted email creates a local member. “Never” only
+                    links existing accounts.
                   </p>
                 </div>
                 <div>
@@ -897,9 +892,8 @@ async function copyText(text: string): Promise<boolean> {
                     <option value="verified">Require the verified flag</option>
                   </select>
                   <p class="type-meta mt-1 text-[11px]">
-                    GitHub, Google and standard OIDC report a verified flag — keep the default.
-                    Feishu reports none: “any email” is only for a tenant you control. WeChat
-                    has no email API at all, so this setting never applies to it.
+                    Keep the default where the provider reports a verified flag (GitHub, Google,
+                    OIDC). Feishu reports none; WeChat has no email API.
                   </p>
                 </div>
               </div>
