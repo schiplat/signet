@@ -1956,6 +1956,8 @@ export type SsoProvider = {
   display_name: string;
   client_id: string;
   issuer_url: string | null;
+  /** WeCom only: the agent the scan login runs under. */
+  agent_id: string | null;
   scopes: string | null;
   /**
    * Domains this provider may admit, on top of the global allowlist.

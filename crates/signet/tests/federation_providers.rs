@@ -16,6 +16,7 @@ fn cfg(provider_type: &str, scopes: Option<&str>, issuer: Option<&str>) -> Provi
         client_id: "cid&=x".into(),
         client_secret: "sec".into(),
         issuer_url: issuer.map(|s| s.into()),
+        agent_id: None,
         scopes: scopes.map(|s| s.into()),
         jit_mode: "inherit".into(),
         email_trust: "inherit".into(),

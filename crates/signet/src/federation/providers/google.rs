@@ -74,6 +74,7 @@ impl UpstreamProvider for Google {
                 email: jstr(&info, "email"),
                 email_verified: jbool(&info, "email_verified"),
                 display_name: jstr(&info, "name"),
+                directory_subject: None,
                 raw: info,
             })
         })

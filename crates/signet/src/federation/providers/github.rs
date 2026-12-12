@@ -89,6 +89,7 @@ impl UpstreamProvider for GitHub {
                 email,
                 email_verified: verified_email.is_some(),
                 display_name: jstr(&user, "name").or_else(|| jstr(&user, "login")),
+                directory_subject: None,
                 raw: user,
             })
         })

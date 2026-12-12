@@ -97,7 +97,7 @@ impl UpstreamProvider for Feishu {
 
     fn profile<'a>(
         &'a self,
-        _cfg: &'a ProviderConfig,
+        cfg: &'a ProviderConfig,
         tokens: &'a TokenSet,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<UpstreamProfile>> + Send + 'a>>
     {
@@ -116,11 +116,21 @@ impl UpstreamProvider for Feishu {
                 .cloned()
                 .ok_or_else(|| anyhow!("feishu userinfo missing data"))?;
 
+            let open_id = jstr(&data, "open_id")
+                .or_else(|| jstr(&data, "user_id"))
+                .or_else(|| jstr(&data, "union_id"))
+                .ok_or_else(|| anyhow!("feishu profile missing open_id"))?;
+
+            // The directory sync keys members by the contact API's user_id,
+            // while the sign-in subject is the open_id this app issued — so
+            // the directory-link-first binding resolves one into the other.
+            // A failure is graceful (the person falls to the email/pending
+            // paths); base:readonly, already in the default scopes, is what
+            // this call needs.
+            let directory_subject = self.resolve_user_id(cfg, access, &open_id).await;
+
             Ok(UpstreamProfile {
-                subject: jstr(&data, "open_id")
-                    .or_else(|| jstr(&data, "user_id"))
-                    .or_else(|| jstr(&data, "union_id"))
-                    .ok_or_else(|| anyhow!("feishu profile missing open_id"))?,
+                subject: open_id,
                 email: jstr(&data, "email").or_else(|| jstr(&data, "enterprise_email")),
                 // Feishu's contact API exposes no verified flag, so report the
                 // honest `false`; whether an address still counts as verified
@@ -129,8 +139,51 @@ impl UpstreamProvider for Feishu {
                 // which turns the provider pending-link-only).
                 email_verified: false,
                 display_name: jstr(&data, "name"),
+                directory_subject,
                 raw: data,
             })
         })
+    }
+}
+
+impl Feishu {
+    /// The contact API's user_id for an open_id, via the app token.
+    async fn resolve_user_id(
+        &self,
+        cfg: &ProviderConfig,
+        _user_access: &str,
+        open_id: &str,
+    ) -> Option<String> {
+        let client = crate::outbound::client();
+        let app: Value = client
+            .post(Self::APP_TOKEN)
+            .json(&serde_json::json!({
+                "app_id": cfg.client_id,
+                "app_secret": cfg.client_secret,
+            }))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        let app_access = app.get("app_access_token").and_then(|v| v.as_str())?;
+
+        let url = format!(
+            "https://open.feishu.cn/open-apis/contact/v3/users/{}?user_id_type=user_id",
+            urlencoding::encode(open_id)
+        );
+        let resp: Value = client
+            .get(url)
+            .header("Authorization", format!("Bearer {app_access}"))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        resp.pointer("/data/user/user_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
     }
 }

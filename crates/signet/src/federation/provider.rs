@@ -22,6 +22,13 @@ pub struct UpstreamProfile {
     pub email: Option<String>,
     pub email_verified: bool,
     pub display_name: Option<String>,
+    /// The org-platform contact id for the same person, when the sign-in
+    /// adapter can resolve it (Feishu open_id → user_id, DingTalk unionid →
+    /// userid, WeCom userid as-is). The callback tries the directory link on
+    /// this BEFORE any email ceremony: the directory link is the
+    /// platform-verified account mapping. None for providers with no org
+    /// coupling (GitHub, Google, generic OIDC, personal WeChat).
+    pub directory_subject: Option<String>,
     /// Full upstream profile payload, stored on `user_identities.raw`.
     pub raw: serde_json::Value,
 }
@@ -35,6 +42,10 @@ pub struct ProviderConfig {
     pub client_id: String,
     pub client_secret: String,
     pub issuer_url: Option<String>,
+    /// WeCom only: the agent the scan login runs under. The login URL is
+    /// agent-scoped while the contact API is corp-scoped, so the two ids both
+    /// ride on the row.
+    pub agent_id: Option<String>,
     pub scopes: Option<String>,
     /// `inherit` | `on` | `off` — this provider's override of the global JIT
     /// toggle. Resolved with [`effective_jit`].

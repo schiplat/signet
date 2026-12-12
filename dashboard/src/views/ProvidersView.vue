@@ -135,6 +135,8 @@ const SSO_TYPE_LABELS: Record<SsoProviderType, string> = {
   google: "Google",
   feishu: "Feishu",
   wechat: "WeChat Open Platform",
+  dingtalk: "DingTalk",
+  wecom: "WeCom",
   oidc: "Generic OIDC",
 };
 
@@ -155,6 +157,14 @@ const SSO_TYPE_HELP: Record<SsoProviderType, { text: string; url?: string }> = {
   wechat: {
     text: "Register a website application on WeChat Open Platform. It provides no email, so accounts link via password bind.",
     url: "https://open.weixin.qq.com",
+  },
+  dingtalk: {
+    text: "Create an app on the DingTalk open platform with the contact and sign-in scopes; the AppKey is the client ID and the AppSecret is the secret.",
+    url: "https://open.dingtalk.com",
+  },
+  wecom: {
+    text: "Create a self-built app in the WeCom admin console. The Corp ID is the client ID; the agent ID and app secret come from the same page.",
+    url: "https://work.weixin.qq.com",
   },
   oidc: {
     text: "Point the issuer at the provider's OIDC discovery origin, then run the check below before saving.",
@@ -709,6 +719,8 @@ async function copyText(text: string): Promise<boolean> {
                     <option value="google">Google</option>
                     <option value="feishu">Feishu</option>
                     <option value="wechat">WeChat Open Platform</option>
+                    <option value="dingtalk">DingTalk</option>
+                    <option value="wecom">WeCom</option>
                     <option value="oidc">Generic OIDC</option>
                   </select>
                 </div>

@@ -4,17 +4,21 @@
 //! Endpoint URLs are fixed (GitHub/Google/Feishu/WeChat) or discovered
 //! (generic OIDC via `{issuer}/.well-known/openid-configuration`).
 
+mod dingtalk;
 mod feishu;
 mod github;
 mod google;
 mod oidc;
 mod wechat;
+mod wecom;
 
+pub use dingtalk::DingTalk;
 pub use feishu::Feishu;
 pub use github::GitHub;
 pub use google::Google;
 pub use oidc::{fetch_discovery_doc, GenericOidc};
 pub use wechat::WeChat;
+pub use wecom::WeCom;
 
 /// The fixed authorize endpoint of a built-in provider type, for the row-level
 /// reachability check behind the admin list's Test button.
@@ -29,6 +33,8 @@ pub fn authorize_endpoint(provider_type: &str) -> Option<&'static str> {
         "google" => Some(Google::AUTHORIZE),
         "feishu" => Some(Feishu::AUTHORIZE),
         "wechat" => Some(WeChat::AUTHORIZE),
+        "dingtalk" => Some(DingTalk::AUTHORIZE),
+        "wecom" => Some(WeCom::AUTHORIZE),
         _ => None,
     }
 }

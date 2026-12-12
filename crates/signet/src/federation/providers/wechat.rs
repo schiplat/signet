@@ -98,6 +98,7 @@ impl UpstreamProvider for WeChat {
                 email: None,
                 email_verified: false,
                 display_name: jstr_map(extra, "nickname"),
+                directory_subject: None,
                 raw: serde_json::to_value(raw)?,
             })
         })

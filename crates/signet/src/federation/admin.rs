@@ -217,6 +217,9 @@ struct ProviderBody {
     client_secret: Option<String>,
     #[serde(default)]
     issuer_url: Option<String>,
+    /// WeCom only: the agent the scan login runs under. Required for wecom.
+    #[serde(default)]
+    agent_id: Option<String>,
     #[serde(default)]
     scopes: Option<String>,
     /// Domains this provider may admit, on top of the global allowlist. Absent
@@ -234,7 +237,9 @@ struct ProviderBody {
     enabled: Option<bool>,
 }
 
-const VALID_TYPES: &[&str] = &["github", "google", "feishu", "wechat", "oidc"];
+const VALID_TYPES: &[&str] = &[
+    "github", "google", "feishu", "wechat", "dingtalk", "wecom", "oidc",
+];
 const VALID_JIT_MODES: &[&str] = &["inherit", "on", "off"];
 const VALID_EMAIL_TRUST: &[&str] = &["inherit", "any", "verified"];
 
@@ -288,6 +293,16 @@ fn provider_domains(body: &ProviderBody) -> AppResult<Vec<String>> {
         .map_err(AppError::bad_request)
 }
 
+/// The agent id as stored: trimmed, empty means absent (the column is NULL,
+/// matching how issuer_url and the other optional fields are persisted).
+fn trim_agent_id(body: &ProviderBody) -> Option<String> {
+    body.agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 fn validate_body(body: &ProviderBody, allow_private: bool) -> AppResult<()> {
     let code_ok = !body.code.is_empty()
         && body
@@ -304,6 +319,18 @@ fn validate_body(body: &ProviderBody, allow_private: bool) -> AppResult<()> {
     }
     if body.provider_type == "oidc" && body.issuer_url.as_deref().unwrap_or("").is_empty() {
         return Err(AppError::bad_request("oidc providers require issuer_url"));
+    }
+    if body.provider_type == "wecom"
+        && body
+            .agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+    {
+        return Err(AppError::bad_request(
+            "wecom providers require agent_id (the scan login is agent-scoped)",
+        ));
     }
     // Reject non-http(s) or literal private/loopback hosts up front. Only the
     // URL shape is checked here (no DNS): internal IdPs are commonly reached by
@@ -544,8 +571,8 @@ async fn admin_create(
         r#"
         INSERT INTO upstream_providers
             (code, provider_type, display_name, client_id, client_secret_enc,
-             issuer_url, scopes, allowed_email_domains, jit_mode, email_trust, enabled)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             issuer_url, scopes, allowed_email_domains, jit_mode, email_trust, enabled, agent_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         "#,
     )
     .bind(&body.code)
@@ -564,6 +591,7 @@ async fn admin_create(
     .bind(&jit_mode)
     .bind(&email_trust)
     .bind(body.enabled.unwrap_or(true))
+    .bind(trim_agent_id(&body))
     .execute(&state.pool)
     .await
     .map_err(|e| db_conflict(e, &body.code))?;
@@ -633,7 +661,7 @@ async fn admin_update(
                 provider_type = $2, display_name = $3, client_id = $4,
                 client_secret_enc = $5, issuer_url = $6, scopes = $7,
                 allowed_email_domains = $8, jit_mode = $9, email_trust = $10,
-                enabled = $11, updated_at = NOW()
+                enabled = $11, agent_id = $12, updated_at = NOW()
             WHERE code = $1
             "#,
         )
@@ -680,6 +708,7 @@ async fn admin_update(
         .bind(&jit_mode)
         .bind(&email_trust)
         .bind(body.enabled.unwrap_or(true))
+        .bind(trim_agent_id(&body))
         .execute(&state.pool)
         .await
     };

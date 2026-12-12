@@ -252,6 +252,40 @@ pub async fn confirm_pending_link(
     Ok((json!({ "ok": true }), jar))
 }
 
+/// Resolves the local account an org-platform identity belongs to, via the
+/// directory link itself.
+///
+/// `provider_type` pairs the login provider with its own source kind (a
+/// `dingtalk` provider only ever adopts a `dingtalk` source's entries), and
+/// `directory_subject` is the org contact id the sign-in adapter resolved.
+/// The directory's own link is the platform-verified account mapping — no
+/// email ceremony applies to it. `None` when the provider carries no org id
+/// or no linked entry answers.
+pub async fn directory_link_owner(
+    pool: &sqlx::PgPool,
+    provider_type: &str,
+    directory_subject: Option<&str>,
+) -> AppResult<Option<Uuid>> {
+    let Some(subject) = directory_subject.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT e.user_id
+        FROM directory_entries e
+        JOIN directory_sources s ON s.id = e.source_id
+        WHERE e.external_id = $1 AND s.kind = $2
+        ORDER BY s.priority ASC, s.code ASC
+        LIMIT 1
+        "#,
+    )
+    .bind(subject)
+    .bind(provider_type)
+    .fetch_optional(pool)
+    .await?;
+    Ok(owner)
+}
+
 /// Drops the pending identity, binding nothing. Works without a session: a
 /// shared machine is exactly where "no" has to be easy.
 pub async fn discard_pending_link(state: &AppState, jar: CookieJar) -> CookieJar {

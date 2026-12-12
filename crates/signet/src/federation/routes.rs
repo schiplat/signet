@@ -306,12 +306,13 @@ type ProviderRow = (
     bool,           // enabled
     String,         // jit_mode
     String,         // email_trust
+    Option<String>, // agent_id (WeCom scan login)
 );
 
 async fn load_provider(state: &AppState, code: &str) -> Result<LoadedProvider, SsoError> {
     let row: Option<ProviderRow> = sqlx::query_as(
         "SELECT code, provider_type, display_name, client_id, client_secret_enc, \
-                    issuer_url, scopes, enabled, jit_mode, email_trust \
+                    issuer_url, scopes, enabled, jit_mode, email_trust, agent_id \
              FROM upstream_providers WHERE code = $1",
     )
     .bind(code)
@@ -330,6 +331,7 @@ async fn load_provider(state: &AppState, code: &str) -> Result<LoadedProvider, S
         enabled,
         jit_mode,
         email_trust,
+        agent_id,
     )) = row
     else {
         return Err(SsoError::UnknownProvider);
@@ -347,6 +349,8 @@ async fn load_provider(state: &AppState, code: &str) -> Result<LoadedProvider, S
         "google" => std::sync::Arc::new(super::providers::Google),
         "feishu" => std::sync::Arc::new(super::providers::Feishu),
         "wechat" => std::sync::Arc::new(super::providers::WeChat),
+        "dingtalk" => std::sync::Arc::new(super::providers::DingTalk),
+        "wecom" => std::sync::Arc::new(super::providers::WeCom),
         "oidc" => std::sync::Arc::new(super::providers::GenericOidc),
         _ => return Err(SsoError::Upstream),
     };
@@ -360,6 +364,7 @@ async fn load_provider(state: &AppState, code: &str) -> Result<LoadedProvider, S
             client_id,
             client_secret,
             issuer_url,
+            agent_id,
             scopes,
             jit_mode,
             email_trust,
@@ -680,99 +685,20 @@ async fn callback(
     let user_id = match linked {
         Some(user_id) => user_id,
         None => {
-            // Providers that can supply email must do so before any new bind
-            // (session link, auto-link, JIT, or pending). WeChat has no email
-            // API and stays exempt. Already-linked subjects skip this check.
-            let has_email = profile
-                .email
-                .as_deref()
-                .is_some_and(|e| !e.trim().is_empty());
-            if loaded.cfg.provider_type != "wechat" && !has_email {
-                tracing::info!(
-                    provider = %provider_code,
-                    provider_type = %loaded.cfg.provider_type,
-                    "sso profile missing email; refusing new bind"
-                );
-                return Ok(sso_fail_redirect(
-                    &state,
-                    jar,
-                    &provider_code,
-                    "email_required",
-                    ip,
-                    user_agent,
-                    return_to.as_deref(),
-                )
-                .await);
-            }
-
-            // Admission, checked here because this is the first point where the
-            // provider's asserted identity is known, and before anything is
-            // created or linked: a refused identity must not leave a JIT account
-            // or a pending link behind.
-            //
-            // Skipped for the already-signed-in link below, which admits nobody —
-            // the person is already in — and which every later sign-in through
-            // this identity goes through this check again.
-            //
-            // Both lists here are read against the *upstream* address, which is
-            // what the provider is asserting. The local account's own address is
-            // checked again at session creation, so a linked account cannot be
-            // admitted through a provider whose identity is out of scope while its
-            // own address is too.
-            if session_user_id.is_none() {
-                let upstream_email = profile.email.as_deref().filter(|e| !e.trim().is_empty());
-                // An email-domain list is not applicable to a provider that has
-                // no email API at all (WeChat): there is nothing to compare, and
-                // the identity can only bind to an existing local account whose
-                // own address the session-creation check already vetted. Testing
-                // `""` against the list refused every first WeChat sign-in while
-                // the module docs claimed the opposite — this is the documented
-                // behavior, made real. (Every other provider without an email was
-                // already refused above, so this exemption covers only WeChat.)
-                let provider_has_no_email = loaded.cfg.provider_type == "wechat";
-                if !provider_has_no_email
-                    && !super::provider_allows(&state.pool, &provider_code, upstream_email).await?
-                {
-                    return Ok(sso_fail_redirect(
-                        &state,
-                        jar,
-                        &provider_code,
-                        "domain_not_allowed",
-                        ip,
-                        user_agent,
-                        return_to.as_deref(),
-                    )
-                    .await);
-                }
-                // A list that is configured and an identity with no readable email
-                // is a refusal: the address cannot be shown to belong, and passing
-                // it would turn the restriction into a no-op for exactly the
-                // provider that cannot be checked.
-                let domains = crate::admission::allowed_domains(
-                    &state.pool,
-                    &state.config.allowed_email_domains,
-                )
-                .await?;
-                if !provider_has_no_email
-                    && !crate::admission::allows(&domains, upstream_email.unwrap_or(""))
-                {
-                    return Ok(sso_fail_redirect(
-                        &state,
-                        jar,
-                        &provider_code,
-                        "domain_not_allowed",
-                        ip,
-                        user_agent,
-                        return_to.as_deref(),
-                    )
-                    .await);
-                }
-            }
-
-            if let Some(session_user_id) = session_user_id {
-                // A concurrent callback for the same subject can win the unique
-                // race; DO NOTHING turns that 500 into a re-read, and the
-                // re-read keeps a foreign bind from slipping through as ours.
+            // 0) Directory-link-first. An org-platform sign-in asserts an
+            //    identity the platform itself authenticated; when that same id
+            //    is already linked in directory_entries, the link IS the
+            //    account mapping — no email ceremony applies. The kind pairing
+            //    is exact (a WeCom id never adopts an LDAP entry), and the
+            //    identity row written here is the same one every other path
+            //    writes.
+            if let Some(owner) = super::link::directory_link_owner(
+                &state.pool,
+                &loaded.cfg.provider_type,
+                profile.directory_subject.as_deref(),
+            )
+            .await?
+            {
                 let inserted = sqlx::query(
                     "INSERT INTO user_identities \
                          (id, user_id, provider_code, subject, email, raw, last_login_at) \
@@ -780,7 +706,7 @@ async fn callback(
                      ON CONFLICT (provider_code, subject) DO NOTHING",
                 )
                 .bind(uuid::Uuid::new_v4())
-                .bind(session_user_id)
+                .bind(owner)
                 .bind(&provider_code)
                 .bind(&profile.subject)
                 .bind(profile.email.as_deref())
@@ -789,7 +715,7 @@ async fn callback(
                 .await
                 .map_err(AppError::from)?;
                 if inserted.rows_affected() == 0 {
-                    let owner: Option<uuid::Uuid> = sqlx::query_scalar(
+                    let row_owner: Option<uuid::Uuid> = sqlx::query_scalar(
                         "SELECT user_id FROM user_identities \
                          WHERE provider_code = $1 AND subject = $2",
                     )
@@ -798,7 +724,7 @@ async fn callback(
                     .fetch_optional(&state.pool)
                     .await
                     .map_err(AppError::from)?;
-                    if owner != Some(session_user_id) {
+                    if row_owner != Some(owner) {
                         return Ok(sso_fail_redirect(
                             &state,
                             jar,
@@ -811,128 +737,300 @@ async fn callback(
                         .await);
                     }
                 }
-                // A bind hands a new sign-in path to this account - the same
-                // takeover surface the pending-confirm path alerts on, so all
-                // three bind paths speak (JIT creates the account and its first
-                // identity in one breath; there is no pre-existing owner to
-                // warn, and the creator just performed the sign-in).
-                // The display address for the mail: prefer what the provider
-                // asserted, else the session user's own (WeChat asserts none).
-                let display_email = match profile.email.clone().filter(|e| !e.trim().is_empty()) {
-                    Some(email) => email,
-                    None => sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
-                        .bind(session_user_id)
-                        .fetch_optional(&state.pool)
-                        .await
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default(),
-                };
+                crate::audit::record(
+                    &state,
+                    crate::audit::AuditEvent {
+                        actor: None,
+                        action: "auth.identity.link",
+                        resource_type: "user",
+                        resource_id: Some(owner.to_string()),
+                        detail: serde_json::json!({
+                            "provider": provider_code,
+                            "via": "directory_link",
+                        }),
+                        ip: ip.clone(),
+                        user_agent: user_agent.clone(),
+                        client_id: None,
+                    },
+                )
+                .await;
                 crate::notify::dispatch(
                     &state,
                     "identity_link",
-                    Some(session_user_id),
-                    Some(session_user_id),
-                    crate::notify::events::identity_linked(&display_email, &provider_code),
+                    Some(owner),
+                    Some(owner),
+                    crate::notify::events::identity_linked(
+                        profile.email.as_deref().unwrap_or(""),
+                        &provider_code,
+                    ),
                 )
                 .await;
-                session_user_id
+                owner
             } else {
-                // 1) Trusted email matches an existing active user → link.
-                // 2) Else JIT-create a member when enabled + trusted email.
-                // 3) Else stash pending link for a later local password login.
-                //
-                // "Trusted" is the provider row's decision (`email_trust`),
-                // resolved against what the adapter reported — not the raw
-                // adapter flag.
-                let email_verified = super::provider::effective_email_verified(
-                    &loaded.cfg.email_trust,
-                    profile.email_verified,
-                    has_email,
+                // Providers that can supply email must do so before any new bind
+                // (session link, auto-link, JIT, or pending). WeChat has no email
+                // API and stays exempt; the org-platform kinds (DingTalk, WeCom)
+                // are exempt for the same reason — their members mostly carry no
+                // address, and they arrive here only after the directory link
+                // already missed, so the pending-bind path is what remains for
+                // them. Already-linked subjects skip this check.
+                let has_email = profile
+                    .email
+                    .as_deref()
+                    .is_some_and(|e| !e.trim().is_empty());
+                let provider_without_email = matches!(
+                    loaded.cfg.provider_type.as_str(),
+                    "wechat" | "dingtalk" | "wecom"
                 );
-                let auto: Option<uuid::Uuid> = match (&profile.email, email_verified) {
-                    (Some(email), true) => sqlx::query_scalar(
-                        "SELECT id FROM users WHERE lower(email) = $1 AND status = 'active'",
-                    )
-                    .bind(email.to_lowercase())
-                    .fetch_optional(&state.pool)
-                    .await
-                    .map_err(AppError::from)?,
-                    _ => None,
-                };
-                let global_jit = super::admin::sso_jit_provision_enabled(
-                    &state.pool,
-                    state.config.sso_jit_provision,
-                )
-                .await?;
-                let jit_enabled = super::provider::effective_jit(&loaded.cfg.jit_mode, global_jit);
-                let user_id = if let Some(uid) = auto {
-                    uid
-                } else if jit_enabled && email_verified && has_email {
-                    super::link::jit_create_user(
-                        &state,
-                        &provider_code,
-                        &profile,
-                        email_verified,
-                        ip.as_deref(),
-                    )
-                    .await?
-                } else {
+                if !provider_without_email && !has_email {
                     tracing::info!(
                         provider = %provider_code,
-                        has_email = profile.email.is_some(),
-                        email_verified = email_verified,
-                        jit = jit_enabled,
-                        "sso auto-link/jit skipped; stashing pending link"
+                        provider_type = %loaded.cfg.provider_type,
+                        "sso profile missing email; refusing new bind"
                     );
-                    let jar =
-                        super::link::stash_pending_link(&state, jar, &provider_code, &profile)
-                            .await;
                     return Ok(sso_fail_redirect(
                         &state,
                         jar,
                         &provider_code,
-                        "no_matching_account",
+                        "email_required",
                         ip,
                         user_agent,
                         return_to.as_deref(),
                     )
                     .await);
-                };
-                sqlx::query(
-                    "INSERT INTO user_identities \
+                }
+
+                // Admission, checked here because this is the first point where the
+                // provider's asserted identity is known, and before anything is
+                // created or linked: a refused identity must not leave a JIT account
+                // or a pending link behind.
+                //
+                // Skipped for the already-signed-in link below, which admits nobody —
+                // the person is already in — and which every later sign-in through
+                // this identity goes through this check again.
+                //
+                // Both lists here are read against the *upstream* address, which is
+                // what the provider is asserting. The local account's own address is
+                // checked again at session creation, so a linked account cannot be
+                // admitted through a provider whose identity is out of scope while its
+                // own address is too.
+                if session_user_id.is_none() {
+                    let upstream_email = profile.email.as_deref().filter(|e| !e.trim().is_empty());
+                    // An email-domain list is not applicable to a provider that has
+                    // no email API at all (WeChat): there is nothing to compare, and
+                    // the identity can only bind to an existing local account whose
+                    // own address the session-creation check already vetted. Testing
+                    // `""` against the list refused every first WeChat sign-in while
+                    // the module docs claimed the opposite — this is the documented
+                    // behavior, made real. (Every other provider without an email was
+                    // already refused above, so this exemption covers only WeChat.)
+                    if !provider_without_email
+                        && !super::provider_allows(&state.pool, &provider_code, upstream_email)
+                            .await?
+                    {
+                        return Ok(sso_fail_redirect(
+                            &state,
+                            jar,
+                            &provider_code,
+                            "domain_not_allowed",
+                            ip,
+                            user_agent,
+                            return_to.as_deref(),
+                        )
+                        .await);
+                    }
+                    // A list that is configured and an identity with no readable email
+                    // is a refusal: the address cannot be shown to belong, and passing
+                    // it would turn the restriction into a no-op for exactly the
+                    // provider that cannot be checked.
+                    let domains = crate::admission::allowed_domains(
+                        &state.pool,
+                        &state.config.allowed_email_domains,
+                    )
+                    .await?;
+                    if !provider_without_email
+                        && !crate::admission::allows(&domains, upstream_email.unwrap_or(""))
+                    {
+                        return Ok(sso_fail_redirect(
+                            &state,
+                            jar,
+                            &provider_code,
+                            "domain_not_allowed",
+                            ip,
+                            user_agent,
+                            return_to.as_deref(),
+                        )
+                        .await);
+                    }
+                }
+
+                if let Some(session_user_id) = session_user_id {
+                    // A concurrent callback for the same subject can win the unique
+                    // race; DO NOTHING turns that 500 into a re-read, and the
+                    // re-read keeps a foreign bind from slipping through as ours.
+                    let inserted = sqlx::query(
+                        "INSERT INTO user_identities \
                          (id, user_id, provider_code, subject, email, raw, last_login_at) \
                      VALUES ($1, $2, $3, $4, $5, $6, NOW()) \
                      ON CONFLICT (provider_code, subject) DO NOTHING",
-                )
-                .bind(uuid::Uuid::new_v4())
-                .bind(user_id)
-                .bind(&provider_code)
-                .bind(&profile.subject)
-                .bind(profile.email.as_deref())
-                .bind(&profile.raw)
-                .execute(&state.pool)
-                .await
-                .map_err(AppError::from)?;
-                // Auto-link attached a new identity to a pre-existing account:
-                // exactly the event the owner must hear about, whether the
-                // match was their own doing or someone else's claim on their
-                // address. JIT-created accounts skip this - the identity IS the
-                // account's first login, performed by its owner.
-                if auto.is_some() {
+                    )
+                    .bind(uuid::Uuid::new_v4())
+                    .bind(session_user_id)
+                    .bind(&provider_code)
+                    .bind(&profile.subject)
+                    .bind(profile.email.as_deref())
+                    .bind(&profile.raw)
+                    .execute(&state.pool)
+                    .await
+                    .map_err(AppError::from)?;
+                    if inserted.rows_affected() == 0 {
+                        let owner: Option<uuid::Uuid> = sqlx::query_scalar(
+                            "SELECT user_id FROM user_identities \
+                         WHERE provider_code = $1 AND subject = $2",
+                        )
+                        .bind(&provider_code)
+                        .bind(&profile.subject)
+                        .fetch_optional(&state.pool)
+                        .await
+                        .map_err(AppError::from)?;
+                        if owner != Some(session_user_id) {
+                            return Ok(sso_fail_redirect(
+                                &state,
+                                jar,
+                                &provider_code,
+                                "state_mismatch",
+                                ip,
+                                user_agent,
+                                return_to.as_deref(),
+                            )
+                            .await);
+                        }
+                    }
+                    // A bind hands a new sign-in path to this account - the same
+                    // takeover surface the pending-confirm path alerts on, so all
+                    // three bind paths speak (JIT creates the account and its first
+                    // identity in one breath; there is no pre-existing owner to
+                    // warn, and the creator just performed the sign-in).
+                    // The display address for the mail: prefer what the provider
+                    // asserted, else the session user's own (WeChat asserts none).
+                    let display_email = match profile.email.clone().filter(|e| !e.trim().is_empty())
+                    {
+                        Some(email) => email,
+                        None => sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
+                            .bind(session_user_id)
+                            .fetch_optional(&state.pool)
+                            .await
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default(),
+                    };
                     crate::notify::dispatch(
                         &state,
                         "identity_link",
-                        Some(user_id),
-                        Some(user_id),
-                        crate::notify::events::identity_linked(
-                            profile.email.as_deref().unwrap_or(""),
-                            &provider_code,
-                        ),
+                        Some(session_user_id),
+                        Some(session_user_id),
+                        crate::notify::events::identity_linked(&display_email, &provider_code),
                     )
                     .await;
+                    session_user_id
+                } else {
+                    // 1) Trusted email matches an existing active user → link.
+                    // 2) Else JIT-create a member when enabled + trusted email.
+                    // 3) Else stash pending link for a later local password login.
+                    //
+                    // "Trusted" is the provider row's decision (`email_trust`),
+                    // resolved against what the adapter reported — not the raw
+                    // adapter flag.
+                    let email_verified = super::provider::effective_email_verified(
+                        &loaded.cfg.email_trust,
+                        profile.email_verified,
+                        has_email,
+                    );
+                    let auto: Option<uuid::Uuid> = match (&profile.email, email_verified) {
+                        (Some(email), true) => sqlx::query_scalar(
+                            "SELECT id FROM users WHERE lower(email) = $1 AND status = 'active'",
+                        )
+                        .bind(email.to_lowercase())
+                        .fetch_optional(&state.pool)
+                        .await
+                        .map_err(AppError::from)?,
+                        _ => None,
+                    };
+                    let global_jit = super::admin::sso_jit_provision_enabled(
+                        &state.pool,
+                        state.config.sso_jit_provision,
+                    )
+                    .await?;
+                    let jit_enabled =
+                        super::provider::effective_jit(&loaded.cfg.jit_mode, global_jit);
+                    let user_id = if let Some(uid) = auto {
+                        uid
+                    } else if jit_enabled && email_verified && has_email {
+                        super::link::jit_create_user(
+                            &state,
+                            &provider_code,
+                            &profile,
+                            email_verified,
+                            ip.as_deref(),
+                        )
+                        .await?
+                    } else {
+                        tracing::info!(
+                            provider = %provider_code,
+                            has_email = profile.email.is_some(),
+                            email_verified = email_verified,
+                            jit = jit_enabled,
+                            "sso auto-link/jit skipped; stashing pending link"
+                        );
+                        let jar =
+                            super::link::stash_pending_link(&state, jar, &provider_code, &profile)
+                                .await;
+                        return Ok(sso_fail_redirect(
+                            &state,
+                            jar,
+                            &provider_code,
+                            "no_matching_account",
+                            ip,
+                            user_agent,
+                            return_to.as_deref(),
+                        )
+                        .await);
+                    };
+                    sqlx::query(
+                        "INSERT INTO user_identities \
+                         (id, user_id, provider_code, subject, email, raw, last_login_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, NOW()) \
+                     ON CONFLICT (provider_code, subject) DO NOTHING",
+                    )
+                    .bind(uuid::Uuid::new_v4())
+                    .bind(user_id)
+                    .bind(&provider_code)
+                    .bind(&profile.subject)
+                    .bind(profile.email.as_deref())
+                    .bind(&profile.raw)
+                    .execute(&state.pool)
+                    .await
+                    .map_err(AppError::from)?;
+                    // Auto-link attached a new identity to a pre-existing account:
+                    // exactly the event the owner must hear about, whether the
+                    // match was their own doing or someone else's claim on their
+                    // address. JIT-created accounts skip this - the identity IS the
+                    // account's first login, performed by its owner.
+                    if auto.is_some() {
+                        crate::notify::dispatch(
+                            &state,
+                            "identity_link",
+                            Some(user_id),
+                            Some(user_id),
+                            crate::notify::events::identity_linked(
+                                profile.email.as_deref().unwrap_or(""),
+                                &provider_code,
+                            ),
+                        )
+                        .await;
+                    }
+                    user_id
                 }
-                user_id
             }
         }
     };
