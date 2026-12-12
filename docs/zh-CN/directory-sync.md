@@ -957,6 +957,10 @@ LDAP 的组在真实同步里是从**组侧**搜索得到（`fetch_group_members
   "检查 app_id 与已存 secret" 的形式呈现在源上，而不是裸的 fetch 失败。
 - **Probe** 返回平台的原始成员记录（真实邮箱与合成判定并列、平台拼写的部门 id），
   带 `email_source` 标记。
+- **冲突**与其他 pull 类型走同一决策页：新的平台 id 撞上现有账号的用户名或邮箱时，
+  记一条冲突（`directory.conflict.opened`）而不是直接收编账号，由管理员以
+  link / separate / keep-username / ignore 处置。有未决决策的成员被挂起
+  （`disable_held`，不停用），防批量误停用熔断照常生效。
 
 ---
 

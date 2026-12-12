@@ -1433,6 +1433,12 @@ vendor adapters:
 - **The probe** returns the platform's raw member record (real email beside
   the synthesized decision, department ids as the platform spells them) with
   an `email_source` marker.
+- **Conflicts** flow through the same decision page as every other pull kind:
+  a new platform id matching an existing account's username or email opens a
+  conflict (`directory.conflict.opened`) instead of adopting the account, and
+  the admin resolves it as link / separate / keep-username / ignore. A member
+  with a pending decision is held (`disable_held`, not disabled), and the
+  mass-disable breaker applies unchanged.
 
 ---
 
