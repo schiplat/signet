@@ -290,7 +290,7 @@ function endpointLabel(s: DirectorySource): string {
 
 /** The platform's own name for an org kind. */
 function orgKindLabel(kind: string): string {
-  return { dingtalk: "钉钉", wecom: "企业微信", feishu: "飞书" }[kind] ?? kind;
+  return { dingtalk: "DingTalk", wecom: "WeCom", feishu: "Feishu" }[kind] ?? kind;
 }
 
 const isOrgKind = computed(() =>
@@ -681,14 +681,14 @@ function validate(): string {
 
   if (isOrgKind.value) {
     if (!f.org.app_id.trim()) {
-      return orgKindLabel(f.kind) + " 的 app_id 必填";
+      return `The app ID is required for ${orgKindLabel(f.kind)}`;
     }
     const domain = f.org.email_domain.trim().replace(/^@/, "");
     if (!/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(domain)) {
-      return "email_domain 必须是一个域名（如 corp.example.com），用于为无邮箱成员合成登录锚点";
+      return "The email domain must be a domain (e.g. corp.example.com) — members without an address anchor at user-id@domain";
     }
     if (!editing.value && !f.credential.trim()) {
-      return "app_secret 必填";
+      return "The app secret is required";
     }
     if (f.interval_minutes.trim() && Number(f.interval_minutes) < 1) {
       return "The interval must be at least 1 minute (leave it blank for manual only)";
@@ -1281,9 +1281,9 @@ function relativeTime(iso: string | null): string {
                   <option value="ldap">LDAP (LDAPS)</option>
                   <option value="http_json">HTTP JSON API</option>
                   <optgroup label="Org platforms">
-                    <option value="dingtalk">钉钉 (DingTalk)</option>
-                    <option value="wecom">企业微信 (WeCom)</option>
-                    <option value="feishu">飞书 (Feishu)</option>
+                    <option value="dingtalk">DingTalk</option>
+                    <option value="wecom">WeCom</option>
+                    <option value="feishu">Feishu</option>
                   </optgroup>
                 </select>
                 <p class="type-meta mt-1 text-[11px]">Cannot be changed later.</p>
@@ -1508,7 +1508,7 @@ function relativeTime(iso: string | null): string {
               </p>
               <div>
                 <label class="type-label mb-1.5 block" for="ds-org-credential">
-                  App secret <span v-if="editing" class="font-normal">(留空保持不变)</span>
+                  App secret <span v-if="editing" class="font-normal">(leave blank to keep current)</span>
                 </label>
                 <input
                   id="ds-org-credential"

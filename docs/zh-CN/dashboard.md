@@ -1,186 +1,1618 @@
-# Signet Dashboard（管理台）
+<script setup lang="ts">
+import {
+  AlertTriangle,
+  ArrowRightLeft,
+  CheckCircle2,
+  Clock,
+  History,
+  Plus,
+  Power,
+  PowerOff,
+  Copy,
+  Check,
+  Globe,
+  KeyRound,
+  RefreshCw,
+  ServerCog,
+  Trash2,
+  X,
+  XCircle,
+} from "@lucide/vue";
+import { computed, onMounted, ref } from "vue";
+import PageHeader from "@/components/ui/PageHeader.vue";
+import RowActionsMenu, { type RowActionItem } from "@/components/ui/RowActionsMenu.vue";
+import UiButton from "@/components/ui/UiButton.vue";
+import ConflictsPanel from "@/components/directory/ConflictsPanel.vue";
+import { useDialog } from "@/composables/useDialog";
+import MappingPanel from "@/components/directory/MappingPanel.vue";
+import { joinList, mappingKeys, splitList, withListValues } from "@/lib/directoryMapping";
+import {
+  createDirectorySource,
+  deleteDirectorySource,
+  listDirectoryRuns,
+  listDirectorySources,
+  setDirectorySourceEnabled,
+  testDirectoryConnection,
+  triggerDirectorySync,
+  updateDirectorySource,
+  fetchIntegrations,
+  generateScimToken,
+  revokeScimToken,
+  type Integrations,
+  type DirectoryRun,
+  type DirectorySource,
+  type DirectorySourceBody,
+  type DirectorySourceKind,
+  type HttpJsonSourceConfig,
+  type HttpJsonAuth,
+  type HttpJsonPagination,
+  type LdapSourceConfig,
+  type OrgSourceConfig,
+} from "@/lib/api";
+import { confirm } from "@/lib/confirm";
 
-> [English](../dashboard.md) · 简体中文
+const loading = ref(true);
+const error = ref("");
+const sources = ref<DirectorySource[]>([]);
+/** Per-source in-flight action, so one row's button spinner doesn't disable others. */
+const busyCode = ref<string | null>(null);
 
-Vue 3 + Vite + Tailwind CSS v4，构建产物嵌入 Rust（`rust-embed`）。  
-开发：`dashboard/` 下 `pnpm dev`（代理 `/api` → `:8443`）。
+// --- Run history panel ---
+const historyFor = ref<DirectorySource | null>(null);
+const runs = ref<DirectoryRun[]>([]);
+const runsLoading = ref(false);
 
-相关：[api-v1.md](./api-v1.md) · [mfa.md](./mfa.md) · [client-integration.md](./client-integration.md)
+// --- SCIM push (inbound provisioning) -------------------------------------
+//
+// The other half of "how do users get in": a pull source runs on a schedule,
+// a SCIM client (Okta / Entra / an HR system) pushes. Same page, because the
+// operator's question is one question; different card, because the mechanism,
+// the bookkeeping (`scim_managed` vs `directory_entries`) and the failure
+// semantics are its own.
+const scim = ref<Integrations["scim"] | null>(null);
+const scimWorking = ref(false);
+const scimErr = ref("");
+const scimToken = ref("");
+const showScimToken = ref(false);
+const scimCopied = ref(false);
+const scimPanel = ref<HTMLElement | null>(null);
+const a11yScim = useDialog(scimPanel, showScimToken);
 
----
+async function loadScim() {
+  try {
+    scim.value = (await fetchIntegrations()).scim;
+  } catch {
+    /* the card shows "unknown" rather than failing the page */
+  }
+}
 
-## 1. 角色与导航
+async function onGenerateScimToken() {
+  scimErr.value = "";
+  scimWorking.value = true;
+  try {
+    const { token } = await generateScimToken();
+    scimToken.value = token;
+    showScimToken.value = true;
+    await loadScim();
+  } catch (e) {
+    scimErr.value = e instanceof Error ? e.message : "Failed to generate token";
+  } finally {
+    scimWorking.value = false;
+  }
+}
 
-侧边栏将 staff 区域分组：**Access**（Directory）、**Identity**（Applications / Providers / Devices / Consents）、**Observability**（Audit logs、Webhooks）与 **System**（My apps、My security、Settings、Directory sync）。
+async function onRevokeScimToken() {
+  scimErr.value = "";
+  scimWorking.value = true;
+  try {
+    await revokeScimToken();
+    await loadScim();
+  } catch (e) {
+    scimErr.value = e instanceof Error ? e.message : "Failed to revoke token";
+  } finally {
+    scimWorking.value = false;
+  }
+}
 
-| 角色 | 可见区域 |
-|------|----------|
-| `admin` | 全部，包括 admin 专属页：Providers、Settings、Webhooks、Directory sync |
-| `manager` | Overview、Directory、Applications、Devices、Consents、Audit logs（无 admin 专属页；审计不含删除类） |
-| `member` | My apps、My security；账户菜单（资料 / 密码 / 2FA / 会话） |
+async function copyScimToken() {
+  const text = scimToken.value;
+  if (!text) return;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      scimCopied.value = true;
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      scimCopied.value = document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+  } catch {
+    scimCopied.value = false;
+  }
+  window.setTimeout(() => {
+    scimCopied.value = false;
+  }, 2000);
+}
 
-`Activity` 对所有角色可见（`/activity`）：非 staff 登录后默认落到该页，展示个人安全摘要 + 当前用户自己的登录与账号/安全操作记录。
+// --- Create/edit modal ---
+const showModal = ref(false);
+const saving = ref(false);
+/** In-flight flag for the pre-save connection test. */
+const testing = ref(false);
+const testResult = ref<{ ok: boolean; text: string } | null>(null);
 
-路由守卫：`meta.staff` / `meta.admin`。
+/*
+ * The source editor shares the dashboard dialog behaviour: scroll lock, focus
+ * in/out, Tab containment; Escape mirrors the backdrop's in-flight guard.
+ */
+const panelEl = ref<HTMLElement | null>(null);
+const a11y = useDialog(panelEl, showModal);
+const formErr = ref("");
+const editing = ref<string | null>(null); // source code being edited; null = create
 
----
+/**
+ * The form's config keeps the optional attributes as plain strings (a blank
+ * input is `""`, not absent) and `buildBody` strips them before sending: the
+ * server's `LdapConfig` uses `deny_unknown_fields` and rejects an empty
+ * `group_base_dn`, so an omitted-but-sent empty string is a hard error rather
+ * than a default.
+ */
+type ConfigForm = Omit<
+  LdapSourceConfig,
+  | "display_name_attribute"
+  | "group_base_dn"
+  | "email_domains"
+  | "department_attribute"
+  | "department_values"
+> & {
+  display_name_attribute: string;
+  group_base_dn: string;
+  /**
+   * The §7 scope. The two lists are held as one string each — a blank input is
+   * `""`, not `[]` — and `buildBody` splits them into the arrays the server
+   * expects. Keeping the shape uniform is what lets the mapping table read and
+   * write every key the same way.
+   */
+  email_domains: string;
+  department_attribute: string;
+  department_values: string;
+};
 
-## 2. 页面能力
+const LDAP_DEFAULTS: ConfigForm = {
+  url: "",
+  bind_dn: "",
+  base_dn: "",
+  user_filter: "(&(objectClass=person)(mail=*))",
+  email_domains: "",
+  department_attribute: "",
+  department_values: "",
+  username_attribute: "uid",
+  email_attribute: "mail",
+  display_name_attribute: "displayName",
+  external_id_attribute: "entryUUID",
+  group_base_dn: "",
+  group_filter: "(objectClass=groupOfNames)",
+  group_member_attribute: "member",
+  group_name_attribute: "cn",
+  page_size: 500,
+};
 
-### Activity（通用）
+/**
+ * The HTTP JSON form, all-strings for the same reason as `ConfigForm`: a blank
+ * input is `""` and `buildBody` decides whether that means "omit" or "keep".
+ */
+type HttpForm = {
+  url: string;
+  auth: "none" | "bearer" | "basic";
+  basic_username: string;
+  users_path: string;
+  external_id_path: string;
+  email_path: string;
+  email_domains: string;
+  department_path: string;
+  department_values: string;
+  username_path: string;
+  display_name_path: string;
+  groups_path: string;
+  pagination: "none" | "page" | "cursor";
+  page_param: string;
+  page_size_param: string;
+  page_size: number;
+  cursor_param: string;
+  cursor_next_path: string;
+  max_pages: number;
+};
 
-- 顶部**个人安全摘要卡**：上次登录（时间 + 浏览器/系统）、活跃会话数、2FA 状态 + passkey 数量、已授权应用数
-- 下方为当前用户自己的登录与账号/安全操作记录（`GET /api/v1/me/activity`，按 `actor_user_id` 过滤，所有角色可用，响应含 `summary`）
-- 分页浏览，含 IP / 浏览器 / 系统与时间；空状态给出提示
-- 定位为「个人视角」，与 Overview 的「全局运营视角」区分
-- 下方为**安全告警邮件**：账户侧告警是本人的偏好（`GET/PATCH /api/v1/me/alerts`），常用项直出、其余在 **Advanced** 下。实例总开关与管理侧告警不在此处编辑；任一因素导致不投递时该分区会说明
+const HTTP_DEFAULTS: HttpForm = {
+  url: "",
+  auth: "bearer",
+  basic_username: "",
+  users_path: "data.users",
+  external_id_path: "id",
+  email_path: "email",
+  email_domains: "",
+  department_path: "",
+  department_values: "",
+  username_path: "",
+  display_name_path: "",
+  groups_path: "",
+  pagination: "none",
+  page_param: "page",
+  page_size_param: "page_size",
+  page_size: 200,
+  cursor_param: "cursor",
+  cursor_next_path: "next",
+  max_pages: 10,
+};
 
-### 注册（公开，`/signup`）
+const form = ref<{
+  kind: DirectorySourceKind;
+  code: string;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  sync_groups: boolean;
+  interval_minutes: string;
+  credential: string;
+  ca_cert_pem: string;
+  config: ConfigForm;
+  http: HttpForm;
+  org: OrgSourceConfig;
+}>({
+  kind: "ldap",
+  code: "",
+  name: "",
+  enabled: false,
+  priority: 100,
+  sync_groups: true,
+  /** Empty string = manual only, which is what a first cautious rollout wants. */
+  interval_minutes: "",
+  credential: "",
+  ca_cert_pem: "",
+  config: { ...LDAP_DEFAULTS },
+  http: { ...HTTP_DEFAULTS },
+  org: { app_id: "", email_domain: "" },
+});
 
-无需登录即可访问，但只有 **Settings → Public sign-up** 已开启且 SMTP / CAPTCHA 都已配置时才显示表单；否则页面提示注册未开放并返回登录，登录页也不会显示 **Create account**。
+/** One-line summary of a config, for the list row. */
+function endpointLabel(s: DirectorySource): string {
+  if ("app_id" in (s.config ?? {})) {
+    const c = s.config as unknown as OrgSourceConfig;
+    return `${orgKindLabel(s.kind)} · app_id ${c.app_id} · @${c.email_domain}`;
+  }
+  return s.config?.url ?? "—";
+}
 
-- 表单包含可选显示名、邮箱、密码 + 确认密码与 CAPTCHA。提交后统一进入“请查收邮件”，不暴露邮箱是否已注册。
-- 邮件链接打开 `/signup/confirm#token=…`（token 放在 fragment，浏览器不会发给服务端，也不会进访问日志），页面需要点击 **Activate account** 才真正建号（避免邮件扫描器预取链接直接消费 token）。激活后回到 `/login?signup=verified`，仍需用刚设置的密码登录。
-- 新账号是普通 `member`、无分组；过期/已用链接提供 **Start over**，已注册地址引导回登录。
+/** The platform's own name for an org kind. */
+function orgKindLabel(kind: string): string {
+  return { dingtalk: "DingTalk", wecom: "WeCom", feishu: "Feishu" }[kind] ?? kind;
+}
 
-### My apps（通用，`/my-apps`）
+const isOrgKind = computed(() =>
+  ["dingtalk", "wecom", "feishu"].includes(form.value.kind),
+);
 
-GitHub「Developer settings」式自助注册：**任何登录用户**都可申请 OAuth 客户端并成为其 owner，无需管理员审批。
+function scheduleLabel(s: DirectorySource): string {
+  return s.interval_minutes ? `every ${s.interval_minutes}m` : "manual only";
+}
 
-- **Register an application**：填应用名（必填，展示在 consent 页）+ 回调地址（必填，http(s)、无 fragment）+ 可选 scopes（缺省 `openid profile email`）；提交即得 `client_id`，`client_secret` 只展示一次（附 `.env` / `config.toml` 对接片段）
-- 默认形态与 RFC 7591 动态注册一致：`authorization_code` + `refresh_token`、PKCE、无 IP 白名单
-- Owner 可自助：**Edit**（改名称 / 回调地址，行内按钮）、**Rotate**（轮换 secret，旧 secret 立即失效）、**Delete**（连带删除该 client 的授权记录与 token）——后两者在行尾 `⋮` 菜单
-- 只能看到并操作自己创建的 client；管理员仍在 **Clients** 页全局管理（可看到 **Name** 与 **Owner** 列）
-- 后端：`/api/v1/me/clients*`，审计沿用 `client.create / client.update / client.rotate_secret / client.delete`，`detail.via="self_service"`
+function openCreate() {
+  editing.value = null;
+  form.value = {
+    kind: "ldap",
+    code: "",
+    name: "",
+    enabled: false,
+    priority: 100,
+    sync_groups: true,
+    interval_minutes: "",
+    credential: "",
+    ca_cert_pem: "",
+    config: { ...LDAP_DEFAULTS },
+    http: { ...HTTP_DEFAULTS },
+    org: { app_id: "", email_domain: "" },
+  };
+  formErr.value = "";
+  testResult.value = null;
+  showModal.value = true;
+}
 
-### Overview
+function openEdit(s: DirectorySource) {
+  editing.value = s.code;
+  const base = {
+    code: s.code,
+    name: s.name,
+    enabled: s.enabled,
+    priority: s.priority,
+    sync_groups: s.sync_groups,
+    interval_minutes: s.interval_minutes === null ? "" : String(s.interval_minutes),
+    // Left blank on purpose: the server never returns the stored secret, so
+    // prefilling it is impossible and echoing an empty string would clear it
+    // (the API treats "" as "delete"). Blank = keep.
+    credential: "",
+    ca_cert_pem: "",
+  };
+  if (["dingtalk", "wecom", "feishu"].includes(s.kind)) {
+    const c = (s.config ?? {}) as OrgSourceConfig;
+    form.value = {
+      ...base,
+      kind: s.kind,
+      config: { ...LDAP_DEFAULTS },
+      http: { ...HTTP_DEFAULTS },
+      org: {
+        app_id: c.app_id ?? "",
+        email_domain: c.email_domain ?? "",
+      },
+    };
+    formErr.value = "";
+    testResult.value = null;
+    showModal.value = true;
+    return;
+  }
+  if (s.kind === "http_json") {
+    const c = (s.config ?? {}) as HttpJsonSourceConfig;
+    const auth = c.auth ?? "none";
+    form.value = {
+      ...base,
+      kind: "http_json",
+      config: { ...LDAP_DEFAULTS },
+      http: {
+        ...HTTP_DEFAULTS,
+        url: c.url ?? "",
+        // The stored auth is a tagged union; flattening it into the three form
+        // fields (mode + username) is what keeps the template simple.
+        auth: typeof auth === "string" ? (auth as "none" | "bearer") : "basic",
+        basic_username: typeof auth === "object" ? (auth.basic?.username ?? "") : "",
+        users_path: c.users_path ?? "",
+        external_id_path: c.external_id_path ?? "",
+        email_path: c.email_path ?? "",
+        // The scope's lists are arrays in the config and one string each in the
+        // form.
+        email_domains: joinList(c.email_domains),
+        department_path: c.department_path ?? "",
+        department_values: joinList(c.department_values),
+        username_path: c.username_path ?? "",
+        display_name_path: c.display_name_path ?? "",
+        groups_path: c.groups_path ?? "",
+        ...paginationToForm(c.pagination),
+      },
+    };
+    formErr.value = "";
+    testResult.value = null;
+    showModal.value = true;
+    return;
+  }
+  form.value = {
+    ...base,
+    kind: "ldap",
+    http: { ...HTTP_DEFAULTS },
+    config: {
+      ...LDAP_DEFAULTS,
+      ...(s.config as LdapSourceConfig),
+      // An absent optional attribute becomes a blank input, not `undefined`, so
+      // the form's type stays simple and `buildBody` decides what to omit.
+      display_name_attribute: (s.config as LdapSourceConfig).display_name_attribute ?? "",
+      group_base_dn: (s.config as LdapSourceConfig).group_base_dn ?? "",
+      email_domains: joinList((s.config as LdapSourceConfig).email_domains),
+      department_attribute: (s.config as LdapSourceConfig).department_attribute ?? "",
+      department_values: joinList((s.config as LdapSourceConfig).department_values),
+    },
+  };
+  formErr.value = "";
+  testResult.value = null;
+  showModal.value = true;
+}
 
-- **Get started 引导（admin 首次登录默认展示，醒目卡片）**：5 项**带校验**的检查 —— 管理员账号、Issuer（是否为默认值 / 是否与当前访问 origin 一致 / 非 localhost 是否用了 https）、邮件中继（host 与 From 是否齐全，而不只是"已配置"）、首个应用（至少一个启用且 redirect URI 合法）、以及建议性的**第二管理员**（`/setup` 每个实例只开放一次，第二个管理员是第一个丢失时的恢复路径）。状态分为 **Done / Needs attention / To do**，分段进度条 + 警告计数；支持 **Re-check** 重新读取服务端状态（面板只读，不修改任何配置）。**必填项（Issuer、首个应用；管理员账号隐含完成）未通过前禁止 Dismiss**（X 与按钮均禁用，并提示原因）；SMTP 与第二管理员为建议项，不阻塞关闭。关闭后通过页头 `Setup guide · n/5` 重新打开
-- 用户 / 角色 / 客户端汇总（全局统计卡）
-- **应用筛选器**：右上角可选全部应用 / 某个接入应用 / `Signet (direct)`（无应用归属的直登）；选中后登录合计、趋势图、最近登录与下方分布图均切换为该应用视角
-- **登录趋势**：近 30 日一张图叠加 **当日 / 7 日滚动 / 30 日滚动** 登录次数；右上角仍显示当前 24h·7d·30d 合计
-- **Logins by app**：近 30 天各应用登录次数对比图（Top 10 横向条形；`(direct)` 归并展示）
-- **Browsers / OS**：近 30 天登录事件的浏览器与操作系统分布图
-- **Security posture（安全摘要）**：实时计数（近 7 天失败登录、锁定中的账号、MFA 覆盖 / 活跃用户、未过期会话）与解释它们的策略开关（全局 MFA、口令有效期、CAPTCHA、审计链覆盖行数）——运营方与测评人员一眼可读的安全态势快照；链的校验器仍是 `signet audit verify`。每个瓦片可点开查看背后的行；面板最多 200 行并显示真实总数（「Showing 200 of 12,400」），并给出通往对应列表页的链接（失败登录 → Audit logs，action 过滤随 `?action=` 带入；锁定 / 未绑 MFA / 会话 → Directory），由列表页负责过滤、分页与导出
-- 登录明细统一在 **Audit logs** 查看（Overview 不内嵌最近登录列表，避免与 Audit logs / Activity 重复）
+/** Flattens the stored pagination union into the form's select + fields. */
+function paginationToForm(p: HttpJsonPagination | undefined): Partial<HttpForm> {
+  if (!p) return { pagination: "none" };
+  if (p.mode === "page") {
+    return {
+      pagination: "page",
+      page_param: p.param,
+      page_size_param: p.size_param ?? "page_size",
+      page_size: p.size ?? 200,
+      max_pages: p.max_pages,
+    };
+  }
+  if (p.mode === "cursor") {
+    return {
+      pagination: "cursor",
+      cursor_param: p.param,
+      cursor_next_path: p.next_path,
+      max_pages: p.max_pages,
+    };
+  }
+  return { pagination: "none" };
+}
 
-### Directory（staff）
+/** The reverse of `paginationToForm`, omitting the fields of other modes. */
+function paginationBody(h: HttpForm): HttpJsonPagination {
+  if (h.pagination === "page") {
+    return {
+      mode: "page",
+      param: h.page_param.trim(),
+      size_param: h.page_size_param.trim() || "page_size",
+      size: Number(h.page_size),
+      max_pages: Number(h.max_pages),
+    };
+  }
+  if (h.pagination === "cursor") {
+    return {
+      mode: "cursor",
+      param: h.cursor_param.trim(),
+      next_path: h.cursor_next_path.trim(),
+      max_pages: Number(h.max_pages),
+    };
+  }
+  return { mode: "none" };
+}
 
-Users 与组织树合并为一页（`/directory`），左侧组织、右侧当前节点的用户表：
+/** Builds the `auth` union from the form's mode + username. */
+function authBody(h: HttpForm): HttpJsonAuth {
+  if (h.auth === "bearer") return "bearer";
+  if (h.auth === "basic") return { basic: { username: h.basic_username.trim() } };
+  return "none";
+}
 
-- **左侧树**：`All users` / `Ungrouped` 两个虚拟节点 + 部门/组树（`kind = department | group`，来源徽章与直接成员数）；顶部 `+` 新建组/部门，支持改名、移动（拒环）、删除（仅 admin，子节点上移）
-- **右侧完整用户表**：沿用原有 Users 能力 —— 搜索、排序、分页、Import JSON / Export CSV（均带当前组过滤）、New User（默认加入当前选中组）、批量 Freeze、行操作 Edit / Freeze·Unfreeze / Reset 2FA / Delete；选中本地组时行菜单额外提供 **Remove from this group**。每行带三个实时计数：
-  - **Apps**：点击查看该用户可登录的平台（每条授权一行，含平台启用状态、scopes、授权时间），管理员可逐平台 **Revoke**——撤销授权并吊销该平台持有的此用户 refresh token，平台随即无法再代表其行动
-  - **Sessions**：该账号当前活跃会话数；点击打开会话面板——每台设备一行，含平台（与审计行同源解析）、登录时间、最近活跃时间与 Client IP，可对单台设备 **Sign out**（自助语义：该设备需重新登录，不触发 RP back-channel logout——单踢一台不是账号级登出）；底部 **Revoke all sessions** 为账号级操作（RP 全部收到登出通知、令牌一并失效）
-  - **SSO**：已绑定的第三方身份；点击徽章打开身份面板，管理员可 **Unlink** 解绑（与自助解绑同一条「至少保留一种登录方式」守卫，且账号方必收解绑告警）
-- **过滤**：选中组/部门只显示其直接成员；有子节点时出现 **Include sub-groups** 开关，开启后递归包含后代（仅影响列表，不改变 OIDC claim）
-- **来源归属**：`scim` / `directory` 节点可移动，但名称、成员与删除归来源；选中时提供 **Add members**（仅 local）
-- 用户字段与操作细节：MFA / SSO 列、实时查重、Edit 角色/状态/Require MFA/Groups/Phone/密码等；Phone 仍可新建/编辑并出现在 CSV 导出中，但列表不再单列展示；`/users`、`/groups` 重定向到 `/directory`
+/**
+ * The mapping table's view of the form.
+ *
+ * The panel edits a flat bag of mapping keys, while the form keeps the config
+ * split by kind (`config` for LDAP, `http` for HTTP JSON). Bridging here rather
+ * than in the panel means the panel never has to know which kind stores what.
+ *
+ * Reads come straight from the live form, so the rows and the preview both track
+ * what is on screen as it is typed. This used to be routed through `buildBody`
+ * because the preview endpoint parsed the config strictly and rejected a blank
+ * optional path — which meant the preview only worked once the *connection*
+ * settings above were complete. The endpoint now reads just the mapping keys and
+ * treats a blank one as "not set yet", so the indirection no longer buys
+ * anything, and going through the save builder would only make the preview lag
+ * the form.
+ *
+ * Writes merge back into the form, so a key holding `""` stays a key rather than
+ * being dropped.
+ */
+const mappingValue = computed<Record<string, unknown>>(() => {
+  const source = (form.value.kind === "http_json" ? form.value.http : form.value.config) as
+    | unknown as Record<string, unknown>
+    | undefined;
+  const out: Record<string, unknown> = {};
+  for (const key of mappingKeys(form.value.kind)) out[key] = source?.[key] ?? "";
+  return out;
+});
 
-### Identity（staff；Providers 仅 admin）
+/**
+ * The config the preview is run against: the live form values for the current
+ * kind, as the modal currently holds them.
+ *
+ * Not `buildBody()`: that is the *save* payload, and routing the preview through
+ * it would make the preview lag the form — it trims values and decides which
+ * optional keys to omit. The endpoint reads only the mapping keys and treats a
+ * blank one as "not set yet", so it does not need the trimming.
+ *
+ * The connection keys (`url`, `bind_dn`, `page_size`, …) ride along so the
+ * payload has the shape a save would carry; the endpoint ignores them, since it
+ * never opens a connection. Secrets are not exposed by this: the service-account
+ * password and the bearer token live in `form.credential`, outside the config
+ * object read here.
+ */
+const previewInput = computed<Record<string, unknown>>(() => {
+  const source = (form.value.kind === "http_json" ? form.value.http : form.value.config) as
+    | unknown as Record<string, unknown>
+    | undefined;
+  // The list inputs are strings in the form (so every key reads and writes the
+  // same way), but the server's scope fields are arrays — sending a string where
+  // a `Vec<String>` is expected is a hard 400, not a defaulted value.
+  return withListValues(form.value.kind, { ...source });
+});
 
-登录参与方，一页一事：
+function applyMapping(value: Record<string, unknown>) {
+  if (form.value.kind === "http_json") {
+    form.value.http = { ...form.value.http, ...value };
+    return;
+  }
+  form.value.config = { ...form.value.config, ...value };
+}
 
-- **Applications**（`/clients`）——原 Clients 页（OAuth 客户端注册与管理）
-- **Providers**（`/providers`，admin）——用户用于登录的上游身份提供方：新增 / 编辑 / 删除 / 启用停用 GitHub / Google / 飞书 / WeChat 开放平台 / 通用 OIDC，一个 provider 一行——provider（图标、名称、code、关闭时带 `Disabled` chip）、**Reachability**（真实状态，见下）、类型（OIDC 附 issuer）、绑定账号数，行内 **Test** 按钮加动作菜单，已启用的排前面。Callback URL 属于配置期产物：页面只在顶部展示一次**共享 URL pattern**，每个 provider 的确切地址在其编辑弹框内（编辑时 secret 留空表示「保持不变」，secret 永不回显）。**Test** 对已保存配置发起真实请求——固定端点类型拉其 authorize 地址，OIDC 实时跑 discovery——走与登录相同的出站策略，结果落库，Reachability 显示最近一次结论及时间（绿 `Reachable`、红 `Failed` 附错误、灰 `Not checked`）；客户端凭据不做校验（没有上游提供这种端点）。弹框按操作顺序组织：类型与名称（名称与 code 由类型自动建议，手改后不再覆盖）、凭据（附各类型控制台指引）、可直接复制回 provider 控制台的**确切回调地址**；通用 OIDC 额外提供 **Check** 按钮实时拉取 discovery 文档（不走缓存）并展示读到的端点——issuer 写错在这里暴露，而不是第一次登录时。本页只管**登录**；把人从目录同步进来在 **Directory sync** 配置
-- **Devices**（`/devices`）——全实例的设备授权流程记录，可对 pending / approved 的授权 **Revoke**（approved 授权对应的 refresh token 一并吊销）；用户侧的批准页仍是 `/device`
-- **Consents**（`/consents`）——全实例的账号→应用授权总表（含 scopes），支持搜索，可逐条 **Withdraw**
+function buildBody(): DirectorySourceBody {
+  const f = form.value;
+  const interval = f.interval_minutes.trim();
 
-### Clients
+  if (f.kind === "http_json") {
+    const h = f.http;
+    const config: HttpJsonSourceConfig = {
+      url: h.url.trim(),
+      method: "GET",
+      auth: authBody(h),
+      users_path: h.users_path.trim(),
+      external_id_path: h.external_id_path.trim(),
+      email_path: h.email_path.trim(),
+    };
+    // Optional paths must be absent, not blank: the server's config uses
+    // `deny_unknown_fields` and rejects an empty optional path, so sending `""`
+    // where the field should be omitted is a hard 400.
+    if (h.username_path.trim()) config.username_path = h.username_path.trim();
+    if (h.display_name_path.trim()) config.display_name_path = h.display_name_path.trim();
+    if (h.groups_path.trim()) config.groups_path = h.groups_path.trim();
+    // §7 scope. An empty list is meaningful (it means "no scoping") and is sent
+    // as `[]`; a blank department path is not, and is omitted.
+    config.email_domains = splitList(h.email_domains);
+    config.department_values = splitList(h.department_values);
+    if (h.department_path.trim()) config.department_path = h.department_path.trim();
+    config.pagination = paginationBody(h);
+    return {
+      code: f.code.trim(),
+      name: f.name.trim(),
+      kind: "http_json",
+      enabled: f.enabled,
+      priority: Number(f.priority),
+      config,
+      // `auth: none` genuinely has no secret, so clearing it is the honest
+      // thing to send; every other scheme requires one.
+      credential: f.credential.trim()
+        ? f.credential.trim()
+        : editing.value && !needsCredential()
+          ? ""
+          : editing.value
+            ? undefined
+            : "",
+      ca_cert_pem: undefined,
+      sync_groups: f.sync_groups,
+      interval_minutes: interval ? Number(interval) : null,
+    };
+  }
 
-路由保持 `/clients`，即 Identity → Applications 页。
+  if (isOrgKind.value) {
+    return {
+      code: f.code.trim(),
+      name: f.name.trim(),
+      kind: f.kind,
+      enabled: f.enabled,
+      priority: Number(f.priority),
+      config: {
+        app_id: f.org.app_id.trim(),
+        email_domain: f.org.email_domain.trim().replace(/^@/, "").toLowerCase(),
+      },
+      credential: f.credential.trim(),
+      ca_cert_pem: undefined,
+      sync_groups: f.sync_groups,
+      interval_minutes: interval ? Number(interval) : null,
+    };
+  }
 
-- **Manager 边界**：轮换密钥、启用/停用、修改 redirect 目标/grant/back-channel 登录 URI 均为管理员操作——manager 看到这些字段为只读，行菜单里也没有这些项。名称、scopes、IP 白名单仍可由 manager 编辑
-- 注册 / Edit / Enable·Disable / Rotate secret；Delete 仅 admin
-- **Register Client 只保留必填**：Client ID、Redirect URIs；其余（Post-logout URIs、Scopes、IP 白名单）收进 **Advanced options** 折叠。**IP 白名单默认关闭**（与 RFC 7591 动态注册一致），需要时再开，避免试用被 CIDR 拦住
-- 行内直接展示 **Test drive**、**Edit**；**Rotate secret / Disable·Enable / Delete** 收进行尾 `⋮` 菜单（菜单渲染到 body 并跟随滚动，避免被表格 overflow 裁切）
-- Disabled 行视觉标注  
-- **Name / Owner 列**：Name 为应用显示名（旧数据为空显示 `—`）；Owner 为自助注册者邮箱（管理员创建或无主显示 `—`），Edit 弹窗内也会提示该归属人可在 My apps 页自行管理
-- **Source IP**：默认新建开启白名单；可关闭为 Unrestricted；Edit 可改 CIDR 列表
-- 授权码流程始终要求 PKCE S256（无开关）  
+  // Trim before deciding what to omit: the inputs are the only place an operator
+  // can introduce whitespace, and the server compares a blank optional attribute
+  // against absent rather than against itself.
+  const config: LdapSourceConfig = {
+    ...f.config,
+    url: f.config.url.trim(),
+    bind_dn: f.config.bind_dn.trim(),
+    base_dn: f.config.base_dn.trim(),
+    user_filter: f.config.user_filter.trim(),
+    username_attribute: f.config.username_attribute.trim(),
+    email_attribute: f.config.email_attribute.trim(),
+    external_id_attribute: f.config.external_id_attribute.trim(),
+    display_name_attribute: f.config.display_name_attribute.trim(),
+    group_base_dn: f.config.group_base_dn.trim(),
+    group_filter: f.config.group_filter.trim(),
+    group_member_attribute: f.config.group_member_attribute.trim(),
+    group_name_attribute: f.config.group_name_attribute.trim(),
+    // §7 scope: the two lists are strings in the form and arrays in the config.
+    email_domains: splitList(f.config.email_domains),
+    department_values: splitList(f.config.department_values),
+    department_attribute: f.config.department_attribute.trim(),
+  };
+  // Optional empty strings must be absent, not empty: `LdapConfig` uses
+  // `deny_unknown_fields` and rejects an empty `group_base_dn` outright, so
+  // sending `""` where the field should be omitted is a hard 400.
+  if (!config.display_name_attribute) delete config.display_name_attribute;
+  if (!config.group_base_dn) delete config.group_base_dn;
+  if (!config.department_attribute) delete config.department_attribute;
 
-### Audit logs
+  return {
+    code: f.code.trim(),
+    name: f.name.trim(),
+    kind: "ldap",
+    enabled: f.enabled,
+    priority: Number(f.priority),
+    config,
+    credential: f.credential.trim() ? f.credential.trim() : editing.value ? undefined : "",
+    ca_cert_pem: f.ca_cert_pem.trim() ? f.ca_cert_pem : undefined,
+    sync_groups: f.sync_groups,
+    interval_minutes: interval ? Number(interval) : null,
+  };
+}
 
-- 搜索（含 IP）、action / 应用（App）/ 浏览器 / OS 过滤、列排序（含 **Login IP**）  
-- 展示 actor、IP、应用（`client_id` 徽标）、浏览器/OS（**Device** 列）、action、resource  
-- **点击任意行**查看事件详情（含应用、完整 detail JSON 与 User-Agent）  
-- **Export CSV**：导出当前过滤结果的 CSV（含 `client_id` 列）  
+/** Whether the selected kind + auth scheme needs a stored secret. */
+function needsCredential(): boolean {
+  if (form.value.kind === "ldap" || isOrgKind.value) return true;
+  return form.value.http.auth !== "none";
+}
 
-### Settings（admin only）
+/**
+ * Tests the connection with the form's values exactly as typed.
+ *
+ * The config comes from `buildBody()` because that is the trim-and-omit logic a
+ * save will run — testing a config the save would refuse would be a false
+ * green. The credential is read from the form directly (not the body's
+ * tri-state), since the test only needs this attempt's value: blank on an edit
+ * means "test without one", which the server refuses for kinds that bind —
+ * the message tells the user to type it or use the probe after saving.
+ */
+async function onTestConnection() {
+  testResult.value = null;
+  const f = form.value;
+  testing.value = true;
+  try {
+    const res = await testDirectoryConnection({
+      kind: f.kind,
+      config: buildBody().config,
+      credential: f.credential.trim() || undefined,
+      ca_cert_pem: f.ca_cert_pem.trim() || undefined,
+    });
+    testResult.value = res.ok
+      ? res.matched
+        ? { ok: true, text: "Connected — the user filter matches entries." }
+        : { ok: true, text: "Connected, but the user filter matched no entries." }
+      : { ok: false, text: res.error };
+  } catch (e) {
+    testResult.value = {
+      ok: false,
+      text: e instanceof Error ? e.message : "The test could not run.",
+    };
+  } finally {
+    testing.value = false;
+  }
+}
 
-左侧子导航按 General / Access / Operations / Developer 分区，一次显示一个分区（窄屏为横向滚动标签）；当前分区记录在 `?section=`，刷新或分享链接会停留在同一分区：
+function validate(): string {
+  const f = form.value;
+  if (!/^[a-zA-Z0-9_-]+$/.test(f.code.trim())) {
+    return "Code may only contain letters, digits, - and _";
+  }
+  if (!f.name.trim()) return "Name is required";
 
-- **Server identity**：issuer（来源标注 `default` / `environment` / `saved here`）。优先级 **数据库 > `SIGNET_ISSUER` > 默认**：本页保存的值覆盖环境变量并即时生效（对端副本 30s 内收敛），首次保存后锁定，需显式 **Unlock to change**（风险确认 + 审计）才能再次修改；**Reset override** 清除保存值、回退到环境变量/默认（审计 `settings.issuer_reset`）。**每次保存前都会弹确认框**，列出影响（旧 token 失效、客户端与第三方 SSO 回调需同步更新）。输入框边输边校验——只接受绝对 http(s) origin，无 path、query、fragment 和凭据，保存值规范化（scheme/host 小写、省略默认端口），`HTTPS://SSO.Example.com` 与 `https://sso.example.com` 落库为同一字符串。允许保存 http issuer 并给出警告；**Require HTTPS**（默认关闭）将其升级为错误，并阻止 Reset 回退到 http 的环境变量/默认值。issuer 为 https 时响应携带 HSTS；Signet 自身不终结 TLS，其前置反向代理应负责重定向明文 http。同一张卡还**只读展示** **WebAuthn relying party**（RP ID / RP origin）：两者都由 issuer 派生、不可配置——WebAuthn 要求 RP origin 等于用户实际登录的 origin，单独存储的一对值会与网页可改的 issuer 漂移、且只有浏览器能发现；若 issuer 是 IP 地址则没有可用的 RP ID，此时 passkey 不可用。
-- **Branding**：**Logo 上传**（PNG/JPEG/WebP，≤256 KB，拒绝 SVG；显示于侧栏与所有登录/重置/初始化/同意页，未设置时回退为名称首字母）。替换后 URL 带版本号，立即生效无需强刷。产品名不在此配置，由部署环境决定（`SIGNET_BRAND_NAME`，默认 "Signet"）
-- **Security**：全局 **Require MFA for all users**
-- **Security alerts**：哪些**管理侧**事件发送邮件（新增管理员、issuer/中继/CAPTCHA/运行时策略、密钥轮换、删除、SCIM，以及告警开关自身）+ 实例总开关。常用项直出，其余折进 **Advanced**，折叠标题标出其中已关闭的条数。个人的账户侧告警在 My security 页，不在此处。清单来自服务端事件目录，新增事件无需改前端。未配置中继（告警只进日志）与没有其他活跃管理员（管理面告警无人可收）时给出警告
-- **Sign-in allowlist**（登录域名白名单）：登录/开户域名白名单；保存前提示是否会锁死当前管理员
-- **Public sign-up**：默认关闭。单张 **Preflight** 清单展示全部检查：**Email relay**（host、port、可解析的 From）、**CAPTCHA**（provider、site key、secret），以及空域名白名单、验证链接指向 localhost/http 等提醒；每项标注 **Ready** / **Action needed** / **Advisory**，并只给一个去往对应配置分区的链接。存在阻塞项时无法保存为开启。**Re-check** 只重新读取当前配置，不改变开关。开启只会让登录页出现 **Create account** 与注册表单，不改变域名白名单或新账号的角色
-- **SSO / federation**：**JIT provision on SSO**（首次第三方登录且已验证邮箱无本地用户时是否自动开户）
-- **CAPTCHA**：Turnstile / hCaptcha，作用于登录与密码重置
-- **Runtime policies**：会话/token 有效期、登录尝试与锁定、密码长度/历史、审计保留、全局限流；保存即生效，未保存的字段沿用环境变量
-- **Email relay (SMTP)**：主机/端口/账号/From，保存后可发送测试邮件；密码只写不回显
-- **API tokens**：admin API 机器凭据（PAT）。在此创建/吊销（或走 `/api/v1/admin/tokens`）；明文仅展示一次，库中只存哈希；列表显示属主、最近使用与过期时间
+  if (isOrgKind.value) {
+    if (!f.org.app_id.trim()) {
+      return `The app ID is required for ${orgKindLabel(f.kind)}`;
+    }
+    const domain = f.org.email_domain.trim().replace(/^@/, "");
+    if (!/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(domain)) {
+      return "The email domain must be a domain (e.g. corp.example.com) — members without an address anchor at user-id@domain";
+    }
+    if (!editing.value && !f.credential.trim()) {
+      return "The app secret is required";
+    }
+    if (f.interval_minutes.trim() && Number(f.interval_minutes) < 1) {
+      return "The interval must be at least 1 minute (leave it blank for manual only)";
+    }
+    return "";
+  }
 
-### Directory sync（admin only，`/directory-sync`）
+  if (f.kind === "http_json") {
+    const h = f.http;
+    const url = h.url.trim().toLowerCase();
+    if (!url.startsWith("https://") && !url.startsWith("http://")) {
+      return "The URL must start with http(s)://";
+    }
+    if (!h.users_path.trim()) return "Users path is required";
+    if (!h.external_id_path.trim()) return "External ID path is required";
+    if (!h.email_path.trim()) return "Email path is required";
+    if (h.auth === "basic" && !h.basic_username.trim()) {
+      return "A username is required for basic auth";
+    }
+    if (!editing.value && needsCredential() && !f.credential.trim()) {
+      return "A credential is required for this auth scheme";
+    }
+    if (h.pagination === "page") {
+      if (!h.page_param.trim()) return "The page parameter name is required";
+      if (Number(h.page_size) < 1) return "The page size must be at least 1";
+    }
+    if (h.pagination === "cursor" && !h.cursor_next_path.trim()) {
+      return "The cursor path is required (where the next cursor appears in the response)";
+    }
+    if (h.pagination !== "none" && Number(h.max_pages) < 1) {
+      return "Max pages must be at least 1";
+    }
+    if (f.interval_minutes.trim() && Number(f.interval_minutes) < 1) {
+      return "The interval must be at least 1 minute (leave it blank for manual only)";
+    }
+    return "";
+  }
 
-目录用户进入 Signet 的两条路径，同页分卡：
+  if (!f.config.url.trim().toLowerCase().startsWith("ldaps://")) {
+    return "The URL must start with ldaps:// — plaintext LDAP is refused (certificate verification is mandatory)";
+  }
+  if (!f.config.bind_dn.trim()) return "Bind DN is required";
+  if (!f.config.base_dn.trim()) return "Base DN is required";
+  if (!f.config.username_attribute.trim()) return "Username attribute is required";
+  if (!f.config.external_id_attribute.trim()) return "External ID attribute is required";
+  if (!editing.value && !f.credential.trim()) {
+    return "A credential is required: the sync binds as a service account";
+  }
+  if (f.interval_minutes.trim() && Number(f.interval_minutes) < 1) {
+    return "The interval must be at least 1 minute (leave it blank for manual only)";
+  }
+  return "";
+}
 
-- **Sources（拉取）**：LDAP、HTTP JSON 或组织平台（钉钉 / 企业微信 / 飞书）源，每行展示端点、调度、启停与**内联的最近一次运行**（状态 chip、多久之前、失败时带错误）——不用点开历史就能看出哪个源不健康；**New source** 打开新建/编辑弹窗（LDAP/HTTP 提供映射面板，组织平台为两字段表单），弹窗里的 **Test connection** 用表单当前值发起真实连接，保存之前就能验证；行菜单提供 **Edit**、**Sync now**、**Delete**。两个目录列同一人时优先级低者胜；关闭某源会停止其用户经该源登录，并把账号交还本地管理。同步冲突在列表上方的独立面板中处理（`directory.conflict.opened` / `.resolved`）
-- **SCIM v2（推送）**：Okta / Entra ID / HR 系统调用的供给 API，是拉取源的推送对偶面。展示启用状态与端点，并提供 Bearer token 的 **生成 / 轮换 / 吊销**（明文仅展示一次，库中只存哈希）。它创建的账号保持 `scim_managed`：属性由上游写入，且豁免本地口令规则
+async function onSave() {
+  formErr.value = validate();
+  if (formErr.value) return;
+  saving.value = true;
+  try {
+    const body = buildBody();
+    if (editing.value) {
+      await updateDirectorySource(editing.value, body);
+    } else {
+      await createDirectorySource(body);
+    }
+    showModal.value = false;
+    await refresh();
+  } catch (e) {
+    formErr.value = e instanceof Error ? e.message : "Save failed";
+  } finally {
+    saving.value = false;
+  }
+}
 
-### Webhooks（admin only，`/webhooks`）
+async function refresh() {
+  sources.value = await listDirectorySources();
+}
 
-审计链的出站面：每条审计事件都会推送到每个启用的订阅，因此这一页与 **Audit logs** 并列。
+// The panel owns its data; this page only asks it to re-read after a run so
+// the "Needs attention" section reflects what the run found.
+const conflictsPanel = ref<InstanceType<typeof ConflictsPanel> | null>(null);
 
-- 列出 / 新建 / 编辑 / 删除订阅，类型可选 **飞书（Feishu）**（自定义机器人，卡片渲染 + 签名校验）或 **Generic**（原始 JSON + `x-signet-signature` HMAC 头）
-- 编辑弹框可轮换 URL、类型与签名密钥，启停投递，并替换事件订阅
-- 每个订阅有 **投递历史** 弹框：分页，一行一次 outbox 尝试，显示 action、尝试序号、状态与耗时；失败行可展开查看传输层错误与接收端返回的（已截断）响应体
-- 旧的 `/integrations` 地址会重定向到本页。SCIM 供给已移入 **Directory sync**，WebAuthn relying party 已移入 **Settings → Server identity**。
+function onConflictsChanged() {
+  void conflictsPanel.value?.reload();
+}
 
-### 账户菜单（右上角，全角色）
+onMounted(async () => {
+  void loadScim();
+  try {
+    await refresh();
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "Failed to load directory sources";
+  } finally {
+    loading.value = false;
+  }
+});
 
-- Edit profile / Change password / **Two-factor auth** / **Active sessions** / **Passkeys** / **Linked accounts** / Log out  
-- Two-factor auth：绑定 / 换绑 / 轮换恢复码；非强制时可 **Disable MFA**（强制时显示策略提示且不可禁用）  
-- Edit profile：可改显示名与**联系电话**（手机实时查重、排除自身）  
-- Active sessions：查看当前会话（IP、设备、时间），撤销单个或「除当前外全部」  
-- Passkeys：列出 / 注册（WebAuthn） / 删除 passkey  
-- **Linked accounts**：查看已绑定的第三方账号，可 **Unlink**；下方 **Link a provider** 列出所有已启用且尚未绑定的 provider（GitHub / Google / 飞书 / 微信 / OIDC），点击后跳转上游授权，回调绑到**当前登录用户**。也可在登录页先点第三方 → 未匹配时 15 分钟内用密码登录自动完成绑定（适用于任意已启用 provider）。  
-- 恢复码一次性展示页提供 **Copy** 与 **Download**（含 enroll 与 regenerate 两种入口）
+async function onToggle(s: DirectorySource) {
+  busyCode.value = s.code;
+  error.value = "";
+  try {
+    await setDirectorySourceEnabled(s.code, !s.enabled);
+    await refresh();
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "Update failed";
+  } finally {
+    busyCode.value = null;
+  }
+}
 
----
+async function onSyncNow(s: DirectorySource) {
+  busyCode.value = s.code;
+  error.value = "";
+  try {
+    await triggerDirectorySync(s.code);
+    // The run is asynchronous: open the history panel so the operator sees the
+    // result arrive, rather than a toast that says nothing.
+    await viewRuns(s);
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "Could not start the sync";
+  } finally {
+    busyCode.value = null;
+  }
+}
 
-## 3. 登录 UX
+// Row actions: Sync now / Edit stay inline; history and lifecycle live in
+// the menu.
+function rowActions(s: DirectorySource): RowActionItem[] {
+  return [
+    { key: "history", label: "History", icon: History },
+    {
+      key: "toggle",
+      label: s.enabled ? "Disable" : "Enable",
+      icon: s.enabled ? PowerOff : Power,
+      disabled: busyCode.value === s.code,
+    },
+    {
+      key: "delete",
+      label: "Delete",
+      icon: Trash2,
+      danger: true,
+      separator: true,
+      disabled: busyCode.value === s.code,
+    },
+  ];
+}
 
-1. 密码（或 **Passkey**，输入邮箱后一键登录）  
-2. **第三方登录**：若管理员启用了 provider，密码表单下方出现 "or continue with" 分隔线与按钮（GitHub / Google / 飞书 / 微信 / 自定义 OIDC），点击后跳转上游授权  
-3. **绑定结果**（回调后）：  
-   - 已绑定或邮箱自动匹配 → 直接签发会话进入系统  
-   - 尚无匹配本地账号 → 若开启 JIT 且上游有已验证邮箱，自动开户并登录；否则回登录页 `?sso_error=no_matching_account`（可 15 分钟内密码登录完成绑定）  
-   - 已登录状态下走 SSO 回调 → 把该上游身份绑到当前用户  
-4. 若 `mfa_required` → TOTP 或恢复码  
-5. 若 `enroll_required` → 扫码绑定 → 一次性展示恢复码  
-6. OIDC `return_to`（`/oauth/...`）完成后回跳授权  
-7. 其他第三方失败同样回登录页并显示 `?sso_error=` 对应文案（`unknown_provider` / `provider_disabled` / `state_mismatch` / `upstream_error` / `access_denied` / `missing_code` / `email_required` 等）。用户在飞书等授权页拒绝时为 `access_denied`（友好提示，非系统故障）。`email_required`：飞书等未返回邮箱时拒绝首次绑定/登录，并提示开通邮箱权限（微信除外；已绑定身份可继续登录）。  
-8. 忘记密码：登录页链接 → `/reset-password` 两步重置（请求 → 确认）
-9. **Create account**：仅当管理员开启公开注册且 SMTP / CAPTCHA 就绪时，显示在 **Forgot password?** 旁 → `/signup`（见 §2）；激活后回登录页并提示已验证
+function onRowAction(s: DirectorySource, key: string) {
+  if (key === "history") viewRuns(s);
+  else if (key === "toggle") void onToggle(s);
+  else if (key === "delete") void onDelete(s);
+}
 
-详情与防接管规则见 [api-v1.md §12](./api-v1.md#12-第三方登录身份联邦)。
+async function onDelete(s: DirectorySource) {
+  if (
+    !(await confirm({
+      title: "Delete source?",
+      message: `"${s.name}" can only be deleted once it manages no users. To stop syncing but keep the accounts, disable it instead.`,
+      confirmText: "Delete",
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  busyCode.value = s.code;
+  error.value = "";
+  try {
+    await deleteDirectorySource(s.code);
+    if (historyFor.value?.code === s.code) historyFor.value = null;
+    await refresh();
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "Delete failed";
+  } finally {
+    busyCode.value = null;
+  }
+}
 
----
+async function viewRuns(s: DirectorySource) {
+  historyFor.value = s;
+  runs.value = [];
+  runsLoading.value = true;
+  try {
+    runs.value = await listDirectoryRuns(s.code);
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "Failed to load the run history";
+  } finally {
+    runsLoading.value = false;
+  }
+}
 
-## 4. 键盘与无障碍
+async function reloadRuns() {
+  if (historyFor.value) await viewRuns(historyFor.value);
+}
 
-管理台可完全用键盘和读屏软件操作，以下行为是稳定的，可以依赖：
+const STATUS_CLASS: Record<string, string> = {
+  succeeded: "chip-success",
+  partial: "chip-warning",
+  failed: "chip-danger",
+  running: "chip-info",
+};
 
-- **弹窗**（Clients、Users、My apps、Directory、Webhooks、账户菜单）：请求进行中时不会关闭；`Esc` 关闭；打开时焦点进入第一个输入框，关闭后回到触发它的控件；`Tab` 不会跑出弹窗，背后的页面不滚动。
-- **一次性密钥弹窗是例外**：不绑定 `Esc`，因为密钥只显示一次——**Done** 是唯一出口。
-- **确认框**（删除、冻结、轮换、撤销）打开时焦点落在 **Cancel**，`Enter` 不会条件反射地确认破坏性操作；`Esc` 取消。
-- **表单字段都有真实 label**：点击 label 聚焦对应输入框，读屏会读出字段名。
-- **只有浅色主题**：管理台不跟随操作系统的深色设置。
+function duration(r: DirectoryRun): string {
+  if (!r.finished_at) return "—";
+  const ms = new Date(r.finished_at).getTime() - new Date(r.started_at).getTime();
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
 
----
+/** Coarse age of a timestamp ("5m ago"), for the source list's last-run line. */
+function relativeTime(iso: string | null): string {
+  if (!iso) return "";
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+</script>
 
-## 5. API 前缀
+<template>
+  <div class="space-y-6">
+    <PageHeader
+      title="Directory sync"
+      description="Bring users in from your directory: a pull source runs on a schedule, or a SCIM client (Okta / Entra / HR) pushes them in. Synced attributes are read-only here, and those users sign in with their directory password."
+    >
+      <template #actions>
+        <UiButton size="sm" @click="openCreate">
+          <Plus class="h-3.5 w-3.5" />
+          New source
+        </UiButton>
+      </template>
+    </PageHeader>
 
-Dashboard 只调用 **`/api/v1/...`**。详见 [api-v1.md](./api-v1.md)。
+    <ConflictsPanel ref="conflictsPanel" :on-decision="onConflictsChanged" />
+
+    <p v-if="error" class="field-error">{{ error }}</p>
+    <div v-if="loading" class="py-12 text-center text-sm text-muted-foreground">Loading…</div>
+
+    <section v-else class="surface-card p-6">
+      <div class="mb-4">
+        <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
+          <ServerCog class="h-4 w-4 text-muted-foreground" />
+          Sources
+        </h2>
+        <p class="mt-1 text-xs text-muted-foreground">
+          Lowest priority wins when two directories list the same person. Turning a source off
+          stops its users signing in through it and hands their accounts back to local
+          administration.
+        </p>
+      </div>
+
+      <div
+        v-if="sources.length === 0"
+        class="py-8 text-center text-sm text-muted-foreground"
+      >
+        No directory sources yet.
+      </div>
+
+      <ul v-else class="divide-y divide-border/40">
+        <li
+          v-for="s in sources"
+          :key="s.id"
+          class="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-sm font-medium">{{ s.name }}</span>
+              <span class="type-meta font-mono text-[10px]">{{ s.code }}</span>
+              <span
+                class="chip"
+                :class="s.enabled ? 'chip-success' : 'bg-muted/40 text-muted-foreground'"
+              >
+                {{ s.enabled ? "Enabled" : "Disabled" }}
+              </span>
+              <span
+                v-if="!s.credential_set"
+                class="chip chip-danger"
+              >
+                No credential
+              </span>
+            </div>
+            <p class="type-meta mt-1 truncate font-mono text-[11px]">{{ endpointLabel(s) }}</p>
+            <p class="type-meta mt-0.5 text-[11px]">
+              priority {{ s.priority }} · {{ scheduleLabel(s) }} ·
+              {{ s.sync_groups ? "groups synced" : "groups ignored" }} ·
+              {{ s.ca_cert_set ? "custom CA" : "system CAs" }}
+            </p>
+            <!-- Last run, inline: the list must answer "is this one healthy?"
+                 without opening the history. Null = never ran. -->
+            <p v-if="s.last_status" class="mt-0.5 flex items-center gap-1.5 text-[11px]">
+              <span>Last run</span>
+              <span class="chip" :class="STATUS_CLASS[s.last_status] ?? 'bg-muted/40 text-muted-foreground'">
+                {{ s.last_status }}
+              </span>
+              <span class="text-muted-foreground">{{ relativeTime(s.last_finished_at) }}</span>
+              <span
+                v-if="s.last_error"
+                class="min-w-0 truncate text-destructive"
+                :title="s.last_error"
+              >
+                {{ s.last_error }}
+              </span>
+            </p>
+          </div>
+          <div class="flex shrink-0 items-center gap-2">
+            <UiButton
+              variant="ghost"
+              size="sm"
+              class="text-[13px] font-normal"
+              :disabled="busyCode === s.code || !s.enabled"
+              :title="s.enabled ? 'Start a sync now' : 'Enable the source first'"
+              @click="onSyncNow(s)"
+            >
+              Sync now
+            </UiButton>
+            <UiButton variant="ghost" size="sm" class="text-[13px] font-normal" @click="openEdit(s)">
+              Edit
+            </UiButton>
+            <RowActionsMenu
+              :items="rowActions(s)"
+              label="More actions"
+              @select="(key) => onRowAction(s, key)"
+            />
+          </div>
+        </li>
+      </ul>
+
+      <!-- Run history -->
+      <div
+        v-if="historyFor"
+        class="mt-4 surface-inset p-4"
+      >
+        <div class="mb-3 flex items-center justify-between gap-2">
+          <p class="text-xs font-medium">Run history · {{ historyFor.name }}</p>
+          <div class="flex items-center gap-1">
+            <UiButton variant="ghost" size="sm" :disabled="runsLoading" @click="reloadRuns">
+              <RefreshCw class="h-3.5 w-3.5" />
+              Refresh
+            </UiButton>
+            <UiButton variant="ghost" size="sm" @click="historyFor = null">Close</UiButton>
+          </div>
+        </div>
+
+        <div v-if="runsLoading" class="py-4 text-center text-xs text-muted-foreground">
+          Loading…
+        </div>
+        <div v-else-if="runs.length === 0" class="py-4 text-center text-xs text-muted-foreground">
+          No runs yet.
+        </div>
+        <div v-else class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="text-muted-foreground">
+              <tr>
+                <th class="py-1.5 pr-3 font-medium">Status</th>
+                <th class="py-1.5 pr-3 font-medium">Started</th>
+                <th class="py-1.5 pr-3 font-medium">Trigger</th>
+                <th class="py-1.5 pr-3 font-medium">Took</th>
+                <th class="py-1.5 pr-3 font-medium">Scanned</th>
+                <th class="py-1.5 pr-3 font-medium">Created</th>
+                <th class="py-1.5 pr-3 font-medium">Updated</th>
+                <th class="py-1.5 pr-3 font-medium">Disabled</th>
+                <th class="py-1.5 pr-3 font-medium">Skipped</th>
+                <th class="py-1.5 pr-3 font-medium">Conflicts</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in runs" :key="r.id" class="border-t border-border/40">
+                <td class="py-1.5 pr-3">
+                  <span
+                    class="chip gap-1"
+                    :class="STATUS_CLASS[r.status] ?? 'bg-muted/40 text-muted-foreground'"
+                  >
+                    <CheckCircle2 v-if="r.status === 'succeeded'" class="h-3 w-3" />
+                    <AlertTriangle v-else-if="r.status === 'partial'" class="h-3 w-3" />
+                    <XCircle v-else-if="r.status === 'failed'" class="h-3 w-3" />
+                    <Clock v-else class="h-3 w-3" />
+                    {{ r.status }}
+                  </span>
+                </td>
+                <td class="py-1.5 pr-3 whitespace-nowrap">
+                  {{ new Date(r.started_at).toLocaleString() }}
+                </td>
+                <td class="py-1.5 pr-3">{{ r.trigger }}</td>
+                <td class="py-1.5 pr-3 whitespace-nowrap">{{ duration(r) }}</td>
+                <td class="py-1.5 pr-3">{{ r.scanned }}</td>
+                <td class="py-1.5 pr-3">{{ r.created_count }}</td>
+                <td class="py-1.5 pr-3">{{ r.updated_count }}</td>
+                <td class="py-1.5 pr-3">{{ r.disabled_count }}</td>
+                <td class="py-1.5 pr-3">{{ r.skipped_count }}</td>
+                <td
+                  class="py-1.5 pr-3"
+                  :class="r.conflict_count > 0 ? 'font-semibold text-amber-700' : ''"
+                >
+                  {{ r.conflict_count }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p
+            v-for="r in runs.filter((x) => x.error)"
+            :key="`${r.id}-err`"
+            class="mt-1.5 flex items-start gap-1.5 text-[11px] text-destructive"
+          >
+            <AlertTriangle class="mt-0.5 h-3 w-3 shrink-0" />
+            <span class="font-mono">{{ r.error }}</span>
+          </p>
+        </div>
+        <p
+          v-if="runs.some((r) => r.conflict_count > 0)"
+          class="type-meta mt-3 text-[11px]"
+        >
+          A conflict means an entry matched a local account that no directory manages. Nothing was
+          taken over — resolve it by hand, or link the account before the next run.
+        </p>
+      </div>
+    </section>
+
+    <!-- SCIM push: the inbound half of provisioning. Pull sources above run
+         on their own schedule; a SCIM client pushes into `/scim/v2` instead.
+         Same page (one question: how do directory users get in), its own card
+         (different mechanism, bookkeeping and failure semantics). -->
+    <section class="surface-card p-6">
+      <div class="mb-3">
+        <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
+          <Globe class="h-4 w-4 text-muted-foreground" />
+          SCIM v2 (push)
+        </h2>
+        <p class="mt-1 text-xs text-muted-foreground">
+          Provisioning API consumed by Okta / Entra ID / HR systems — the push counterpart to the
+          pull sources above. Accounts it creates stay SCIM-managed: their attributes are written
+          upstream, and they are exempt from local password rules. The bearer token is stored
+          hashed and shown only once.
+        </p>
+      </div>
+
+      <dl class="space-y-2 text-sm">
+        <div class="flex items-center gap-2">
+          <dt class="w-32 shrink-0 text-xs text-muted-foreground">Status</dt>
+          <dd>
+            <span
+              class="chip"
+              :class="scim?.enabled ? 'chip-success' : 'bg-muted/40 text-muted-foreground'"
+            >
+              {{ scim === null ? "Unknown" : scim.enabled ? "Enabled" : "Not configured" }}
+            </span>
+          </dd>
+        </div>
+        <div class="flex items-center gap-2">
+          <dt class="w-32 shrink-0 text-xs text-muted-foreground">Endpoint</dt>
+          <dd class="break-all font-mono text-xs">{{ scim?.base_url ?? "—" }}</dd>
+        </div>
+        <div class="flex items-center gap-2">
+          <dt class="w-32 shrink-0 text-xs text-muted-foreground">Bearer token</dt>
+          <dd class="text-xs">
+            {{ scim === null ? "—" : scim.token_configured ? "Configured" : "Missing" }}
+          </dd>
+        </div>
+      </dl>
+
+      <div class="mt-4 flex items-center gap-2">
+        <UiButton
+          size="sm"
+          :disabled="scimWorking || scim === null"
+          @click="onGenerateScimToken"
+        >
+          <KeyRound v-if="!scim?.enabled" class="h-3.5 w-3.5" />
+          <RefreshCw v-else class="h-3.5 w-3.5" />
+          {{ scim?.enabled ? "Rotate token" : "Generate token" }}
+        </UiButton>
+        <UiButton
+          v-if="scim?.enabled"
+          variant="ghost"
+          size="sm"
+          :disabled="scimWorking"
+          @click="onRevokeScimToken"
+        >
+          <Trash2 class="h-3.5 w-3.5 text-destructive" />
+          Revoke
+        </UiButton>
+      </div>
+      <p v-if="scimErr" class="field-error mt-2">{{ scimErr }}</p>
+    </section>
+
+    <!-- SCIM token reveal modal -->
+    <Teleport to="body">
+      <div
+        v-if="showScimToken"
+        class="fixed inset-0 z-50 flex items-center justify-center"
+      >
+        <div class="absolute inset-0 bg-black/30 backdrop-blur-sm" @click="showScimToken = false" />
+        <div
+          ref="scimPanel"
+          role="dialog"
+          aria-modal="true"
+          aria-label="SCIM bearer token"
+          tabindex="-1"
+          class="relative z-10 mx-4 w-full max-w-md overflow-y-auto surface-card p-6 focus:outline-none"
+          @keydown="a11yScim.onKeydown"
+          @keydown.esc="showScimToken = false"
+        >
+          <div class="mb-3 flex items-center justify-between">
+            <h2 class="text-base font-semibold">SCIM bearer token</h2>
+            <button
+              class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+              aria-label="Close"
+              @click="showScimToken = false"
+            >
+              <X class="h-4 w-4" />
+            </button>
+          </div>
+          <p class="type-meta mb-3 text-xs">
+            Copy it now — it is shown only once and cannot be retrieved again.
+          </p>
+          <div class="mb-4 flex items-center gap-2">
+            <code class="flex-1 break-all surface-inset px-3 py-2 font-mono text-xs">{{ scimToken }}</code>
+            <UiButton size="sm" variant="outline" :class="scimCopied ? 'text-emerald-600' : ''" @click="copyScimToken">
+              <Check v-if="scimCopied" class="h-3.5 w-3.5" />
+              <Copy v-else class="h-3.5 w-3.5" />
+              {{ scimCopied ? "Copied" : "Copy" }}
+            </UiButton>
+          </div>
+          <div class="flex justify-end">
+            <UiButton size="sm" @click="showScimToken = false">Done</UiButton>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- Create/edit modal -->
+    <Teleport to="body">
+      <div v-if="showModal" class="fixed inset-0 z-50 flex items-center justify-center">
+        <div
+          class="absolute inset-0 bg-black/30 backdrop-blur-sm"
+          @click="!saving && (showModal = false)"
+        />
+        <div
+          ref="panelEl"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="editing ? 'Edit directory source' : 'New directory source'"
+          tabindex="-1"
+          class="relative z-10 mx-4 max-h-[90vh] w-full max-w-6xl overflow-y-auto surface-card p-6 focus:outline-none"
+          @keydown="a11y.onKeydown"
+          @keydown.esc="!saving && (showModal = false)"
+        >
+          <div class="mb-4 flex items-center justify-between">
+            <h2 class="flex items-center gap-2 text-base font-semibold">
+              <ArrowRightLeft class="h-4 w-4 text-muted-foreground" />
+              {{ editing ? "Edit directory source" : "New directory source" }}
+            </h2>
+            <button
+              class="rounded-xl p-1.5 text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+              type="button"
+              aria-label="Close"
+              @click="showModal = false"
+            >
+              <X class="h-4 w-4" />
+            </button>
+          </div>
+
+          <form class="space-y-4" @submit.prevent="onSave">
+            <div class="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label class="type-label mb-1.5 block" for="ds-code">Code</label>
+                id="ds-code" <input
+                  v-model="form.code"
+                  class="field-input"
+                  placeholder="corp-ldap"
+                  pattern="[a-zA-Z0-9_-]+"
+                  :disabled="!!editing"
+                  required
+                />
+              </div>
+              <div>
+                <label class="type-label mb-1.5 block" for="ds-display-name">Display name</label>
+                id="ds-display-name" <input v-model="form.name" class="field-input" placeholder="Corporate LDAP" required />
+              </div>
+              <div>
+                <label class="type-label mb-1.5 block" for="ds-priority">Priority</label>
+                id="ds-priority" <input v-model.number="form.priority" type="number" min="1" class="field-input" />
+                <p class="type-meta mt-1 text-[11px]">Lower wins</p>
+              </div>
+            </div>
+
+            <div v-if="!editing" class="grid gap-3 sm:grid-cols-3">
+              <div class="sm:col-span-1">
+                <label class="type-label mb-1.5 block" for="ds-source-kind">Source kind</label>
+                id="ds-source-kind" <select v-model="form.kind" class="field-input">
+                  <option value="ldap">LDAP (LDAPS)</option>
+                  <option value="http_json">HTTP JSON API</option>
+                  <option value="dingtalk">DingTalk</option>
+                  <option value="wecom">WeCom</option>
+                  <option value="feishu">Feishu</option>
+                </select>
+                <p class="type-meta mt-1 text-[11px]">Cannot be changed later.</p>
+              </div>
+            </div>
+
+            <template v-if="form.kind === 'ldap'">
+              <div class="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-ldaps-url">LDAPS URL</label>
+                  id="ds-ldaps-url" <input
+                    v-model="form.config.url"
+                    class="field-input"
+                    placeholder="ldaps://ldap.corp.example.com:636"
+                    required
+                  />
+                  <p class="type-meta mt-1 text-[11px]">
+                    Must be ldaps:// — certificate verification cannot be turned off.
+                  </p>
+                </div>
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-ldap-credential">
+                    Service-account password
+                    {{ editing ? "(leave blank to keep the stored one)" : "" }}
+                  </label>
+                  <input
+                    id="ds-ldap-credential"
+                    v-model="form.credential"
+                    type="password"
+                    class="field-input"
+                    :placeholder="editing ? '••••••••' : 'Password for the bind DN'"
+                    autocomplete="new-password"
+                    :required="!editing"
+                  />
+                </div>
+              </div>
+
+              <div class="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-bind-dn">Bind DN</label>
+                  id="ds-bind-dn" <input
+                    v-model="form.config.bind_dn"
+                    class="field-input"
+                    placeholder="cn=svc-signet,ou=service,dc=corp,dc=example,dc=com"
+                    required
+                  />
+                </div>
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-page-size">Page size</label>
+                  id="ds-page-size" <input
+                    v-model.number="form.config.page_size"
+                    type="number"
+                    min="1"
+                    max="1000"
+                    class="field-input"
+                  />
+                  <p class="type-meta mt-1 text-[11px]">AD caps paged searches at 1000</p>
+                </div>
+              </div>
+
+              <div>
+                <label class="type-label mb-1.5 block" for="ds-ca-certificate-optional">CA certificate (optional)</label>
+                id="ds-ca-certificate-optional" <textarea
+                  v-model="form.ca_cert_pem"
+                  rows="3"
+                  class="field-input font-mono text-[11px]"
+                  :placeholder="
+                    editing && !form.ca_cert_pem
+                      ? 'A certificate is stored — leave blank to keep it for a self-signed directory'
+                      : 'PEM for a self-signed / internal CA. Leave blank to use the system trust store.'
+                  "
+                />
+              </div>
+            </template>
+
+            <template v-else>
+              <div class="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-endpoint-url">Endpoint URL</label>
+                  id="ds-endpoint-url" <input
+                    v-model="form.http.url"
+                    class="field-input"
+                    placeholder="https://directory.corp.example.com/api/users"
+                    required
+                  />
+                  <p class="type-meta mt-1 text-[11px]">
+                    Must be http(s):// and publicly routable, unless the deployment opted into
+                    private networks. Redirects are not followed.
+                  </p>
+                </div>
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-auth">Auth</label>
+                  id="ds-auth" <select v-model="form.http.auth" class="field-input">
+                    <option value="bearer">Bearer token</option>
+                    <option value="basic">Basic (username + password)</option>
+                    <option value="none">None</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="grid gap-3 sm:grid-cols-2">
+                <div v-if="form.http.auth === 'basic'">
+                  <label class="type-label mb-1.5 block" for="ds-username">Username</label>
+                  id="ds-username" <input
+                    v-model="form.http.basic_username"
+                    class="field-input"
+                    placeholder="svc-signet"
+                    :required="form.http.auth === 'basic'"
+                  />
+                </div>
+                <div v-if="form.http.auth !== 'none'">
+                  <label class="type-label mb-1.5 block" for="ds-http-credential">
+                    {{ form.http.auth === "bearer" ? "Token" : "Password" }}
+                    {{ editing ? "(leave blank to keep the stored one)" : "" }}
+                  </label>
+                  <input
+                    id="ds-http-credential"
+                    v-model="form.credential"
+                    type="password"
+                    class="field-input"
+                    :placeholder="editing ? '••••••••' : 'Secret sent with every request'"
+                    autocomplete="new-password"
+                    :required="!editing"
+                  />
+                </div>
+              </div>
+
+              <div class="grid gap-3 sm:grid-cols-4">
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-pagination">Pagination</label>
+                  id="ds-pagination" <select v-model="form.http.pagination" class="field-input">
+                    <option value="none">None (single response)</option>
+                    <option value="page">Page number</option>
+                    <option value="cursor">Cursor</option>
+                  </select>
+                </div>
+                <template v-if="form.http.pagination === 'page'">
+                  <div>
+                    <label class="type-label mb-1.5 block" for="ds-page-param">Page param</label>
+                    id="ds-page-param" <input v-model="form.http.page_param" class="field-input font-mono text-xs" />
+                  </div>
+                  <div>
+                    <label class="type-label mb-1.5 block" for="ds-size-param">Size param</label>
+                    id="ds-size-param" <input v-model="form.http.page_size_param" class="field-input font-mono text-xs" />
+                  </div>
+                  <div>
+                    <label class="type-label mb-1.5 block" for="ds-page-size-max-pages">Page size / max pages</label>
+                    <div class="flex gap-2">
+                      id="ds-page-size-max-pages" <input
+                        v-model.number="form.http.page_size"
+                        type="number"
+                        min="1"
+                        max="1000"
+                        class="field-input"
+                      />
+                      <input
+                        v-model.number="form.http.max_pages"
+                        type="number"
+                        min="1"
+                        class="field-input"
+                      />
+                    </div>
+                  </div>
+                </template>
+                <template v-else-if="form.http.pagination === 'cursor'">
+                  <div>
+                    <label class="type-label mb-1.5 block" for="ds-cursor-param">Cursor param</label>
+                    id="ds-cursor-param" <input v-model="form.http.cursor_param" class="field-input font-mono text-xs" />
+                  </div>
+                  <div>
+                    <label class="type-label mb-1.5 block" for="ds-next-cursor-path">Next-cursor path</label>
+                    id="ds-next-cursor-path" <input
+                      v-model="form.http.cursor_next_path"
+                      class="field-input font-mono text-xs"
+                      placeholder="paging.next"
+                    />
+                  </div>
+                  <div>
+                    <label class="type-label mb-1.5 block" for="ds-max-pages">Max pages</label>
+                    id="ds-max-pages" <input
+                      v-model.number="form.http.max_pages"
+                      type="number"
+                      min="1"
+                      class="field-input"
+                    />
+                  </div>
+                </template>
+              </div>
+            </template>
+
+            <template v-if="isOrgKind">
+              <div class="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-org-app-id">App ID</label>
+                  <input
+                    id="ds-org-app-id"
+                    v-model="form.org.app_id"
+                    class="field-input font-mono text-xs"
+                    :placeholder="{ dingtalk: 'AppKey', wecom: 'CorpID', feishu: 'cli_xxx' }[form.kind]"
+                    required
+                  />
+                  <p class="type-meta mt-1 text-[11px]">
+                    {{
+                      {
+                        dingtalk: "The app's AppKey on the DingTalk open platform",
+                        wecom: "The Corp ID from the WeCom admin console",
+                        feishu: "The app's App ID on the Feishu open platform",
+                      }[form.kind]
+                    }}
+                  </p>
+                </div>
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-org-email-domain">Email domain</label>
+                  <input
+                    id="ds-org-email-domain"
+                    v-model="form.org.email_domain"
+                    class="field-input font-mono text-xs"
+                    placeholder="corp.example.com"
+                    required
+                  />
+                  <p class="type-meta mt-1 text-[11px]">
+                    Members without an address anchor at user-id@this domain; real addresses win.
+                  </p>
+                </div>
+              </div>
+              <p class="type-meta text-[11px] leading-relaxed">
+                Put the app secret in the credential field below. The platform decides the contact
+                scope: whatever departments the app can see is what syncs.
+              </p>
+              <div>
+                <label class="type-label mb-1.5 block" for="ds-org-credential">
+                  App secret <span v-if="editing" class="font-normal">(leave blank to keep current)</span>
+                </label>
+                <input
+                  id="ds-org-credential"
+                  v-model="form.credential"
+                  type="password"
+                  class="field-input"
+                  placeholder="••••••••••"
+                  autocomplete="new-password"
+                  :required="!editing"
+                />
+              </div>
+            </template>
+
+            <div v-if="!isOrgKind" class="border-t border-border/40 pt-4">
+              <div class="mb-3 flex items-baseline gap-2">
+                <h3 class="text-sm font-semibold">Field mapping</h3>
+                <p class="type-meta text-[11px]">
+                  Paste a sample on the left, then pick each field's source from the list. Nothing
+                  is written until you save.
+                </p>
+              </div>
+              <MappingPanel
+                :kind="form.kind"
+                :model-value="mappingValue"
+                :config="previewInput"
+                :sync-groups="form.sync_groups"
+                :source-code="editing"
+                @update:model-value="applyMapping"
+              />
+            </div>
+
+            <div class="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label class="type-label mb-1.5 block" for="ds-sync-interval-minutes">Sync interval (minutes)</label>
+                id="ds-sync-interval-minutes" <input
+                  v-model="form.interval_minutes"
+                  type="number"
+                  min="1"
+                  class="field-input"
+                  placeholder="Blank = manual only"
+                />
+                <p class="type-meta mt-1 text-[11px]">
+                  The background scheduler runs the source this often.
+                </p>
+              </div>
+              <div class="space-y-2 pt-6">
+                <label class="flex items-center gap-2 text-sm">
+                  <input v-model="form.enabled" type="checkbox" class="rounded" />
+                  Enabled (scheduled and able to authenticate users)
+                </label>
+                <label class="flex items-center gap-2 text-sm">
+                  <input v-model="form.sync_groups" type="checkbox" class="rounded" />
+                  Sync group membership
+                </label>
+              </div>
+            </div>
+
+            <p v-if="formErr" class="field-error">{{ formErr }}</p>
+
+            <!-- Test connection: the form's values as typed, nothing stored.
+                 The result sits beside the button so the reason lands where the
+                 fields it came from are. -->
+            <div class="space-y-1.5 pt-1">
+              <div class="flex items-center justify-between gap-2">
+                <UiButton
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  :disabled="testing || saving"
+                  @click="onTestConnection"
+                >
+                  {{ testing ? "Testing…" : "Test connection" }}
+                </UiButton>
+                <p
+                  v-if="testResult"
+                  class="min-w-0 flex-1 truncate text-right text-[11px]"
+                  :class="testResult.ok ? 'text-emerald-700' : 'text-destructive'"
+                  :title="testResult.text"
+                >
+                  {{ testResult.text }}
+                </p>
+              </div>
+              <p class="text-[10px] text-muted-foreground">
+                Opens a real connection with the values above; nothing is saved. LDAP tests the bind
+                and the user filter; HTTP JSON fetches the first entry.
+              </p>
+            </div>
+
+            <div class="flex justify-end gap-2 pt-1">
+              <UiButton type="button" variant="ghost" size="sm" :disabled="saving" @click="showModal = false">
+                Cancel
+              </UiButton>
+              <UiButton type="submit" size="sm" :disabled="saving">
+                {{ saving ? "Saving…" : editing ? "Save changes" : "Create source" }}
+              </UiButton>
+            </div>
+          </form>
+        </div>
+      </div>
+    </Teleport>
+  </div>
+</template>
