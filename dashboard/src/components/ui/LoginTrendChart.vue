@@ -25,7 +25,7 @@ export type RangeKey = "24h" | "7d" | "30d";
  * readable; inactive tags use a 12% tint of the same hue.
  */
 /**
- * One palette, three stops — 透亮红 / 黄 / 蓝 (high chroma, airy L):
+ * One palette, three stops — translucent red / yellow / blue (high chroma, airy L):
  *   24h = lucid red
  *   7d  = lucid yellow
  *   30d = lucid blue

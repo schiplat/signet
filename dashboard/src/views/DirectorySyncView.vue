@@ -1486,7 +1486,7 @@ function relativeTime(iso: string | null): string {
                     required
                   />
                   <p class="type-meta mt-1 text-[11px]">
-                    {{ { dingtalk: "开放平台应用的 AppKey", wecom: "企业 ID（我的企业页）", feishu: "开放平台应用的 App ID" }[form.kind] }}
+                    {{ { dingtalk: "The app's AppKey on the DingTalk open platform", wecom: "The Corp ID from the WeCom admin console", feishu: "The app's App ID on the Feishu open platform" }[form.kind] }}
                   </p>
                 </div>
                 <div>
@@ -1499,12 +1499,12 @@ function relativeTime(iso: string | null): string {
                     required
                   />
                   <p class="type-meta mt-1 text-[11px]">
-                    无邮箱成员锚定在 user-id@该域名；有真实邮箱的成员优先用真实邮箱
+                    Members without an address anchor at user-id@this domain; real addresses win.
                   </p>
                 </div>
               </div>
               <p class="type-meta text-[11px] leading-relaxed">
-                App secret 填在下方凭据栏。通讯录读取范围由平台侧决定：应用可见多少部门，这里就同步多少。
+                Put the app secret in the credential field below. The platform decides the contact scope: whatever departments the app can see is what syncs.
               </p>
               <div>
                 <label class="type-label mb-1.5 block" for="ds-org-credential">

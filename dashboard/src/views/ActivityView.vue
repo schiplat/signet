@@ -28,8 +28,8 @@ type Summary = {
 const auth = useAuthStore();
 const { user: authUser } = storeToRefs(auth);
 
-// Two tabs, per the approved layout: 安全状态 (what is true now, and the
-// switches I own) / 通知与动态 (what happened). The feed tab carries an
+// Two tabs, per the approved layout: security status (what is true now, and the
+// switches I own) / notifications & activity (what happened). The feed tab carries an
 // unread badge so a new alert is visible without switching.
 const activeTab = ref<"status" | "feed">("status");
 
@@ -246,7 +246,7 @@ onMounted(loadNotifications);
 
     <p v-if="error" class="field-error">{{ error }}</p>
 
-    <!-- 下划线式 tab；通知 tab 带未读徽标（借鉴方向B） -->
+    <!-- Underline tabs; the notifications tab carries an unread badge. -->
     <div class="border-b border-border/60" role="tablist" aria-label="My security sections">
       <div class="flex gap-6 px-1">
         <button
@@ -371,7 +371,7 @@ onMounted(loadNotifications);
         </div>
       </div>
 
-      <!-- 凭证与设备：每行直达对应的管理弹窗（与顶栏头像菜单共用） -->
+      <!-- Credentials & devices: each row opens its management dialog (shared with the top-bar account menu). -->
       <section class="surface-card overflow-hidden">
         <div class="border-b border-border/40 px-5 py-3">
           <h2 class="text-sm font-semibold tracking-tight">Credentials & devices</h2>
@@ -448,7 +448,7 @@ onMounted(loadNotifications);
         </ul>
       </section>
 
-      <!-- 登录告警：账户侧偏好（高级折叠，计数外露） -->
+      <!-- Sign-in alerts: account-side preferences (advanced fold, count exposed). -->
       <section v-if="alertSettings" class="surface-card space-y-5 p-6">
         <div>
           <h2 class="text-sm font-semibold tracking-tight">Sign-in alerts</h2>
