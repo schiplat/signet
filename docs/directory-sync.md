@@ -266,10 +266,10 @@ functions/constants on `Authority` (`write_error(field)` / `delete_error()` /
 above.
 
 `Authority::managed_fields()` has one deliberate difference: the directory owns
-`directory_groups`, **SCIM does not**. SCIM groups still write the local
-`users.groups` column; claiming ownership here would make local group edits
-collide with a value SCIM overwrites. Moving SCIM groups to `directory_groups` is
-separate work (§6.5, §14).
+`directory_groups`, **SCIM does not**. SCIM pushes write `users.directory_groups`
+too (see §14), which is what lets an administrator edit a SCIM group's
+membership from the dashboard: both writers share the column, so neither
+erases the other and the claim unions the result.
 
 | Entry point | Behaviour |
 |---|---|
@@ -529,8 +529,9 @@ Group boundaries:
 - SCIM groups are tagged `source='scim'` in `scim_groups`, and `/scim/v2/Groups`
   sees only its own; directory and local groups never appear in the IdP's list;
 - Directory groups appear in Dashboard → **Directory**'s tree (with a Directory
-  badge) and can be moved under a department; name, membership and existence
-  still belong to the sync source.
+  badge) and can be moved under a department; name and existence still belong
+  to the sync source, but membership can be edited — the edit rides
+  `users.directory_groups`, so the next sync keeps it.
 
 Sync fully replaces `users.directory_groups` (`update_user`
 keeps the existing value when `$5 IS NULL`, so a source with `sync_groups` off

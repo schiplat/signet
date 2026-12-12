@@ -3,9 +3,12 @@
 //! Groups live in `scim_groups` (one row per group, tombstoned on delete) and
 //! membership lives in `users.groups` as ids. This module owns the dashboard
 //! side of that model: the organisational tree, node metadata (`kind`) and
-//! local membership. SCIM and directory sync write the same rows; `source`
-//! records who owns them so the dashboard cannot rename or delete a group an
-//! IdP or directory still controls.
+//! membership. SCIM and directory sync write the same rows; `source` records
+//! who owns them, so the dashboard cannot rename or delete a group an IdP or
+//! directory still controls — but it MAY edit that group's membership: the
+//! edit lands in `users.directory_groups`, the same column the group's own
+//! writer uses, so the claim unions it and the next sync does not undo it.
+//! A local group's membership rides `users.groups` as before.
 //!
 //! Read shape is names, storage is ids: `signet_group_names()` translates on
 //! every read (see migration 043), so the API, the OIDC claim and SCIM keep
@@ -524,11 +527,6 @@ async fn add_members(
     let actor = require_staff_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     let group = load_group(&state, id).await?;
-    if group.source != "local" {
-        return Err(AppError::conflict(
-            "membership of this group is managed by SCIM or a directory source",
-        ));
-    }
     if body.user_ids.len() > 500 {
         return Err(AppError::bad_request(
             "at most 500 members may be added in one request",
@@ -550,11 +548,27 @@ async fn add_members(
             )));
         }
     }
+    // The column follows the group's owner: local membership rides `users.groups`
+    // as before, while an upstream-owned group (SCIM push, directory sync) gets
+    // the edit in `directory_groups` — the same column its own writer uses, so
+    // the next sync sees an administrator's addition the same way it sees the
+    // IdP's and neither column erases the other.
     let added = if body.user_ids.is_empty() {
         0
-    } else {
+    } else if group.source == "local" {
         sqlx::query(
             "UPDATE users SET groups = ARRAY(SELECT DISTINCT unnest(array_append(groups, $2::uuid))), \
+             updated_at = NOW() WHERE id = ANY($1::uuid[])",
+        )
+        .bind(&body.user_ids)
+        .bind(group.id)
+        .execute(&state.pool)
+        .await?
+        .rows_affected()
+    } else {
+        sqlx::query(
+            "UPDATE users SET \
+             directory_groups = ARRAY(SELECT DISTINCT unnest(array_append(directory_groups, $2::uuid))), \
              updated_at = NOW() WHERE id = ANY($1::uuid[])",
         )
         .bind(&body.user_ids)
@@ -594,11 +608,6 @@ async fn remove_member(
     let actor = require_staff_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     let group = load_group(&state, id).await?;
-    if group.source != "local" {
-        return Err(AppError::conflict(
-            "membership of this group is managed by SCIM or a directory source",
-        ));
-    }
     // Same boundary as add_members: membership edits mutate a person's claims.
     let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
         .bind(user_id)
@@ -610,21 +619,38 @@ async fn remove_member(
             "cannot modify this user's group membership (role: {role})"
         )));
     }
-    // Removes from whichever column carries the membership (SCIM-pushed
-    // membership lives in `directory_groups`); the dashboard's remove is an
-    // administrator saying "this person leaves this group", not a column edit.
-    let removed = sqlx::query(
-        "UPDATE users SET \
-             groups = array_remove(groups, $2::uuid), \
-             directory_groups = array_remove(directory_groups, $2::uuid), \
+    // The remove is an administrator saying "this person leaves this group",
+    // not a column edit — but the column it clears follows the group's owner.
+    // On a local group both columns are cleared: membership may have arrived
+    // either way (a local group can carry upstream-written rows too), and
+    // leaving one behind would make the removal a no-op half the time. On an
+    // upstream-owned group only `directory_groups` is cleared — the same column
+    // the group's own writer uses — so the edit and the source stay consistent.
+    let removed = if group.source == "local" {
+        sqlx::query(
+            "UPDATE users SET \
+                 groups = array_remove(groups, $2::uuid), \
+                 directory_groups = array_remove(directory_groups, $2::uuid), \
+                 updated_at = NOW() \
+             WHERE id = $1 AND (groups @> ARRAY[$2::uuid] OR directory_groups @> ARRAY[$2::uuid])",
+        )
+        .bind(user_id)
+        .bind(group.id)
+        .execute(&state.pool)
+        .await?
+        .rows_affected()
+    } else {
+        sqlx::query(
+            "UPDATE users SET directory_groups = array_remove(directory_groups, $2::uuid), \
              updated_at = NOW() \
-         WHERE id = $1 AND (groups @> ARRAY[$2::uuid] OR directory_groups @> ARRAY[$2::uuid])",
-    )
-    .bind(user_id)
-    .bind(group.id)
-    .execute(&state.pool)
-    .await?
-    .rows_affected();
+             WHERE id = $1 AND directory_groups @> ARRAY[$2::uuid]",
+        )
+        .bind(user_id)
+        .bind(group.id)
+        .execute(&state.pool)
+        .await?
+        .rows_affected()
+    };
 
     record(
         &state,
@@ -633,7 +659,12 @@ async fn remove_member(
             action: "group.member_remove",
             resource_type: "group",
             resource_id: Some(group.id.to_string()),
-            detail: json!({ "name": group.display_name, "user_id": user_id, "removed": removed }),
+            detail: json!({
+                "name": group.display_name,
+                "user_id": user_id,
+                "removed": removed,
+                "column": if group.source == "local" { "both" } else { "directory_groups" },
+            }),
             ip,
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,

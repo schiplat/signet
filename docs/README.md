@@ -49,7 +49,6 @@ yet and are listed here so no page promises them:
 | Item | Detail |
 |---|---|
 | SMS-verified phone binding | `phone` is unverified contact information; binding needs an SMS gateway plus sending rate limits and replay protection |
-| SCIM groups in `directory_groups`: dashboard tree membership editing | SCIM membership rides `directory_groups` and shows in counts and the claim, but the tree's member editor writes the local column for SCIM-owned groups; removing a SCIM member from the tree clears it from either column |
 | Upstream sample probe: raw-attribute view | The probe returns the normalized entry (what a run reads); the raw upstream attribute document still comes from a paste |
 
 Deliberately out of scope: SAML, DingTalk/WeCom connectors, horizontal scaling

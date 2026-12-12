@@ -211,7 +211,7 @@ status = CASE WHEN local_disabled OR directory_disabled OR scim_disabled
 
 被拒时返回 `403`；文案与**所有权字段清单**都是 `Authority` 上的纯函数/常量（`write_error(field)` / `delete_error()` / `managed_fields()`，见 §5.1），测试 `tests/directory_policy.rs` 把它们与上表钉在一起。
 
-`Authority::managed_fields()` 有一个刻意的差异：目录拥有 `directory_groups`，**SCIM 不拥有**。SCIM 的组仍写 `users.groups` 这个本地列，若在此声明所有权，本地改组就会撞上一个 SCIM 会覆盖的值。把 SCIM 组迁到 `directory_groups` 是独立工作（§6.5、§14）。
+`Authority::managed_fields()` 有一个刻意的差异：目录拥有 `directory_groups`，**SCIM 不拥有**。SCIM 的推送同样写 `users.directory_groups`（见 §14），这正是管理员能在 Dashboard 树里编辑 SCIM 组成员关系的原因：两个写入者共享一列，互不覆盖，claim 取并集。
 
 | 入口 | 行为 |
 |---|---|
@@ -386,7 +386,7 @@ UPDATE users SET directory_groups = signet_group_ids($2, 'directory') WHERE id =
 - 仅同步**直接成员**，不做嵌套组展开；
 - LDAP 侧按 `member`（OpenLDAP 组对象）或 `memberOf`（AD 反查）解析，具体取法在源配置里选择；
 - SCIM 的组在 `scim_groups` 中标记 `source='scim'`，`/scim/v2/Groups` 只看见自己的组；目录组与本地组不会出现在 IdP 的列表里。
-- 目录组会出现在 Dashboard → **Groups** 的树里（带 Directory 徽章），管理员可以移动到部门下；名称、成员与存在性仍由同步源决定。
+- 目录组会出现在 Dashboard → **Groups** 的树里（带 Directory 徽章），管理员可以移动到部门下；名称与存在性仍由同步源决定，但成员关系可编辑——编辑落在 `users.directory_groups` 列，下一次同步会保留它。
 
 同步会全量替换 `users.directory_groups`（`update_user` 里 `$5 IS NULL` 时保留原值，因此 `sync_groups` 关闭的源不会清空已有值；非空时经 `signet_group_ids($5,'directory')` 写 id）；同步成功且开启 `sync_groups` 时，无成员且无子节点的 `source='directory'` 组置墓碑（上游已删除的组不残留）；OIDC 的 `groups` claim 由 `models::effective_groups` 计算两列并集（去重 + 排序，保证同一用户每次拿到的 claim 一致）。测试 `tests/oidc_groups_claim.rs`。
 

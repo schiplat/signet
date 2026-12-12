@@ -21,8 +21,8 @@ Signet 的组与部门是**同一棵树**：每个节点有 `kind`（`group` | `
 
 成员关系仍以数组形式存在用户行上：
 
-- `users.groups UUID[]`：本地/SCIM/手工分配
-- `users.directory_groups UUID[]`：目录同步独占，与本地组分开，避免同步覆盖手工分配
+- `users.groups UUID[]`：本地组的手工分配
+- `users.directory_groups UUID[]`：目录同步、SCIM 推送，以及管理员在树形编辑器中对上游组做的成员增删——三写一列，避免同步覆盖手工分配
 
 读取时统一经 `signet_group_names(UUID[])` 还原成名字，因此 OIDC claim、SCIM 响应、Dashboard 与 CSV 导出的对外形态不变；写入经 `signet_group_ids(TEXT[], src)`，未知名字按 `src` 自动建行。
 
@@ -33,8 +33,10 @@ Signet 的组与部门是**同一棵树**：每个节点有 `kind`（`group` | `
 | 查看 / 移动节点 | ✅ | ✅ | ✅ |
 | 修改名称 | ✅ | ❌ 409 | ❌ 409 |
 | 修改 kind | ✅ | ✅ | ✅ |
-| 增删成员 | ✅ | ❌（SCIM PATCH） | ❌（目录同步） |
+| 增删成员 | ✅（写 `groups` 列） | ✅（写 `directory_groups` 列） | ✅（写 `directory_groups` 列） |
 | 删除 | ✅（admin） | ❌（SCIM DELETE） | ❌（同步清理） |
+
+对上游组（`scim`/`directory`）的成员增删落在 `users.directory_groups`——来源自己的写入也走这一列，因此claim 会并集它、下一次同步不会撤销它；审计事件记录清理的是哪一列。
 
 SCIM 的 `/scim/v2/Groups` 只看见 `source='scim'` 的组；目录组与本地组不会出现在 IdP 的列表里。
 

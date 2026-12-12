@@ -916,12 +916,7 @@ function rowActions(u: PublicUser): RowActionItem[] {
       }
     }
   }
-  if (
-    props.groupId &&
-    props.groupId !== "ungrouped" &&
-    props.groupSource === "local" &&
-    canMutate(u)
-  ) {
+  if (props.groupId && props.groupId !== "ungrouped" && canMutate(u)) {
     items.push({
       key: "remove-group",
       label: "Remove from this group",
