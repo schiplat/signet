@@ -170,7 +170,7 @@ async fn find_pending_by_user_code(
     user_code: &str,
 ) -> AppResult<Option<PendingDevice>> {
     let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT client_id, scope FROM device_codes \\
+        "SELECT client_id, scope FROM device_codes \
          WHERE user_code_hash = $1 AND status = 'pending' AND expires_at > NOW()",
     )
     .bind(user_code_hash(&normalize_user_code(user_code)))
@@ -225,10 +225,10 @@ pub async fn confirm(
 
     type DecisionRow = (String, String, String);
     let outcome: DecisionRow = sqlx::query_as(
-        "UPDATE device_codes \\
-         SET status = CASE WHEN $1::bool THEN 'approved' ELSE 'denied' END, \\
-             user_id = $2::uuid \\
-         WHERE user_code_hash = $3 AND status = 'pending' AND expires_at > NOW() \\
+        "UPDATE device_codes \
+         SET status = CASE WHEN $1::bool THEN 'approved' ELSE 'denied' END, \
+             user_id = $2::uuid \
+         WHERE user_code_hash = $3 AND status = 'pending' AND expires_at > NOW() \
          RETURNING status, client_id, scope",
     )
     .bind(allow)
@@ -316,7 +316,7 @@ pub(crate) async fn issue_from_device(
         chrono::DateTime<chrono::Utc>,
     );
     let row: Option<DeviceRowTuple> = sqlx::query_as(
-        "SELECT id, client_id, status, user_id, interval_secs, scope, expires_at \\
+        "SELECT id, client_id, status, user_id, interval_secs, scope, expires_at \
              FROM device_codes WHERE device_code_hash = $1",
     )
     .bind(sha256_hex(device_code))

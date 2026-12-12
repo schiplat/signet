@@ -368,7 +368,7 @@ pub async fn attempt_delivery(
             // this delivery, so say why in the logs.
             tracing::error!(
                 url = %wh.url,
-                "the webhook's configured secret could not be decrypted \\
+                "the webhook's configured secret could not be decrypted \
                  (re-keyed encryption key?); delivery will be aborted"
             );
         }
