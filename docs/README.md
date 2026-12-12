@@ -25,6 +25,7 @@ These English documents are the source of truth. Chinese translations live in
 | [MFA](./mfa.md) | TOTP + recovery codes, enforcement policy, session model, API and audit actions |
 | [Directory sync](./directory-sync.md) | LDAP / HTTP JSON pull, bind-through sign-in, scheduling, `signet sync` CLI, SCIM push hardening |
 | [Directory mapping UX](./directory-mapping-ux.md) | The field-mapping interaction spec shared by both pull kinds (English only) |
+| [ECS mapping](./ecs.md) | Audit and access-log fields mapped onto Elastic Common Schema, with an ingest pipeline (English only) |
 
 ## Integrate it
 
