@@ -143,16 +143,20 @@ The sign-in participants, one page each:
   Clients): create / edit / enable · disable / rotate secret / delete / test
   drive, with the manager boundary and IP allowlists described below
 - **Providers** (`/providers`, admin) — upstream identity providers people sign
-  in with: add, edit, delete and enable/disable via GitHub / Google / Feishu /
-  WeChat Open Platform / generic OIDC; each provider shows its **Callback URL**
-  and the number of bound accounts; an empty secret on edit means "keep
-  unchanged" (secrets are never returned). The dialog follows the operator's
-  work: type & name (name and code are suggested from the type until edited),
-  credentials with one line of per-type console guidance, the **exact callback
-  URL** to paste into the provider's console, and — for generic OIDC — a
-  **Check** button that fetches the discovery document live (same outbound
+  in with: add, edit, delete and enable/disable GitHub / Google / Feishu /
+  WeChat Open Platform / generic OIDC. One card per provider — display name,
+  code, enabled state, linked-account count — with enable/disable, edit and
+  delete in the card's action menu, enabled providers first. The callback URL
+  is a setup-time artifact: the page shows the shared **URL pattern** once, and
+  each provider's exact URL lives in its edit dialog. The dialog follows the
+  operator's work: type & name (name and code are suggested from the type until
+  edited), credentials with one line of per-type console guidance, the **exact
+  callback URL** to paste into the provider's console, and — for generic OIDC —
+  a **Check** button that fetches the discovery document live (same outbound
   policy as a real sign-in, uncached) and shows the endpoints it names, so a
-  typo'd issuer fails here rather than at first sign-in
+  typo'd issuer fails here rather than at first sign-in. The page covers
+  sign-in only; bringing people in from a directory is configured under
+  **Directory sync**
 - **Devices** (`/devices`) — device-authorization ceremonies across the tenant,
   with **Revoke** for pending or approved grants (an approved grant's refresh
   tokens die with it); the human's approval page stays `/device`
