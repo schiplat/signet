@@ -3,7 +3,9 @@ pub(crate) mod totp_util;
 /// TOTP primitives reachable from integration tests. Both exist for
 /// `tests/totp_verify.rs` — the server only generates a secret at enrollment
 /// shape and verifies codes afterwards; the alias avoids colliding with the
-/// internal import above.
+/// internal import above. `hash_recovery_codes` rides along for the recovery
+/// single-use test (`tests/totp_login_gates.rs`).
+pub use totp_util::hash_recovery_codes;
 pub use totp_util::{
     code_for_step, generate_totp_secret as new_totp_secret_for_tests, verify_totp_code,
     verify_totp_code_step,
@@ -29,10 +31,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::net::SocketAddr;
 use time::Duration as TimeDuration;
-use totp_util::{
-    generate_recovery_codes, generate_totp_secret, hash_recovery_codes, match_recovery_code,
-    otpauth_uri,
-};
+use totp_util::{generate_recovery_codes, generate_totp_secret, match_recovery_code, otpauth_uri};
 use uuid::Uuid;
 
 pub const MFA_COOKIE: &str = "signet_mfa";
