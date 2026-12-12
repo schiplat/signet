@@ -113,6 +113,17 @@ curl -s -b /tmp/signet_cookies.txt -X POST "$ISSUER/api/v1/admin/webhooks" \
   -H 'Content-Type: application/json' \
   -d '{"url":"https://open.feishu.cn/open-apis/bot/v2/hook/xxx","kind":"feishu","secret":"飞书加签secret"}'
 
+# 就地编辑：轮换 URL、切换类型、替换或清除密钥、启停、替换订阅。
+# 每个字段均可选，省略的字段保持原值。
+curl -s -b /tmp/signet_cookies.txt -X PATCH "$ISSUER/api/v1/admin/webhooks/{id}" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://hooks.example.com/audit-v2","kind":"generic","secret":"新的hmac-secret","enabled":true,"events":["auth.login_failed","user.disable"]}'
+
+# 移除签名密钥（此后投递不签名）
+curl -s -b /tmp/signet_cookies.txt -X PATCH "$ISSUER/api/v1/admin/webhooks/{id}" \
+  -H 'Content-Type: application/json' \
+  -d '{"clear_secret":true}'
+
 # 删除
 curl -s -b /tmp/signet_cookies.txt -X DELETE "$ISSUER/api/v1/admin/webhooks/{id}"
 
@@ -122,7 +133,9 @@ curl -s -b /tmp/signet_cookies.txt "$ISSUER/api/v1/admin/webhooks/{id}/deliverie
 
 创建请求体：`{ "url": string, "secret"?: string, "kind"?: "generic" | "feishu" }`（`kind` 缺省 `generic`；`secret` 缺省不签名/不加签）。
 
-> 管理台「**Integrations**」页提供同样能力的图形界面（含飞书预设与投递状态），推荐日常用 UI。
+编辑请求体：`{ "url"?, "kind"?, "secret"?, "clear_secret"?, "enabled"?, "events"? }` —— 每个字段均可选，省略的字段保持原值；`clear_secret: true` 移除签名密钥；`events` 空/缺省 = 订阅全部事件。轮换后的 URL 会重新过出站守卫（http(s)、公网可达），编辑无法把 webhook 悄悄指回部署自身网络。
+
+> 管理台「**Webhooks**」页提供同样能力的图形界面（编辑弹框可轮换 URL/kind/密钥、启停、改订阅，并查看投递状态），推荐日常用 UI。
 
 ### 2.2 事件负载（payload）
 

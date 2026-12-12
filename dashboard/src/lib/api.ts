@@ -1794,6 +1794,8 @@ export type Webhook = {
   kind: WebhookKind;
   enabled: boolean;
   secret_set: boolean;
+  /** Subscribed audit actions; empty = every event. */
+  events: string[];
 };
 
 export type WebhookDelivery = {
@@ -1814,9 +1816,30 @@ export async function createWebhook(body: {
   url: string;
   secret?: string;
   kind?: WebhookKind;
+  events?: string[];
 }) {
   const res = await fetch("/api/v1/admin/webhooks", {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(body),
+  });
+  return parseJson<Webhook>(res);
+}
+
+export async function patchWebhook(
+  id: string,
+  body: {
+    url?: string;
+    kind?: WebhookKind;
+    secret?: string;
+    clear_secret?: boolean;
+    enabled?: boolean;
+    events?: string[];
+  },
+) {
+  const res = await fetch(`/api/v1/admin/webhooks/${id}`, {
+    method: "PATCH",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
     body: JSON.stringify(body),

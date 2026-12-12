@@ -472,7 +472,7 @@ refresh tokens are SHA-256 hashed.
   outcomes are stored in `webhook_deliveries`.
 - Two types: `generic` (raw JSON plus an `x-signet-signature` HMAC header) and
   `feishu` (a Feishu card with `timestamp`/`sign` in the body).
-- The dashboard's Integrations page creates, deletes and inspects recent
+- The dashboard's Webhooks page creates, edits, deletes and inspects recent
   deliveries.
 
 ### 6.6 SCIM v2

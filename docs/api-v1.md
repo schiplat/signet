@@ -577,7 +577,7 @@ counter is updated after a successful sign-in.
 |-----------|------|------|
 | `GET /api/v1/admin/webhooks` | admin | List webhooks (with `kind`, `secret_set`, `events`) |
 | `POST /api/v1/admin/webhooks` | admin | body `{ url, secret?, kind?, events? }`; `kind` is `generic` (default) or `feishu`; `events` is the subscribed audit-action list (empty/absent = all) |
-| `PATCH /api/v1/admin/webhooks/{id}` | admin | body `{ events? }`: replace the subscription (empty/absent = all) |
+| `PATCH /api/v1/admin/webhooks/{id}` | admin | body `{ url?, kind?, secret?, clear_secret?, enabled?, events? }`: every field is optional and omitted fields keep their stored value; `clear_secret: true` removes the signing secret; empty/absent `events` = all |
 | `DELETE /api/v1/admin/webhooks/{id}` | admin | Delete |
 | `GET /api/v1/admin/webhooks/{id}/deliveries` | admin | The latest 50 delivery results |
 

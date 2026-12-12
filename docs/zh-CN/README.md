@@ -48,7 +48,6 @@ Signet 是面向内部系统的统一身份认证服务（OIDC IdP）。本页�
 | 手机号短信验证绑定 | `phone` 目前是未验证的联系信息；绑定需要短信网关与发送限流/防重放 |
 | SCIM 组写入 `directory_groups`：目录树的成员编辑 | SCIM 成员关系走 `directory_groups`，计数与 claim 均已生效；但目录树对 SCIM 组的成员编辑仍写本地列，从树上移除 SCIM 成员会同时清理两列 |
 | 上游样例 probe 的原始属性视图 | probe 返回规范化条目（同步实际读到的字段）；原始上游属性文档仍需粘贴 |
-| Webhook 接收方管理 | 订阅在创建时设置，`PATCH /admin/webhooks/{id}` 可改；URL/kind 的就地编辑表单未实现 |
 
 有意不做：SAML、钉钉/企微连接器、多活动实例水平扩展、部门层级前缀匹配，
 以及 WebAuthn attestation 绑定（接受任何 WebAuthn 认证器）。

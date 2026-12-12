@@ -461,9 +461,23 @@ fn format_md(payload: &Value) -> String {
     lines.join("\n")
 }
 
-/// Narrows (or widens) a webhook's event subscription after creation.
+/// Edits a webhook after creation: URL, kind, secret, enabled, and the event
+/// subscription.
+///
+/// Every field is optional; a field the caller omits keeps its stored value.
+/// The one deliberate exception is the secret: `secret: null` would be
+/// ambiguous (clear it? skip it?), so a rotation is `secret: "<new>"` and a
+/// removal is the explicit `clear_secret: true`.
 #[derive(Debug, Deserialize)]
 struct PatchWebhookBody {
+    url: Option<String>,
+    kind: Option<String>,
+    /// A replacement signing secret (stored encrypted). Ignored when
+    /// `clear_secret` is set.
+    secret: Option<String>,
+    /// Removes the configured secret, so future deliveries go unsigned.
+    clear_secret: Option<bool>,
+    enabled: Option<bool>,
     /// The full new list; empty or absent = every event.
     #[serde(default)]
     events: Option<Vec<String>>,
@@ -479,16 +493,98 @@ async fn patch_webhook(
     let actor = crate::auth::current_user(&state, &headers).await?;
     require_admin_role(&actor)?;
     let ip = crate::http::extract::audit_ip(audit_ip);
+
+    if body.url.is_none()
+        && body.kind.is_none()
+        && body.secret.is_none()
+        && !body.clear_secret.unwrap_or(false)
+        && body.enabled.is_none()
+        && body.events.is_none()
+    {
+        return Err(AppError::bad_request(
+            "empty patch: send at least one of url, kind, secret, clear_secret, enabled, events",
+        ));
+    }
+
+    let url = body.url.as_deref().map(str::trim).map(str::to_string);
+    if let Some(url) = &url {
+        // Same gate as create: a rotated destination must be http(s) and
+        // publicly routable, or the edit becomes an SSRF redirect.
+        crate::outbound::ensure_allowed(url, state.config.outbound_allow_private).await?;
+    }
+    let kind = match &body.kind {
+        Some(k) => Some(normalize_kind(Some(k.clone()))?),
+        None => None,
+    };
     let events = validate_events(body.events.as_deref())?;
 
-    let row = sqlx::query_as::<_, Webhook>(
-        "UPDATE webhooks SET events = $2, updated_at = NOW() WHERE id = $1 RETURNING {WEBHOOK_COLS}",
-    )
+    // The secret never leaves the database: it is read, optionally replaced or
+    // cleared, and written back in one statement, so a concurrent patch cannot
+    // resurrect a cleared secret.
+    let mut tx = state.pool.begin().await?;
+    let current: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT secret_enc FROM webhooks WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((current_secret,)) = current else {
+        return Err(AppError::NotFound("webhook not found".into()));
+    };
+    let new_secret = if body.clear_secret.unwrap_or(false) {
+        None
+    } else {
+        match body
+            .secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(s) => Some(state.encryptor.encrypt(s)),
+            None => current_secret,
+        }
+    };
+
+    let row = sqlx::query_as::<_, Webhook>(&format!(
+        r#"
+            UPDATE webhooks SET
+                url = COALESCE($2, url),
+                kind = COALESCE($3, kind),
+                secret_enc = $4,
+                enabled = COALESCE($5, enabled),
+                events = COALESCE($6, events),
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING {WEBHOOK_COLS}
+            "#
+    ))
     .bind(id)
+    .bind(&url)
+    .bind(&kind)
+    .bind(&new_secret)
+    .bind(body.enabled)
     .bind(&events)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("webhook not found".into()))?;
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let row = row.ok_or_else(|| AppError::NotFound("webhook not found".into()))?;
+
+    let mut changed = Vec::new();
+    if url.is_some() {
+        changed.push("url");
+    }
+    if kind.is_some() {
+        changed.push("kind");
+    }
+    if body.secret.is_some() || body.clear_secret.unwrap_or(false) {
+        changed.push("secret");
+    }
+    if body.enabled.is_some() {
+        changed.push("enabled");
+    }
+    if body.events.is_some() {
+        changed.push("events");
+    }
 
     crate::audit::record(
         &state,
@@ -497,7 +593,10 @@ async fn patch_webhook(
             action: "webhook.update",
             resource_type: "webhook",
             resource_id: Some(row.id.to_string()),
-            detail: json!({ "url": row.url, "events": events }),
+            // Field names only: the audit trail records what changed, never
+            // the secret itself or the full destination URL on a secret-only
+            // rotation.
+            detail: json!({ "url": row.url, "changed": changed, "events": row.events }),
             ip,
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Plus, Send, Trash2, Webhook as WebhookIcon } from "@lucide/vue";
-import { onMounted, ref, useId } from "vue";
+import { Pencil, Plus, Send, Trash2, Webhook as WebhookIcon } from "@lucide/vue";
+import { computed, onMounted, ref, useId } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import { useDialog } from "@/composables/useDialog";
@@ -9,6 +9,7 @@ import {
   deleteWebhook,
   listWebhookDeliveries,
   listWebhooks,
+  patchWebhook,
   type Webhook,
   type WebhookDelivery,
   type WebhookKind,
@@ -31,12 +32,30 @@ const deliveriesLoading = ref(false);
 const deletingId = ref<string | null>(null);
 
 /*
+ * Edit state: which webhook the dialog is open for, plus the draft fields.
+ * The secret field starts empty every time — the API answers `secret_set`
+ * instead of echoing the secret, so an empty field means "leave it alone"
+ * and the checkbox below it is what removes one.
+ */
+const editing = ref<Webhook | null>(null);
+const editSaving = ref(false);
+const editUrl = ref("");
+const editKind = ref<WebhookKind>("generic");
+const editSecret = ref("");
+const editClearSecret = ref(false);
+const editEnabled = ref(true);
+const editEvents = ref("");
+const editErr = ref("");
+
+/*
  * The two dialogs share the dashboard dialog behaviour: scroll lock, focus
  * in/out, Tab containment. Escape mirrors each backdrop's guard, so an
  * in-flight save cannot be dismissed mid-request.
  */
 const webhookPanel = ref<HTMLElement | null>(null);
+const editPanel = ref<HTMLElement | null>(null);
 const a11yWebhook = useDialog(webhookPanel, showCreate);
+const a11yEdit = useDialog(editPanel, computed(() => editing.value !== null));
 const iv = useId();
 
 async function refresh() {
@@ -83,6 +102,51 @@ async function onCreate() {
   }
 }
 
+function openEdit(w: Webhook) {
+  editing.value = w;
+  editUrl.value = w.url;
+  editKind.value = w.kind;
+  editSecret.value = "";
+  editClearSecret.value = false;
+  editEnabled.value = w.enabled;
+  editEvents.value = w.events.join("\n");
+  editErr.value = "";
+}
+
+async function onEditSave() {
+  if (!editing.value) return;
+  editErr.value = "";
+  if (!/^https?:\/\//.test(editUrl.value.trim())) {
+    editErr.value = "URL must start with http:// or https://";
+    return;
+  }
+  const events = editEvents.value
+    .split(/[\n,]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  editSaving.value = true;
+  try {
+    const patch: Parameters<typeof patchWebhook>[1] = {
+      url: editUrl.value.trim(),
+      kind: editKind.value,
+      enabled: editEnabled.value,
+      events,
+    };
+    if (editClearSecret.value) {
+      patch.clear_secret = true;
+    } else if (editSecret.value.trim()) {
+      patch.secret = editSecret.value.trim();
+    }
+    await patchWebhook(editing.value.id, patch);
+    editing.value = null;
+    await refresh();
+  } catch (e) {
+    editErr.value = e instanceof Error ? e.message : "Save failed";
+  } finally {
+    editSaving.value = false;
+  }
+}
+
 async function onDelete(id: string) {
   deletingId.value = id;
   try {
@@ -112,6 +176,9 @@ function kindLabel(k: WebhookKind) {
   return k === "feishu" ? "Feishu" : "Generic";
 }
 
+function eventsLabel(w: Webhook) {
+  return w.events.length === 0 ? "All events" : `${w.events.length} subscribed`;
+}
 </script>
 
 <template>
@@ -168,6 +235,7 @@ function kindLabel(k: WebhookKind) {
                 >
                   Disabled
                 </span>
+                <span class="type-meta text-[11px]">{{ eventsLabel(w) }}</span>
               </div>
               <p class="mt-1 truncate font-mono text-xs">{{ w.url }}</p>
               <p class="type-meta mt-0.5 text-[11px]">
@@ -178,6 +246,14 @@ function kindLabel(k: WebhookKind) {
               <UiButton variant="ghost" size="sm" @click="viewDeliveries(w)">
                 <Send class="h-3.5 w-3.5" />
                 Deliveries
+              </UiButton>
+              <UiButton
+                variant="ghost"
+                size="icon"
+                aria-label="Edit webhook"
+                @click="openEdit(w)"
+              >
+                <Pencil class="h-4 w-4" />
               </UiButton>
               <UiButton
                 variant="ghost"
@@ -279,6 +355,85 @@ function kindLabel(k: WebhookKind) {
       </div>
     </Teleport>
 
+    <!-- Edit webhook modal -->
+    <Teleport to="body">
+      <div
+        v-if="editing"
+        class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 sm:items-center"
+      >
+        <div class="absolute inset-0 bg-black/30 backdrop-blur-sm" @click="!editSaving && (editing = null)" />
+        <div
+          ref="editPanel"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit webhook"
+          tabindex="-1"
+          class="relative z-10 my-auto w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain surface-card p-6 focus:outline-none"
+          @keydown="a11yEdit.onKeydown"
+          @keydown.esc="!editSaving && (editing = null)"
+        >
+          <h2 class="mb-4 text-base font-semibold">Edit webhook</h2>
+          <form class="space-y-3.5" @submit.prevent="onEditSave">
+            <div>
+              <label class="type-label mb-1.5 block" :for="`${iv}-e-kind`">Type</label>
+              <select :id="`${iv}-e-kind`" v-model="editKind" class="field-input">
+                <option value="feishu">Feishu custom bot</option>
+                <option value="generic">Generic (raw JSON + HMAC header)</option>
+              </select>
+            </div>
+            <div>
+              <label class="type-label mb-1.5 block" :for="`${iv}-e-url`">Webhook URL</label>
+              <input :id="`${iv}-e-url`" v-model="editUrl" class="field-input" required />
+            </div>
+            <div>
+              <label class="type-label mb-1.5 block" :for="`${iv}-e-secret`">
+                Signature secret ({{ editing.secret_set ? "configured" : "none" }})
+              </label>
+              <input
+                :id="`${iv}-e-secret`"
+                v-model="editSecret"
+                class="field-input"
+                :placeholder="editing.secret_set ? 'Leave empty to keep the saved secret' : 'Add one to sign deliveries'"
+                :disabled="editClearSecret"
+              />
+              <label class="mt-2 flex items-center gap-2 text-xs text-muted-foreground" :for="`${iv}-e-clear`">
+                <input :id="`${iv}-e-clear`" v-model="editClearSecret" type="checkbox" />
+                Remove the secret (deliveries go unsigned)
+              </label>
+            </div>
+            <div>
+              <label class="type-label mb-1.5 block" :for="`${iv}-e-enabled`">Delivery</label>
+              <label class="flex items-center gap-2 text-xs text-muted-foreground" :for="`${iv}-e-enabled`">
+                <input :id="`${iv}-e-enabled`" v-model="editEnabled" type="checkbox" />
+                Enabled — push audit events to this endpoint
+              </label>
+            </div>
+            <div>
+              <label class="type-label mb-1.5 block" :for="`${iv}-e-events`">Subscribed events</label>
+              <textarea
+                :id="`${iv}-e-events`"
+                v-model="editEvents"
+                class="field-input min-h-20 font-mono text-xs"
+                placeholder="auth.login&#10;user.disable"
+              ></textarea>
+              <p class="type-meta mt-1 text-[11px]">
+                One audit action per line, e.g. <code>auth.login_failed</code>. Empty subscribes
+                to every event.
+              </p>
+            </div>
+            <p v-if="editErr" class="field-error">{{ editErr }}</p>
+            <div class="flex justify-end gap-2 pt-1">
+              <UiButton type="button" variant="ghost" size="sm" :disabled="editSaving" @click="editing = null">
+                Cancel
+              </UiButton>
+              <UiButton type="submit" size="sm" :disabled="editSaving">
+                {{ editSaving ? "Saving…" : "Save" }}
+              </UiButton>
+            </div>
+          </form>
+        </div>
+      </div>
+    </Teleport>
 
   </div>
 </template>

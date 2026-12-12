@@ -127,6 +127,18 @@ curl -s -b /tmp/signet_cookies.txt -X POST "$ISSUER/api/v1/admin/webhooks" \
   -H 'Content-Type: application/json' \
   -d '{"url":"https://open.feishu.cn/open-apis/bot/v2/hook/xxx","kind":"feishu","secret":"<feishu-signing-secret>"}'
 
+# Edit in place: rotate the URL, switch kind, replace or clear the secret,
+# enable/disable, and replace the subscription. Every field is optional;
+# omitted fields keep their stored value.
+curl -s -b /tmp/signet_cookies.txt -X PATCH "$ISSUER/api/v1/admin/webhooks/{id}" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://hooks.example.com/audit-v2","kind":"generic","secret":"new-hmac-secret","enabled":true,"events":["auth.login_failed","user.disable"]}'
+
+# Remove the signing secret (deliveries go unsigned)
+curl -s -b /tmp/signet_cookies.txt -X PATCH "$ISSUER/api/v1/admin/webhooks/{id}" \
+  -H 'Content-Type: application/json' \
+  -d '{"clear_secret":true}'
+
 # Delete
 curl -s -b /tmp/signet_cookies.txt -X DELETE "$ISSUER/api/v1/admin/webhooks/{id}"
 
@@ -137,8 +149,16 @@ curl -s -b /tmp/signet_cookies.txt "$ISSUER/api/v1/admin/webhooks/{id}/deliverie
 Create body: `{ "url": string, "secret"?: string, "kind"?: "generic" | "feishu" }`
 (`kind` defaults to `generic`; without `secret` nothing is signed).
 
-> The dashboard's **Integrations** page offers the same capabilities with a UI
-> (Feishu preset and delivery status included) — prefer it for daily use.
+Patch body: `{ "url"?, "kind"?, "secret"?, "clear_secret"?, "enabled"?, "events"? }` —
+every field is optional and omitted fields keep their stored value;
+`clear_secret: true` removes the signing secret, and empty/absent `events`
+subscribes to every event. A rotated URL re-runs the outbound guard
+(http(s), publicly routable), so an edit cannot silently point a webhook at
+the deployment's own network.
+
+> The dashboard's **Webhooks** page offers the same capabilities with a UI
+> (edit dialog with URL/kind/secret rotation, the enabled switch, the
+> subscription list, and delivery status) — prefer it for daily use.
 
 ### 2.2 Event payload
 

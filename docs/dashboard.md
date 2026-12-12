@@ -281,9 +281,11 @@ Both ways directory users get into Signet, on one page:
 The outbound side of the audit trail: every audit event is pushed to each
 enabled subscription, so this page lives next to **Audit logs**.
 
-- List / create / delete subscriptions, type **Feishu** (custom bot with card
+- List / create / edit / delete subscriptions, type **Feishu** (custom bot with card
   rendering and signature verification) or **Generic** (raw JSON plus an
   `x-signet-signature` HMAC header)
+- The edit dialog rotates the URL, the kind and the signing secret, toggles
+  delivery on/off, and replaces the event subscription
 - Per-subscription recent deliveries with the status code and outcome
 - The old `/integrations` URL redirects here. SCIM provisioning moved to
   **Directory sync** and the WebAuthn relying-party identity to **Settings →

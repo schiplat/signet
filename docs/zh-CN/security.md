@@ -219,7 +219,7 @@
 ### 6.5 Webhooks 事件推送
 - 每条审计事件写入后异步 POST 到所有启用的 webhook，投递结果写入 `webhook_deliveries`。
 - 两种类型：`generic`（原始 JSON + `x-signet-signature` HMAC 头）与 `feishu`（飞书卡片 + 加签 `timestamp`/`sign` 写入 body）。
-- 管理台「Integrations」页可增删 webhook 并查看最近投递状态。
+- 管理台「Webhooks」页可增删改 webhook 并查看最近投递状态。
 
 ### 6.6 SCIM v2
 - `/scim/v2/Users`、`/scim/v2/Groups` 提供企业目录（Okta/Entra 等）用户与组同步，Bearer token 认证。
