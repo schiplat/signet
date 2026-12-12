@@ -871,31 +871,29 @@ async function copyText(text: string): Promise<boolean> {
                   never widens it. Blank adds no restriction.
                 </p>
               </div>
-              <div class="grid grid-cols-2 gap-3">
-                <div>
-                  <label class="type-label mb-1.5 block" :for="`${iv}-sso-jit`">Auto-create accounts (JIT)</label>
-                  <select :id="`${iv}-sso-jit`" v-model="ssoForm.jit_mode" class="field-input">
-                    <option value="inherit">Follow global setting</option>
-                    <option value="on">Always (override global off)</option>
-                    <option value="off">Never (override global on)</option>
-                  </select>
-                  <p class="type-meta mt-1 text-[11px]">
-                    A first sign-in with a trusted email creates a local member. “Never” only
-                    links existing accounts.
-                  </p>
-                </div>
-                <div>
-                  <label class="type-label mb-1.5 block" :for="`${iv}-sso-email-trust`">Email trust</label>
-                  <select :id="`${iv}-sso-email-trust`" v-model="ssoForm.email_trust" class="field-input">
-                    <option value="inherit">Provider's own verified flag</option>
-                    <option value="any">Any returned email counts as verified</option>
-                    <option value="verified">Require the verified flag</option>
-                  </select>
-                  <p class="type-meta mt-1 text-[11px]">
-                    Keep the default where the provider reports a verified flag (GitHub, Google,
-                    OIDC). Feishu reports none; WeChat has no email API.
-                  </p>
-                </div>
+              <div>
+                <label class="type-label mb-1.5 block" :for="`${iv}-sso-jit`">Auto-create accounts (JIT)</label>
+                <select :id="`${iv}-sso-jit`" v-model="ssoForm.jit_mode" class="field-input">
+                  <option value="inherit">Follow global setting</option>
+                  <option value="on">Always (override global off)</option>
+                  <option value="off">Never (override global on)</option>
+                </select>
+                <p class="type-meta mt-1 text-[11px]">
+                  A first sign-in with a trusted email creates a local member. “Never” only
+                  links existing accounts.
+                </p>
+              </div>
+              <div>
+                <label class="type-label mb-1.5 block" :for="`${iv}-sso-email-trust`">Email trust</label>
+                <select :id="`${iv}-sso-email-trust`" v-model="ssoForm.email_trust" class="field-input">
+                  <option value="inherit">Provider's own verified flag</option>
+                  <option value="any">Any returned email counts as verified</option>
+                  <option value="verified">Require the verified flag</option>
+                </select>
+                <p class="type-meta mt-1 text-[11px]">
+                  Keep the default where the provider reports a verified flag (GitHub, Google,
+                  OIDC). Feishu reports none; WeChat has no email API.
+                </p>
               </div>
             </div>
 
