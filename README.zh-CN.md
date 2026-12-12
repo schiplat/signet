@@ -18,21 +18,21 @@ Signet 是面向内部系统的统一身份服务（OIDC IdP）：部署面收�
 
 **能力清单：**
 
-- **OIDC IdP**：authorize / token / PKCE（强制）/ refresh / userinfo / JWKS / end_session / revoke；支持 public client（SPA，RFC 8252，无 client secret）
-- **Dashboard**：合并的 **Directory**（用户 + 组织树；每用户在线会话面板，可逐设备登出）、应用（Applications）、第三方登录（Providers）、设备授权（Devices，全实例视角、可吊销）、Consent 管理（可搜索、可撤回）、审计日志、总览统计（可按 client 过滤）、MFA、Passkey、Webhook、SCIM
-- **组/部门组织树**：Dashboard → Directory 管理一棵 `department` / `group` 树，含成员、移动、改名与防环校验；OIDC `groups` claim 只下发直接组名。SCIM/目录同步的节点会出现在树里，但名称与成员仍归来源管理
-- **客户端自助注册**：任何登录用户可在 Dashboard → My apps 注册并管理自己的应用（应用名 + 回调地址），按 owner 隔离、secret 只显示一次；管理员仍可全局管理（Name / Owner 列）
-- **品牌定制**：**Logo 上传**（PNG/JPEG/WebP ≤256 KB，拒绝 SVG），应用于侧栏、登录、初始化、重置与同意页，无需重新部署；产品名由部署时的 `SIGNET_BRAND_NAME` 决定
-- **公开注册（默认关闭）**：Settings → Public sign-up，需先配置 SMTP 与 CAPTCHA 才能开启。提交申请不建号，点击 30 分钟单次邮件链接后才创建普通 `member`（无分组）；只有开启后登录页才显示 **Create account**
-- **首次使用引导**：Overview 为管理员展示实时检查面板（issuer 可达性/HTTPS、SMTP 完整性、首个启用客户端），必填步骤未通过前不可关闭
-- **签名密钥轮换**（`signet keys rotate` / `keys prune`）：JWKS 同时发布新旧公钥，已签发 token 不受影响
-- **第三方登录（身份联邦）**：GitHub · Google · 飞书 · 微信开放平台 · 通用 OIDC（通用 provider 的 issuer 可在保存前做 discovery 校验）  
-  绑定：上游已验证邮箱匹配本地账号 → 自动绑定；否则按 JIT 策略（全局 Settings 开关 + **每个 provider 可独立覆盖** `jit_mode`，并可单独配置 email 可信级别 `email_trust`）**JIT 创建** `member` 并登录；再否则暂存 15 分钟待密码绑定。本地 MFA / 强制改密策略对第三方登录同样生效。详见 [docs/api-v1.md §12](./docs/zh-CN/api-v1.md#12-第三方登录身份联邦)
-- **目录同步**：LDAP / HTTP JSON 拉取 + SCIM v2 推送，bind 直通登录，定时调度与 `signet sync` CLI；字段映射可用真实目录探针校验；防批量误停用熔断（一次运行要停用超过半数来源账号时拒绝执行）
-- **Forward-auth**：保护没有 OIDC 能力的内部服务（Grafana、Prometheus、传统后台）：nginx `auth_request` / Traefik ForwardAuth / Caddy 转发校验，Signet 验证会话后返回 `X-Forwarded-User/Email/Groups`
-- **设备码授权（RFC 8628）**：CLI 与电视等无跳转设备的登录——设备显示码，在 `/device` 批准（scope 收窄、15 分钟有效、`slow_down` 轮询）
+- **OIDC IdP**：授权码 + 强制 PKCE、refresh token、userinfo、JWKS、RP 发起登出与 token 吊销；public client（SPA 与原生应用）无需 client secret
+- **MFA 与 Passkey**：TOTP + 恢复码、WebAuthn passkey，支持全局或按用户强制；每个账户可查看会话并按设备吊销
+- **组与部门**：同一棵组织树承载分组与部门结构，移动防环；OIDC `groups` claim 只下发直接成员，SCIM 与目录同步拥有的节点仍归来源管理
+- **客户端自助注册**：用户无需管理员即可注册并管理自己的应用——按 owner 隔离，secret 只显示一次，管理员保留全局管理权
+- **品牌定制**：Logo 上传应用于所有登录相关界面，无需重新部署；产品名在部署时固定
+- **公开注册（可选开启）**：自助注册须经单次邮件链接确认才创建账号；新账号为普通 `member`
+- **首次使用引导**：检查面板持续提示 issuer、邮件中继与首个客户端直至配置完成
+- **第三方登录（身份联邦）**：GitHub · Google · 飞书 · 微信开放平台 · 通用 OIDC；已验证邮箱自动绑定、JIT 创建或短时待绑定，本地 MFA 与密码策略同样生效。详见 [docs/api-v1.md §12](./docs/zh-CN/api-v1.md#12-第三方登录身份联邦)
+- **目录同步**：LDAP 与 HTTP JSON 拉取 + SCIM v2 推送，bind 直通登录，可按计划或经 CLI 驱动；字段映射可对真实目录校验，防批量误停用熔断会拒绝停用超过半数来源账号的运行
+- **Forward-auth**：为无法支持 OIDC 的内部服务验证会话，并把已认证身份传递给反向代理
+- **设备码授权**（RFC 8628）：CLI 与电视通过另一设备批准短码登录，scope 收窄、`slow_down` 轮询
 - **客户端凭证模式（M2M）**：后端服务以自身身份铸造 token，scope 收窄到注册范围
-- **安全告警（邮件 + 站内）**：事件目录驱动、按项开关——账户侧（新设备 / 新 IP 登录、改密、passkey 与 API token 变更、授权应用…）与管理员侧（issuer、邮件中继、客户端 secret 轮换、目录同步冲突…）；站内铃铛不依赖邮件服务可用；双通道都经持久化 outbox 投递，绝不阻塞业务操作；账户侧偏好由每个用户自助管理
+- **安全告警**：按事件配置的邮件与站内通知，覆盖账户活动与管理变更；站内通道不依赖邮件，投递绝不阻塞所描述的业务操作，账户侧偏好由每个用户自助管理
+- **审计与 Webhook**：每次登录、授权与管理变更都记入防篡改审计日志，并通过 HMAC 签名（兼容飞书）的 webhook 外发
+- **签名密钥轮换**：轮换签名密钥不影响已签发的 token
 
 ![Dashboard 总览](./docs/screenshot_overview.png)
 

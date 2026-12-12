@@ -18,21 +18,21 @@ Signet is a unified identity service (OIDC IdP) for internal systems: the deploy
 
 **Capability list:**
 
-- **OIDC IdP**: authorize / token / PKCE (mandatory) / refresh / userinfo / JWKS / end_session / revoke; public clients (SPA, RFC 8252, no client secret)
-- **Dashboard**: a combined **Directory** (users + org tree; a per-user live session panel with per-device sign-out), Applications, Providers (third-party sign-in), Devices (device-authorization ceremonies tenant-wide, revocable), Consents (searchable, withdrawable), audit logs, overview stats (client-scoped), MFA, passkeys, webhooks, SCIM
-- **Groups & departments as one tree**: Dashboard → Directory manages an organisational tree (`department` / `group`), membership and move/rename with cycle protection; the OIDC `groups` claim publishes direct group names. SCIM- and directory-owned nodes appear in the tree but stay managed by their source
-- **Self-service OAuth clients**: any signed-in user can register and manage their own app (name + redirect URIs) under Dashboard → My apps — owner-scoped, secret shown once, admins keep global control (Name / Owner columns)
-- **Branding**: **logo upload** (PNG/JPEG/WebP ≤256 KiB, SVG rejected), applied to the sidebar, sign-in, setup, reset and consent pages — no redeploy; the product name follows `SIGNET_BRAND_NAME` at deploy time
-- **Public sign-up (opt-in)**: Settings → Public sign-up, off by default and only enabled with SMTP + CAPTCHA ready. A request creates no account until a 30-minute single-use email link is confirmed; new accounts are plain `member`s with no groups. Sign-in shows **Create account** only when the switch is on
-- **First-run setup guide**: Overview shows administrators a live check panel (issuer reachability/HTTPS, SMTP completeness, first enabled client) until the required steps pass
-- **Signing-key rotation** (`signet keys rotate` / `keys prune`): the JWKS key ring keeps outstanding tokens verifiable while old keys retire
-- **Third-party sign-in** (identity federation): GitHub · Google · Feishu · WeChat Open Platform · generic OIDC (a generic provider's issuer can be verified by discovery check before saving).  
-  Binding: verified email match → auto-link; else **JIT create** a `member` per the JIT policy (global Settings switch + per-provider `jit_mode` override and `email_trust`); otherwise stash the pending identity (15 min) for password bind. Local MFA / forced-password policies apply to third-party sign-in too. Details: [docs/api-v1.md §12](./docs/api-v1.md#12-third-party-sign-in-identity-federation)
-- **Directory sync**: LDAP / HTTP JSON pull plus SCIM v2 push, bind-through sign-in, a scheduler and the `signet sync` CLI; the field mapping can be probed against the live directory; mass-disable breakers refuse a run that would disable more than half of a source's linked users
-- **Forward-auth**: protect internal services that have no OIDC support (Grafana, Prometheus, legacy admin panels) through nginx `auth_request`, Traefik `ForwardAuth` or Caddy — Signet verifies the session and returns `X-Forwarded-User/Email/Groups`
-- **Device Authorization Grant** (RFC 8628): CLI and TV sign-in — the device shows a code, you approve it at `/device` (scope-clamped, 15-minute codes, slow_down polling)
-- **Client credentials grant** (M2M): backend services mint tokens as themselves, scopes clamped to the client's registration
-- **Security alerts (email + in-app)**: catalogue-driven, switchable per event — to the account (new device / IP sign-in, password change, passkey and API-token changes, authorised applications…) and to the administrators (issuer, mail relay, client secret rotation, sync conflicts…); the in-app bell does not depend on the mail path; both channels deliver through the durable outbox and never fail the operation they describe; account-side preferences belong to each user
+- **OIDC IdP**: authorization code with required PKCE, refresh tokens, userinfo, JWKS, RP-initiated logout and token revocation; public clients (SPAs and native apps) need no client secret
+- **MFA and passkeys**: TOTP with recovery codes and WebAuthn passkeys, enforced globally or per user; sessions are visible per account and revocable per device
+- **Groups and departments**: one organisational tree for grouping and department structure, with cycle-safe moves; the OIDC `groups` claim publishes direct membership, and nodes owned by SCIM or directory sync stay under their source's control
+- **Self-service OAuth clients**: users register and manage their own clients without an administrator — owner-scoped, the secret disclosed once, admin override retained
+- **Branding**: logo upload applies to every sign-in surface without a redeploy; the product name is fixed at deploy time
+- **Public sign-up (opt-in)**: self-registration gated by a single-use email link — no account exists before confirmation, and new accounts start as plain members
+- **First-run guidance**: a check panel flags the issuer, mail relay and first client until they are configured
+- **Third-party sign-in** (identity federation): GitHub · Google · Feishu · WeChat Open Platform · generic OIDC, with verified-email auto-linking, JIT provisioning or a short-lived pending bind; local MFA and password policies still apply. Details: [docs/api-v1.md §12](./docs/api-v1.md#12-third-party-sign-in-identity-federation)
+- **Directory sync**: LDAP and HTTP JSON pull plus SCIM v2 push, bind-through sign-in, scheduled or CLI-driven runs; mappings can be checked against the live directory, and mass-disable breakers refuse a run that would deactivate more than half of a source's accounts
+- **Forward-auth**: session verification for internal services that cannot speak OIDC, passing the authenticated identity to the proxy
+- **Device authorization** (RFC 8628): sign-in for CLIs and TVs through a short code approved from another device, with scope clamping and slow-down polling
+- **Client credentials** (M2M): backend services mint their own tokens, scoped to their registration
+- **Security alerts**: per-event email and in-app notifications for account activity and administrative changes; the in-app channel is independent of mail, delivery never blocks the operation it describes, and account-side preferences are per user
+- **Audit and webhooks**: every sign-in, consent and administrative change is recorded in a tamper-evident audit log and fans out to webhooks (HMAC-signed, Feishu-compatible)
+- **Key rotation**: signing keys rotate without invalidating tokens already issued
 
 ![Dashboard overview](./docs/screenshot_overview.png)
 
