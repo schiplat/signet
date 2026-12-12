@@ -1826,10 +1826,29 @@ export type Webhook = {
 export type WebhookDelivery = {
   id: string;
   event_id: string;
+  /** The audit action behind `event_id`; null when the audit row is gone. */
+  action: string | null;
+  actor_email: string | null;
+  /** Which outbox attempt this row is (1-based); retries of one event increment it. */
+  attempt: number;
   status_code: number | null;
   success: boolean;
+  /** Transport-layer error (DNS, timeout, outbound policy refusal). */
   error: string | null;
+  /** The receiver's own non-2xx body, truncated; null on success. */
+  response_body: string | null;
+  duration_ms: number | null;
   created_at: string;
+};
+
+/** One page of a webhook's delivery history. */
+export type WebhookDeliveryPage = {
+  items: WebhookDelivery[];
+  total: number;
+  /** The page width used (clamped by the server); step by this, not `items.length`. */
+  limit: number;
+  /** The offset used; a stale value falls back to the last page. */
+  offset: number;
 };
 
 export async function listWebhooks() {
@@ -1880,11 +1899,16 @@ export async function deleteWebhook(id: string) {
   return parseJson<{ ok: boolean }>(res);
 }
 
-export async function listWebhookDeliveries(id: string) {
-  const res = await fetch(`/api/v1/admin/webhooks/${id}/deliveries`, {
-    credentials: "include",
+export async function listWebhookDeliveries(id: string, limit: number, offset: number) {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
   });
-  return parseJson<WebhookDelivery[]>(res);
+  const res = await fetch(
+    `/api/v1/admin/webhooks/${encodeURIComponent(id)}/deliveries?${params}`,
+    { credentials: "include" },
+  );
+  return parseJson<WebhookDeliveryPage>(res);
 }
 
 // --- Integrations ---

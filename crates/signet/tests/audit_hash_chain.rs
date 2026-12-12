@@ -43,13 +43,22 @@ fn event(resource_id: Uuid) -> AuditEvent {
 }
 
 /// Writes `n` events through the ordinary path and returns their ids (found by
-/// the unique resource_id each carries).
+/// the unique resource_id each carries), **in seq order**.
+///
+/// The order matters to every caller: `probe_table` copies the rows ordered by
+/// `seq`, and the destructive cases index this list (`ids[1]` is "the middle
+/// row"). A bare `ANY` query returns rows in whatever order the planner likes —
+/// which usually looked sequential and occasionally was not. Deleting the last
+/// row instead of the middle one leaves the chain unbroken, so the assertion
+/// fails against correct behaviour; the failure showed up only when the suite
+/// ran under full parallel load.
 async fn write_and_ids(pool: &PgPool, n: usize) -> Vec<Uuid> {
     let ids: Vec<Uuid> = (0..n).map(|_| Uuid::new_v4()).collect();
     let events: Vec<AuditEvent> = ids.iter().map(|id| event(*id)).collect();
     record_many(&common::state().await.expect("state"), events).await;
     let written: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM audit_logs WHERE resource_id = ANY($1) AND action = 'auth.login'",
+        "SELECT id FROM audit_logs WHERE resource_id = ANY($1) AND action = 'auth.login' \
+         ORDER BY seq",
     )
     .bind(ids.iter().map(|u| u.to_string()).collect::<Vec<String>>())
     .fetch_all(pool)

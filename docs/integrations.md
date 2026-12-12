@@ -142,8 +142,10 @@ curl -s -b /tmp/signet_cookies.txt -X PATCH "$ISSUER/api/v1/admin/webhooks/{id}"
 # Delete
 curl -s -b /tmp/signet_cookies.txt -X DELETE "$ISSUER/api/v1/admin/webhooks/{id}"
 
-# The most recent 50 delivery results
-curl -s -b /tmp/signet_cookies.txt "$ISSUER/api/v1/admin/webhooks/{id}/deliveries"
+# The delivery history, paged: limit defaults to 20, caps at 100; an
+# out-of-range offset falls back to the last page
+curl -s -b /tmp/signet_cookies.txt \
+  "$ISSUER/api/v1/admin/webhooks/{id}/deliveries?limit=20&offset=0"
 ```
 
 Create body: `{ "url": string, "secret"?: string, "kind"?: "generic" | "feishu" }`
@@ -156,9 +158,17 @@ subscribes to every event. A rotated URL re-runs the outbound guard
 (http(s), publicly routable), so an edit cannot silently point a webhook at
 the deployment's own network.
 
+Delivery history answers
+`{ items: [...], total, limit, offset }`. Each item carries the joined audit
+`action` / `actor_email` (null once the audit row has been pruned), the
+`attempt` number within the outbox retries, `duration_ms`, the transport
+`error`, and `response_body` — the receiver's own non-2xx body, truncated to
+512 bytes and never stored for a success.
+
 > The dashboard's **Webhooks** page offers the same capabilities with a UI
 > (edit dialog with URL/kind/secret rotation, the enabled switch, the
-> subscription list, and delivery status) — prefer it for daily use.
+> subscription list, and the paged delivery-history dialog) — prefer it for
+> daily use.
 
 ### 2.2 Event payload
 

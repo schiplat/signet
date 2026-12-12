@@ -127,15 +127,18 @@ curl -s -b /tmp/signet_cookies.txt -X PATCH "$ISSUER/api/v1/admin/webhooks/{id}"
 # 删除
 curl -s -b /tmp/signet_cookies.txt -X DELETE "$ISSUER/api/v1/admin/webhooks/{id}"
 
-# 最近 50 条投递结果
-curl -s -b /tmp/signet_cookies.txt "$ISSUER/api/v1/admin/webhooks/{id}/deliveries"
+# 投递历史（分页）：limit 默认 20、上限 100；offset 越界回落到最后一页
+curl -s -b /tmp/signet_cookies.txt \
+  "$ISSUER/api/v1/admin/webhooks/{id}/deliveries?limit=20&offset=0"
 ```
 
 创建请求体：`{ "url": string, "secret"?: string, "kind"?: "generic" | "feishu" }`（`kind` 缺省 `generic`；`secret` 缺省不签名/不加签）。
 
 编辑请求体：`{ "url"?, "kind"?, "secret"?, "clear_secret"?, "enabled"?, "events"? }` —— 每个字段均可选，省略的字段保持原值；`clear_secret: true` 移除签名密钥；`events` 空/缺省 = 订阅全部事件。轮换后的 URL 会重新过出站守卫（http(s)、公网可达），编辑无法把 webhook 悄悄指回部署自身网络。
 
-> 管理台「**Webhooks**」页提供同样能力的图形界面（编辑弹框可轮换 URL/kind/密钥、启停、改订阅，并查看投递状态），推荐日常用 UI。
+投递历史的响应为 `{ items: [...], total, limit, offset }`。每条记录带 join 出来的审计 `action` / `actor_email`（审计行已被清理时为 null）、该事件 outbox 重试中的 `attempt` 序号、`duration_ms`、传输层 `error`，以及 `response_body`——接收端自己返回的非 2xx 响应体，截断到 512 字节，成功时不保存。
+
+> 管理台「**Webhooks**」页提供同样能力的图形界面（编辑弹框可轮换 URL/kind/密钥、启停、改订阅，以及分页的投递历史弹框），推荐日常用 UI。
 
 ### 2.2 事件负载（payload）
 

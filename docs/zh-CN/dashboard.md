@@ -135,7 +135,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 
 - 列出 / 新建 / 编辑 / 删除订阅，类型可选 **飞书（Feishu）**（自定义机器人，卡片渲染 + 签名校验）或 **Generic**（原始 JSON + `x-signet-signature` HMAC 头）
 - 编辑弹框可轮换 URL、类型与签名密钥，启停投递，并替换事件订阅
-- 每个订阅可查看最近投递及状态码
+- 每个订阅有 **投递历史** 弹框：分页，一行一次 outbox 尝试，显示 action、尝试序号、状态与耗时；失败行可展开查看传输层错误与接收端返回的（已截断）响应体
 - 旧的 `/integrations` 地址会重定向到本页。SCIM 供给已移入 **Directory sync**，WebAuthn relying party 已移入 **Settings → Server identity**。
 
 ### 账户菜单（右上角，全角色）

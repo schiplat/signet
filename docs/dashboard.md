@@ -286,7 +286,9 @@ enabled subscription, so this page lives next to **Audit logs**.
   `x-signet-signature` HMAC header)
 - The edit dialog rotates the URL, the kind and the signing secret, toggles
   delivery on/off, and replaces the event subscription
-- Per-subscription recent deliveries with the status code and outcome
+- A **Delivery history** dialog per subscription: paged, one row per outbox
+  attempt with the action, the attempt number, status and duration; a failed row
+  expands to the transport error and the receiver's own (truncated) response body
 - The old `/integrations` URL redirects here. SCIM provisioning moved to
   **Directory sync** and the WebAuthn relying-party identity to **Settings →
   Server identity**.

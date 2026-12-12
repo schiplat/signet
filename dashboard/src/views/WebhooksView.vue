@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { Pencil, Plus, Send, Trash2, Webhook as WebhookIcon } from "@lucide/vue";
-import { computed, onMounted, ref, useId } from "vue";
+import { computed, onMounted, ref, useId, watch } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
+import TablePagination from "@/components/ui/TablePagination.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import { useDialog } from "@/composables/useDialog";
 import {
@@ -14,7 +15,6 @@ import {
   type WebhookDelivery,
   type WebhookKind,
 } from "@/lib/api";
-
 const loading = ref(true);
 const error = ref("");
 
@@ -29,6 +29,14 @@ const formErr = ref("");
 const deliveries = ref<WebhookDelivery[]>([]);
 const deliveriesFor = ref<Webhook | null>(null);
 const deliveriesLoading = ref(false);
+const deliveriesError = ref("");
+/** Total rows the webhook has; drives the page count. */
+const deliveriesTotal = ref(0);
+/** 1-based page, `v-model` for the shared pager. */
+const deliveriesPageNo = ref(1);
+const deliveriesPageSize = ref(20);
+/** Which failed row's explanation is expanded, by delivery id. */
+const expandedFailure = ref<string | null>(null);
 const deletingId = ref<string | null>(null);
 
 /*
@@ -54,8 +62,10 @@ const editErr = ref("");
  */
 const webhookPanel = ref<HTMLElement | null>(null);
 const editPanel = ref<HTMLElement | null>(null);
+const deliveriesPanel = ref<HTMLElement | null>(null);
 const a11yWebhook = useDialog(webhookPanel, showCreate);
 const a11yEdit = useDialog(editPanel, computed(() => editing.value !== null));
+const a11yDeliveries = useDialog(deliveriesPanel, computed(() => deliveriesFor.value !== null));
 const iv = useId();
 
 async function refresh() {
@@ -161,15 +171,69 @@ async function onDelete(id: string) {
 
 async function viewDeliveries(w: Webhook) {
   deliveriesFor.value = w;
-  deliveries.value = [];
+  deliveriesPageNo.value = 1;
+  deliveriesTotal.value = 0;
+  expandedFailure.value = null;
+  await loadDeliveries();
+}
+
+/**
+ * Fetches the page the shared pager is on.
+ *
+ * The page number and width are sent as `offset` / `limit`; the response's
+ * `offset` is not written back into the pager — the server clamps a stale
+ * offset to the last page, and the two only disagree after the retention sweep
+ * shrank the table, where trusting the echoed offset would move the highlighted
+ * page button under the reader.
+ */
+async function loadDeliveries() {
+  if (!deliveriesFor.value) return;
+  deliveriesError.value = "";
   deliveriesLoading.value = true;
   try {
-    deliveries.value = await listWebhookDeliveries(w.id);
+    const page = await listWebhookDeliveries(
+      deliveriesFor.value.id,
+      deliveriesPageSize.value,
+      (deliveriesPageNo.value - 1) * deliveriesPageSize.value,
+    );
+    deliveries.value = page.items;
+    deliveriesTotal.value = page.total;
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "Failed to load deliveries";
+    deliveriesError.value = e instanceof Error ? e.message : "Failed to load deliveries";
+    deliveries.value = [];
   } finally {
     deliveriesLoading.value = false;
   }
+}
+
+const deliveriesPageCount = computed(() =>
+  Math.max(1, Math.ceil(deliveriesTotal.value / deliveriesPageSize.value) || 1),
+);
+const deliveriesRange = computed(() => {
+  const total = deliveriesTotal.value;
+  if (total === 0) return "0 of 0";
+  const from = (deliveriesPageNo.value - 1) * deliveriesPageSize.value + 1;
+  const to = Math.min(deliveriesPageNo.value * deliveriesPageSize.value, total);
+  return `${from}–${to} of ${total}`;
+});
+
+watch([deliveriesPageNo, deliveriesPageSize], () => {
+  void loadDeliveries();
+});
+
+function closeDeliveries() {
+  deliveriesFor.value = null;
+  expandedFailure.value = null;
+  deliveries.value = [];
+  deliveriesTotal.value = 0;
+  deliveriesPageNo.value = 1;
+}
+
+/** A row is expandable when the failure has an explanation to show. */
+function failureDetail(d: WebhookDelivery): string | null {
+  if (d.success) return null;
+  const parts = [d.error, d.response_body].filter((v): v is string => Boolean(v && v.trim()));
+  return parts.length ? parts.join("\n\n") : null;
 }
 
 function kindLabel(k: WebhookKind) {
@@ -267,36 +331,119 @@ function eventsLabel(w: Webhook) {
           </li>
         </ul>
 
-        <!-- Deliveries panel -->
-        <div
-          v-if="deliveriesFor"
-          class="mt-4 surface-inset p-4"
-        >
-          <div class="mb-2 flex items-center justify-between">
-            <p class="text-xs font-medium">Recent deliveries · {{ deliveriesFor.url }}</p>
-            <UiButton variant="ghost" size="sm" @click="deliveriesFor = null">Close</UiButton>
-          </div>
-          <div v-if="deliveriesLoading" class="py-4 text-center text-xs text-muted-foreground">
-            Loading…
-          </div>
-          <ul v-else-if="deliveries.length" class="space-y-1.5">
-            <li
-              v-for="d in deliveries"
-              :key="d.id"
-              class="flex items-center justify-between gap-3 text-xs"
+        <!-- Deliveries dialog: the whole history in a proper table with paging,
+             rather than an inset panel squeezed into the card. -->
+        <Teleport to="body">
+          <div
+            v-if="deliveriesFor"
+            class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 sm:items-center"
+          >
+            <div class="absolute inset-0 bg-black/30 backdrop-blur-sm" @click="closeDeliveries" />
+            <div
+              ref="deliveriesPanel"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Webhook delivery history"
+              tabindex="-1"
+              class="relative z-10 my-auto w-full max-w-3xl max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain surface-card focus:outline-none"
+              @keydown="a11yDeliveries.onKeydown"
+              @keydown.esc="closeDeliveries"
             >
-              <span class="font-mono text-muted-foreground">{{ d.event_id }}</span>
-              <span
-                class="chip"
-                :class="d.success ? 'chip-success' : 'chip-danger'"
+              <div class="flex items-start justify-between gap-3 p-6 pb-4">
+                <div class="min-w-0">
+                  <h2 class="text-base font-semibold">Delivery history</h2>
+                  <p class="mt-1 truncate font-mono text-[11px] text-muted-foreground">
+                    {{ deliveriesFor.url }}
+                  </p>
+                </div>
+                <UiButton variant="ghost" size="sm" @click="closeDeliveries">Close</UiButton>
+              </div>
+
+              <p v-if="deliveriesError" class="field-error px-6 pb-2 text-[11px]">
+                {{ deliveriesError }}
+              </p>
+
+              <div v-if="deliveriesLoading" class="px-6 py-12 text-center text-xs text-muted-foreground">
+                Loading…
+              </div>
+              <div
+                v-else-if="deliveries.length === 0"
+                class="px-6 py-12 text-center text-sm text-muted-foreground"
               >
-                {{ d.status_code ?? "—" }} {{ d.success ? "ok" : "failed" }}
-              </span>
-              <span class="type-meta">{{ new Date(d.created_at).toLocaleString() }}</span>
-            </li>
-          </ul>
-          <p v-else class="py-4 text-center text-xs text-muted-foreground">No deliveries yet.</p>
-        </div>
+                No deliveries yet.
+              </div>
+              <template v-else>
+                <table class="w-full text-[11px]">
+                  <thead class="text-left text-muted-foreground">
+                    <tr class="border-y border-border/40">
+                      <th class="px-6 py-2.5 font-medium">Time</th>
+                      <th class="px-2 py-2.5 font-medium">Action</th>
+                      <th class="px-2 py-2.5 font-medium">Attempt</th>
+                      <th class="px-2 py-2.5 font-medium">Status</th>
+                      <th class="px-2 py-2.5 font-medium text-right">Duration</th>
+                      <th class="w-6 px-2 py-2.5" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <template v-for="d in deliveries" :key="d.id">
+                      <tr
+                        class="border-b border-border/40 last:border-0 hover:bg-muted/40"
+                        :class="failureDetail(d) ? 'cursor-pointer' : ''"
+                        @click="failureDetail(d) && (expandedFailure = expandedFailure === d.id ? null : d.id)"
+                      >
+                        <td class="whitespace-nowrap px-6 py-3 tabular-nums text-muted-foreground">
+                          {{ new Date(d.created_at).toLocaleString() }}
+                        </td>
+                        <td class="px-2 py-3">
+                          <span class="font-mono text-foreground">{{ d.action ?? "—" }}</span>
+                          <span v-if="d.actor_email" class="ml-1.5 text-muted-foreground">
+                            · {{ d.actor_email }}
+                          </span>
+                        </td>
+                        <td class="px-2 py-3 tabular-nums text-muted-foreground">{{ d.attempt }}</td>
+                        <td class="px-2 py-3">
+                          <span
+                            class="chip"
+                            :class="d.success ? 'chip-success' : 'chip-danger'"
+                          >
+                            {{ d.status_code ?? (d.error ? "err" : "—") }}
+                            {{ d.success ? "ok" : "failed" }}
+                          </span>
+                        </td>
+                        <td class="px-2 py-3 text-right tabular-nums text-muted-foreground">
+                          {{ d.duration_ms == null ? "—" : `${d.duration_ms} ms` }}
+                        </td>
+                        <td class="px-2 py-3 text-center text-muted-foreground">
+                          {{ failureDetail(d) ? (expandedFailure === d.id ? "▾" : "▸") : "" }}
+                        </td>
+                      </tr>
+                      <tr v-if="failureDetail(d) && expandedFailure === d.id" class="border-b border-border/40">
+                        <td colspan="6" class="px-6 py-3">
+                          <!-- The receiver's own explanation: transport errors and the
+                               (truncated) non-2xx body, kept apart so neither is
+                               mistaken for the other. -->
+                          <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-muted/40 px-3 py-2 font-mono text-[10px] leading-4 text-muted-foreground">{{ failureDetail(d) }}</pre>
+                          <p class="mt-1 font-mono text-[10px] text-muted-foreground/70">
+                            event {{ d.event_id }}
+                          </p>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+
+                <!-- Paging: the shared pager, same as every other list page. -->
+                <TablePagination
+                  v-model:page="deliveriesPageNo"
+                  v-model:page-size="deliveriesPageSize"
+                  :total="deliveriesTotal"
+                  :page-count="deliveriesPageCount"
+                  :range-label="deliveriesRange"
+                />
+              </template>
+            </div>
+          </div>
+        </Teleport>
       </section>
 
     </template>
