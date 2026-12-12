@@ -821,13 +821,38 @@ export type AlertSettings = {
   alerts: AlertSwitch[];
 };
 
+/** One attribute of a live LDAP entry, spelled the way the directory spells it. */
+export type ProbeRawAttribute = {
+  name: string;
+  values: string[];
+  /** True when the values are binary (AD `objectGUID`), rendered as GUID/base64. */
+  binary: boolean;
+};
+
+/**
+ * The raw form of a live entry: LDAP carries the DN plus every attribute;
+ * `http_json` carries the entry object exactly as it appeared under
+ * `users_path` (arbitrary shape).
+ */
+export type ProbeRaw =
+  | { dn: string; attributes: ProbeRawAttribute[] }
+  | Record<string, unknown>;
+
 /** One normalized entry fetched live from a configured directory source. */
 export async function probeDirectorySource(code: string) {
   const res = await fetch(`/api/v1/admin/directory/sources/${encodeURIComponent(code)}/probe`, {
     method: "POST",
     credentials: "include",
   });
-  return parseJson<{ source: string; found: boolean; entry: Record<string, unknown> | null }>(res);
+  return parseJson<{
+    source: string;
+    /** The normalized entry exists (what a run would write). */
+    found: boolean;
+    /** The directory returned an entry at all, mapped or not. */
+    fetched: boolean;
+    entry: Record<string, unknown> | null;
+    raw: ProbeRaw | null;
+  }>(res);
 }
 
 /** Device-flow verification: what the code is asking for. */

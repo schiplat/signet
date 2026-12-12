@@ -358,6 +358,53 @@ impl RawEntry {
     fn label<'a>(&'a self, key: &'a str) -> &'a str {
         self.labels.get(key).map(String::as_str).unwrap_or(key)
     }
+
+    /// Every attribute on the entry, spelled the way the directory spelled it.
+    ///
+    /// This is the probe's raw view: what the entry *contains*, as opposed to
+    /// what the mapping picked out of it. Values are not trimmed or filtered —
+    /// a leading space is exactly the kind of surprise this view exists to
+    /// expose. Binary values are rendered once (16 bytes as a GUID, anything
+    /// else as base64) and flagged, so an `objectGUID` does not read as
+    /// unexplained punctuation.
+    pub fn raw_attributes(&self) -> Vec<RawAttribute> {
+        use std::collections::BTreeMap;
+        let mut merged: BTreeMap<String, RawAttribute> = BTreeMap::new();
+        for (key, values) in &self.text {
+            merged
+                .entry(key.clone())
+                .or_insert_with(|| RawAttribute {
+                    name: self.label(key).to_string(),
+                    values: Vec::new(),
+                    binary: false,
+                })
+                .values
+                .extend(values.iter().cloned());
+        }
+        for (key, bytes) in &self.binary {
+            let rendered = format_guid(bytes).unwrap_or_else(|| {
+                use base64::Engine;
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            });
+            let slot = merged.entry(key.clone()).or_insert_with(|| RawAttribute {
+                name: self.label(key).to_string(),
+                values: Vec::new(),
+                binary: true,
+            });
+            slot.values.push(rendered);
+        }
+        merged.into_values().collect()
+    }
+}
+
+/// One attribute of a [`RawEntry`], as the probe displays it.
+#[derive(Debug)]
+pub struct RawAttribute {
+    /// The spelling the directory used, not the lowercased lookup key.
+    pub name: String,
+    pub values: Vec<String>,
+    /// True when the values came from the binary map (AD `objectGUID`, …).
+    pub binary: bool,
 }
 
 /// Builds the normalized upstream user for one entry.
@@ -609,4 +656,92 @@ impl LdapConnector {
             tracing::debug!(error = %e, "ldap unbind failed");
         }
     }
+
+    /// Reads one entry *unmapped*, for the admin probe's raw view.
+    ///
+    /// `fetch_users` asks the server for exactly the configured attributes and
+    /// discards everything else, which is right for a sync but useless for the
+    /// one question a raw view answers: "what does my directory actually call
+    /// these fields?" So this requests `*` (all user attributes) plus every
+    /// attribute the mapping names — `entryUUID`/`objectGUID` are operational
+    /// attributes that `*` does not return, and they are the ones an admin is
+    /// most likely to have spelled wrong.
+    ///
+    /// Membership is still resolved the way a run resolves it (a group-side
+    /// search), so the normalized view built from the same entry is exact, not
+    /// the LDIF approximation.
+    ///
+    /// `Ok(None)` when the search matches nothing: an empty result is an
+    /// answer (the base DN or filter is wrong), not a failure to read one.
+    pub async fn fetch_sample(&mut self) -> AppResult<Option<Sample>> {
+        let cfg = self.cfg.clone();
+        let membership = match cfg.group_base_dn.as_deref() {
+            Some(_) => self.fetch_group_membership().await?,
+            None => HashMap::new(),
+        };
+
+        let mut attrs: Vec<String> = vec!["*".to_string()];
+        for attr in [
+            &cfg.username_attribute,
+            &cfg.email_attribute,
+            &cfg.external_id_attribute,
+        ]
+        .into_iter()
+        .chain(cfg.display_name_attribute.iter())
+        .chain(cfg.department_attribute.iter())
+        {
+            if !attrs.iter().any(|a| a.eq_ignore_ascii_case(attr)) {
+                attrs.push(attr.clone());
+            }
+        }
+        let attr_refs: Vec<&str> = attrs.iter().map(String::as_str).collect();
+
+        let mut stream = self
+            .ldap
+            .streaming_search_with(
+                PagedResults::new(cfg.page_size),
+                &cfg.base_dn,
+                Scope::Subtree,
+                &cfg.user_filter,
+                attr_refs,
+            )
+            .await
+            .map_err(|e| upstream_error("ldap user search", e))?;
+
+        let mut entry = None;
+        while let Some(item) = stream
+            .next()
+            .await
+            .map_err(|e| upstream_error("ldap user search", e))?
+        {
+            if item.is_ref() {
+                continue;
+            }
+            entry = Some(RawEntry::new(SearchEntry::construct(item)));
+            break;
+        }
+
+        // Drained even though only one entry is wanted: leaving the search
+        // unfinished closes the connection with the paged-results cookie still
+        // live, and the server may keep the query (and its snapshot) open.
+        stream
+            .finish()
+            .await
+            .success()
+            .map_err(|e| upstream_error("ldap user search", e))?;
+
+        Ok(entry.map(|entry| {
+            let user = upstream_from_entry(&cfg, &entry, &membership).ok();
+            Sample { entry, user }
+        }))
+    }
+}
+
+/// One live entry plus its normalized form, as the probe returns them.
+pub struct Sample {
+    pub entry: RawEntry,
+    /// `None` when the entry cannot be normalized (no external id); the raw
+    /// attributes are still returned, because they are exactly what the admin
+    /// needs in order to fix that.
+    pub user: Option<UpstreamUser>,
 }

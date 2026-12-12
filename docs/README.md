@@ -49,7 +49,6 @@ yet and are listed here so no page promises them:
 | Item | Detail |
 |---|---|
 | SMS-verified phone binding | `phone` is unverified contact information; binding needs an SMS gateway plus sending rate limits and replay protection |
-| Upstream sample probe: raw-attribute view | The probe returns the normalized entry (what a run reads); the raw upstream attribute document still comes from a paste |
 
 Deliberately out of scope: SAML, DingTalk/WeCom connectors, horizontal scaling
 with multiple active instances, hierarchical department-prefix matching, and

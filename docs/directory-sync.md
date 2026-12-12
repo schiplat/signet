@@ -1278,18 +1278,52 @@ picker.
 ### 13.1.4 `POST /admin/directory/sources/{code}/probe` (admin-only, live)
 
 Fetches **one entry** through the same connector a sync uses (LDAP search or
-HTTP JSON with the stored credential, `limit 1`), and returns it normalized -
-`{ external_id, external_dn, email, username, display_name, department, groups }`
-- which is exactly what a run would read. The mapping page's **Fetch a live
-entry** button (shown once the source is saved) drives it.
+HTTP JSON with the stored credential, first page only) and returns **two views
+of it**:
+
+```jsonc
+{
+  "source": "corp-ldap",
+  "found": true,    // the normalized entry exists
+  "fetched": true,  // the directory returned an entry at all
+  "entry": { "external_id": "…", "external_dn": "…", "email": "…",
+             "username": "…", "display_name": "…", "department": "…",
+             "groups": ["…"] },              // what a run would write
+  "raw": { "dn": "…", "attributes": [        // LDAP: all attributes
+            { "name": "objectClass", "values": ["top", "person"], "binary": false }
+         ] }
+  // http_json: the entry object exactly as it appeared under users_path
+}
+```
+
+`raw` is the point of the view: it shows the attribute names, spelling and
+values **the directory actually returned**, which is what a mapping is fixed
+from. `entry` alone cannot answer "why did `uid` resolve nothing?" — the answer
+is usually that the directory calls it `sAMAccountName`. LDAP fetches `*` plus
+every attribute the mapping names (`entryUUID`/`objectGUID` are operational
+attributes `*` does not return). Names keep the directory's own casing, values
+are shown untrimmed, and binary values are flagged and rendered as a GUID where
+the bytes are a GUID, base64 otherwise.
+
+The two flags are distinct on purpose:
+
+| Case | `fetched` | `found` | Meaning / fix |
+|---|:---:|:---:|---|
+| Normal | true | true | the mapping resolves against a real entry |
+| Entry came back, mapping resolved nothing | true | false | `raw` shows the real attribute names |
+| Directory answered with an empty result | false | false | wrong `base_dn` / `user_filter` / `users_path` |
 
 - The credential is decrypted in memory only; the entry goes to the caller and
   is never persisted or logged.
-- Audited as `directory.source.probe` with `{ found }` - unlike the paste
+- Audited as `directory.source.probe` with `{ found }` — unlike the paste
   preview this opens a connection and reads a stored credential, and that act
   belongs in the trail.
-- Errors surface verbatim (source unreachable, bind refused), which is the
-  point: connectivity is the thing being checked.
+- Errors surface verbatim (source unreachable, bind refused, the outbound
+  refusal for a private target), which is the point: connectivity is the thing
+  being checked.
+- The page's **Fetch a live entry** button (shown once the source is saved)
+  drives it and offers the raw and normalized views side by side; the raw view
+  opens first.
 
 ### 13.1.5 One deliberate approximation
 
@@ -1299,8 +1333,10 @@ has no server to query, so membership is inferred from "the DN falls under
 `group_base_dn` and carries `group_member_attribute`".
 
 The group column is therefore marked **best effort** in LDIF mode (`warnings`);
-the other five columns are exact. Exactness awaits "fetch the sample from the
-upstream" (no probe, no exact promise).
+the other five columns are exact. The live probe (§13.1.4) is what makes the
+group column exact: it resolves membership through a real group-side search, so
+a source configured against a live directory can be checked without pasting
+anything.
 
 ### 13.1.5 Preview and save consistency
 

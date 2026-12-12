@@ -847,20 +847,50 @@ Dashboard：新建数据源时可选 kind（创建后不可改，与 API 一致�
 
 ### 13.1.4 `POST /admin/directory/sources/{code}/probe`（admin-only，实时）
 
-通过同步所用的同一连接器（LDAP 搜索或带存储凭据的 HTTP JSON，`limit 1`）抓取
-**一条**真实条目，返回规范化后的字段——`{ external_id, external_dn, email,
-username, display_name, department, groups }`——即一次运行实际会读到的内容。
-映射页的 **Fetch a live entry** 按钮（保存源后出现）即调用此端点。
+通过同步所用的同一连接器（LDAP 搜索或带存储凭据的 HTTP JSON，只读第一页）抓取
+**一条**真实条目，返回它的**两个视图**：
+
+```jsonc
+{
+  "source": "corp-ldap",
+  "found": true,    // 规范化条目存在
+  "fetched": true,  // 目录确实返回了一条条目
+  "entry": { "external_id": "…", "external_dn": "…", "email": "…",
+             "username": "…", "display_name": "…", "department": "…",
+             "groups": ["…"] },              // 一次运行会写入的内容
+  "raw": { "dn": "…", "attributes": [        // LDAP：全部属性
+            { "name": "objectClass", "values": ["top", "person"], "binary": false }
+         ] }
+  // http_json：users_path 下那条原始 JSON 对象，原样返回
+}
+```
+
+`raw` 才是这个视图的意义：它展示目录**实际返回的**属性名、拼写与值，映射正是据此
+修正的。只看 `entry` 回答不了"为什么 `uid` 一条都解析不出来"——答案通常是目录里叫
+`sAMAccountName`。LDAP 侧请求 `*` 加上映射里点名的每个属性（`entryUUID`/
+`objectGUID` 是 operational 属性，`*` 不返回）。属性名保留目录自身的大小写，值不做
+trim，二进制值带标记显示——是 GUID 就渲染成 GUID，否则 base64。
+
+两个标志刻意分开：
+
+| 情形 | `fetched` | `found` | 含义 / 修法 |
+|---|:---:|:---:|---|
+| 正常 | true | true | 映射能在真实条目上解析 |
+| 有条目，但映射解析为空 | true | false | `raw` 里是真实属性名 |
+| 目录应答但结果为空 | false | false | `base_dn` / `user_filter` / `users_path` 错了 |
 
 - 凭据仅在内存中解密；条目返回给调用者，不落库、不进日志。
 - 审计为 `directory.source.probe`，detail 仅 `{ found }`——与粘贴预览不同，
   此操作会建立连接并读取存储凭据，该行为必须留痕。
-- 错误原样呈现（源不可达、bind 被拒），这正是本端点的目的：检查连通性。
+- 错误原样呈现（源不可达、bind 被拒、私网目标被出站策略拒绝），这正是本端点的目的：
+  检查连通性。
+- 映射页的 **Fetch a live entry** 按钮（保存源后出现）即调用此端点，并排展示原始视图
+  与规范化视图；默认先显示原始视图。
 
 ### 13.1.5 一次有意的近似
 LDAP 的组在真实同步里是从**组侧**搜索得到（`fetch_group_membership` 对 `group_base_dn` 做带 `group_filter` 的服务器端搜索）。粘贴的 LDIF 没有服务器可查，只能按"DN 落在 `group_base_dn` 之下且带 `group_member_attribute`"推定成员关系。
 
-因此组列在 LDIF 模式下标注**最佳推定**（`warnings`），其余五列是精确的。精确答案留给"从上游拉取样例"（不做 probe 就不做精确承诺）。
+因此组列在 LDIF 模式下标注**最佳推定**（`warnings`），其余五列是精确的。实时 probe（§13.1.4）让组列也变精确：它按真实的组侧搜索解析成员关系，因此面向真实目录配置的源无需粘贴任何内容即可核对。
 
 ### 13.1.5 预览与保存的一致性
 

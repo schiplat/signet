@@ -411,13 +411,22 @@ async fn trigger_sync(
     Ok(Json(json!({ "run_id": run_id, "source": code })))
 }
 
-/// Fetches one live entry from a configured source, normalized the way a run
-/// would read it.
+/// Fetches one live entry from a configured source, both raw and normalized.
 ///
 /// Reads `limit 1` through the same connector the sync uses, so the page can
-/// show the fields the sync would actually see - external id, address, groups
-/// as resolved - against the real directory rather than a pasted guess. The
-/// raw-attribute mapping preview stays a separate, paste-based tool.
+/// show two views of the same real entry: `entry` is the normalized form (what
+/// a run would write), and `raw` is what the directory actually returned
+/// (attributes with their own spelling for LDAP, the JSON object for
+/// `http_json`). The raw view is what the mapping is fixed from — an attribute
+/// that is misspelled in the config shows up in `entry` as missing, and the raw
+/// names are the answer.
+///
+/// An empty result is not a 502: `fetched: false` with `raw: null` says the
+/// server answered and had nothing under the base DN, which is a different
+/// problem from "the directory is unreachable" and has a different fix.
+/// `found: false` with `fetched: true` is the third case — an entry came back
+/// but could not be normalized, and `raw` is then exactly what the mapping is
+/// fixed from.
 ///
 /// The credential is decrypted in-memory only; the entry is returned to the
 /// caller and never persisted or logged. Audited (`directory.source.probe`,
@@ -434,39 +443,35 @@ async fn probe_source(
     let cfg = SourceConfig::parse(&row.kind, &row.config)?;
     let credential = source::decrypt_credential(&state, &row)?;
 
-    let fetched = match &cfg {
+    let sample = match &cfg {
         SourceConfig::Ldap(cfg) => {
             let mut connector =
                 LdapConnector::connect(cfg, credential.as_deref(), row.ca_cert_pem.as_deref())
                     .await?;
-            let fetched = connector.fetch_users(Some(1)).await;
+            let fetched = connector.fetch_sample().await;
             connector.unbind().await;
-            fetched?
+            fetched?.map(|sample| (raw_ldap(&sample.entry), sample.user))
         }
-        SourceConfig::HttpJson(cfg) => {
-            crate::directory::http_json::fetch_users(
-                cfg,
-                credential.as_deref(),
-                state.config.outbound_allow_private,
-                Some(1),
-            )
-            .await?
-        }
+        SourceConfig::HttpJson(cfg) => crate::directory::http_json::fetch_sample(
+            cfg,
+            credential.as_deref(),
+            state.config.outbound_allow_private,
+        )
+        .await?
+        .map(|sample| (sample.entry, sample.user)),
     };
 
-    // The normalized entry is what a run would read, which is the thing the
-    // admin is checking: fields as the sync sees them, groups as resolved.
-    let entry = fetched.first().map(|u| {
-        json!({
-            "external_id": u.external_id,
-            "external_dn": u.external_dn,
-            "email": u.email,
-            "username": u.username,
-            "display_name": u.display_name,
-            "department": u.department,
-            "groups": u.groups,
-        })
-    });
+    let (raw, entry) = match sample {
+        Some((raw, user)) => (Some(raw), user.as_ref().map(upstream_json)),
+        None => (None, None),
+    };
+    // `found` keeps its original meaning — the normalized entry exists — while
+    // `fetched` reports whether the directory returned an entry at all. The two
+    // differ exactly when the mapping names an attribute the entry lacks: the
+    // raw view is then the only useful thing in the response, and the page can
+    // say "the directory answered, your mapping did not match" instead of
+    // showing an unexplained empty result.
+    let fetched = raw.is_some();
 
     crate::audit::record(
         &state,
@@ -486,8 +491,35 @@ async fn probe_source(
     Ok(Json(json!({
         "source": code,
         "found": entry.is_some(),
+        "fetched": fetched,
         "entry": entry,
+        "raw": raw,
     })))
+}
+
+/// The raw LDAP view: every attribute, spelled the way the directory spells it.
+fn raw_ldap(entry: &crate::directory::ldap::RawEntry) -> Value {
+    json!({
+        "dn": entry.dn,
+        "attributes": entry.raw_attributes().into_iter().map(|attr| json!({
+            "name": attr.name,
+            "values": attr.values,
+            "binary": attr.binary,
+        })).collect::<Vec<Value>>(),
+    })
+}
+
+/// The normalized entry as the probe reports it.
+fn upstream_json(u: &crate::directory::plan::UpstreamUser) -> Value {
+    json!({
+        "external_id": u.external_id,
+        "external_dn": u.external_dn,
+        "email": u.email,
+        "username": u.username,
+        "display_name": u.display_name,
+        "department": u.department,
+        "groups": u.groups,
+    })
 }
 
 /// Checks a mapping against a pasted sample, before anything is saved.

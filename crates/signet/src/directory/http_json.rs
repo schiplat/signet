@@ -127,8 +127,48 @@ pub async fn fetch_users(
     Ok(out)
 }
 
-/// The error for a walk that reached `max_pages` with more pages known to exist.
+/// Reads one entry *unmapped*, for the admin probe's raw view.
 ///
+/// `fetch_users` walks the whole listing and keeps only normalized entries; the
+/// raw view needs the opposite: the first entry exactly as the upstream sent it
+/// (so an admin can see the real key names and nesting), plus the normalized
+/// form built by the same [`to_upstream`] a run uses. Only the first page is
+/// fetched — one entry is the contract, and the outbound guard applies per
+/// request exactly as in a sync.
+///
+/// `Ok(None)` when the listing is empty: the source answered, there is just no
+/// entry to show.
+pub async fn fetch_sample(
+    cfg: &HttpJsonConfig,
+    credential: Option<&str>,
+    allow_private: bool,
+) -> AppResult<Option<Sample>> {
+    let url = page_url(
+        cfg,
+        &None,
+        match &cfg.pagination {
+            Pagination::Page { start, .. } => *start,
+            _ => 1,
+        },
+    )?;
+    let body = get_json(&url, cfg, credential, allow_private).await?;
+    let entries = entries_at(&body, &cfg.users_path)?;
+    Ok(entries.first().map(|entry| Sample {
+        entry: entry.clone(),
+        user: to_upstream(cfg, entry),
+    }))
+}
+
+/// One live entry plus its normalized form, as the probe returns them.
+pub struct Sample {
+    /// The raw JSON object, exactly as it appeared under `users_path`.
+    pub entry: Value,
+    /// `None` when the entry cannot be normalized (no external id); the raw
+    /// document is still returned, because it is what the mapping is fixed from.
+    pub user: Option<UpstreamUser>,
+}
+
+/// The error for a walk that reached `max_pages` with more pages known to exist.///
 /// Reconciliation is what makes truncation destructive rather than merely
 /// incomplete: the absent-upstream pass treats "not fetched" as "left the
 /// directory" and disables those users (D3). Failing the run names the knob

@@ -11,7 +11,14 @@
 // there is one way to fill a field and no hidden "what am I assigning to?" state.
 import { computed, ref, watch } from "vue";
 import { ChevronDown } from "@lucide/vue";
-import type { DirectorySourceKind, MappingPreview, MappingPreviewField, MappingRow } from "../../lib/api";
+import type {
+  DirectorySourceKind,
+  MappingPreview,
+  MappingPreviewField,
+  MappingRow,
+  ProbeRaw,
+  ProbeRawAttribute,
+} from "../../lib/api";
 import UiButton from "@/components/ui/UiButton.vue";
 import { previewDirectoryMapping, probeDirectorySource } from "../../lib/api";
 import { arrayPaths, entryCounts, entryOptions, parseSample, resolvePath, preview } from "../../lib/jsonPath";
@@ -47,19 +54,40 @@ const busy = ref(false);
 const probing = ref(false);
 const probeFailure = ref("");
 const probeEntry = ref<Record<string, unknown> | null>(null);
+const probeRaw = ref<ProbeRaw | null>(null);
+/** Which of the two probe views is showing; raw first, since it is the evidence. */
+const probeView = ref<"raw" | "normalized">("raw");
+
+/**
+ * The probe's two views are told apart by shape rather than by `kind`: the
+ * LDAP response always carries `attributes`, the JSON one is a document.
+ */
+function isLdapRaw(raw: ProbeRaw): raw is { dn: string; attributes: ProbeRawAttribute[] } {
+  return Array.isArray((raw as { attributes?: unknown }).attributes);
+}
+
+/** The raw JSON document, pretty-printed; LDAP rows are rendered as a list. */
+const rawJson = computed(() =>
+  probeRaw.value && !isLdapRaw(probeRaw.value) ? JSON.stringify(probeRaw.value, null, 2) : "",
+);
 
 async function onProbe() {
   if (!props.sourceCode) return;
   probing.value = true;
   probeFailure.value = "";
   probeEntry.value = null;
+  probeRaw.value = null;
   try {
     const res = await probeDirectorySource(props.sourceCode);
-    if (!res.found) {
+    if (!res.fetched) {
       probeFailure.value = "The directory answered, but returned no entries.";
       return;
     }
+    probeRaw.value = res.raw;
     probeEntry.value = res.entry;
+    // Always open on the raw view. It is the evidence — and when the mapping
+    // did not resolve, it is the *only* useful thing in the response.
+    probeView.value = "raw";
   } catch (e) {
     probeFailure.value = e instanceof Error ? e.message : "The probe could not reach the source.";
   } finally {
@@ -344,16 +372,84 @@ watch(
         <span class="text-[10px] text-muted-foreground">read in memory, never saved</span>
       </div>
 
-      <!-- The saved source can be probed live: one entry through the same
-           connector a run uses, shown normalized - what the sync would read. -->
+      <!-- The saved source can be probed live: one real entry through the same
+           connector a run uses. Two views of the same entry — the raw data
+           (what the mapping is fixed from) and the normalized result (what a
+           run would write). -->
       <div v-if="sourceCode" class="space-y-1.5">
         <UiButton size="sm" variant="secondary" :disabled="probing" @click="onProbe">
           {{ probing ? "Fetching…" : "Fetch a live entry" }}
         </UiButton>
         <p v-if="probeFailure" class="field-error text-[11px]">{{ probeFailure }}</p>
-        <div v-if="probeEntry" class="surface-inset p-2">
-          <p class="type-label text-[10px]">Live entry (normalized)</p>
-          <pre class="mt-1 overflow-x-auto font-mono text-[10px] leading-4">{{ JSON.stringify(probeEntry, null, 2) }}</pre>
+        <div v-if="probeRaw" class="surface-inset">
+          <div class="flex items-center gap-1 border-b border-border/40 px-2 py-1">
+            <button
+              type="button"
+              class="rounded-lg px-1.5 py-0.5 text-[10px]"
+              :class="
+                probeView === 'raw'
+                  ? 'bg-muted font-medium text-foreground'
+                  : 'text-muted-foreground hover:bg-muted/40'
+              "
+              :aria-pressed="probeView === 'raw'"
+              @click="probeView = 'raw'"
+            >
+              Raw from upstream
+            </button>
+            <button
+              type="button"
+              class="rounded-lg px-1.5 py-0.5 text-[10px]"
+              :class="
+                probeView === 'normalized'
+                  ? 'bg-muted font-medium text-foreground'
+                  : 'text-muted-foreground hover:bg-muted/40'
+              "
+              :aria-pressed="probeView === 'normalized'"
+              @click="probeView = 'normalized'"
+            >
+              Normalized
+            </button>
+          </div>
+          <template v-if="probeView === 'raw'">
+            <template v-if="isLdapRaw(probeRaw)">
+              <p class="break-all px-2 pt-1.5 font-mono text-[10px] text-muted-foreground">
+                {{ probeRaw.dn }}
+              </p>
+              <ul class="divide-y divide-border/40 border-t border-border/40">
+                <li
+                  v-for="attr in probeRaw.attributes"
+                  :key="attr.name"
+                  class="flex items-baseline gap-2 px-2 py-1 text-[10px]"
+                >
+                  <span class="shrink-0 font-mono text-foreground">{{ attr.name }}</span>
+                  <span
+                    v-if="attr.binary"
+                    class="shrink-0 rounded-lg bg-muted px-1 text-[9px] text-muted-foreground"
+                  >
+                    binary
+                  </span>
+                  <span class="min-w-0 flex-1 break-all font-mono text-muted-foreground">
+                    {{ attr.values.join(" · ") }}
+                  </span>
+                </li>
+              </ul>
+            </template>
+            <pre
+              v-else
+              class="max-h-64 overflow-auto p-2 font-mono text-[10px] leading-4"
+            >{{ rawJson }}</pre>
+          </template>
+          <p
+            v-else-if="!probeEntry"
+            class="px-2 py-1.5 text-[10px] text-muted-foreground"
+          >
+            The entry could not be normalized — the configured external-id attribute had no value.
+            The raw view shows what the directory does return.
+          </p>
+          <pre
+            v-else
+            class="max-h-64 overflow-auto p-2 font-mono text-[10px] leading-4"
+          >{{ JSON.stringify(probeEntry, null, 2) }}</pre>
         </div>
       </div>
       <textarea
