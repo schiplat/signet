@@ -47,6 +47,31 @@
 | D5 | Edit rights on directory users | **Fully read-only**: admins cannot change email/name/groups; only local MFA, `role` and a direct disable | Needs managed semantics and an attribute-ownership matrix |
 | D6 | LDAP unavailable | **Fail closed** | Sign-in fails; no local-password fallback |
 
+### 2.1 Why the sync is one-way (no write-back)
+
+Casdoor-style syncers offer bidirectional sync: local edits are written back to
+the source table, with a per-user hash pair deciding "who changed since the
+last run" and the *other side* overwriting on conflict. Signet deliberately
+does not, and D5 is the reason:
+
+- **Ownership beats arbitration.** A managed field has exactly one writer — the
+  directory. An admin editing a directory user's email in Signet is refused
+  (`409 managed_write_blocked`) instead of entering a change race the next run
+  resolves by overwriting one side, silently. The fix belongs where the field
+  is owned: in the directory.
+- **The conflict path is explicit.** When two sources *do* claim one person,
+  Signet routes it into the conflict page (link / separate / ignore) with the
+  decision audited, rather than picking a winner by hash ordering.
+- **No reverse connector to get wrong.** Write-back means every connector also
+  speaks UPDATE against the upstream system — an LDAP write path (ACLs,
+  structural rules differ per server) or raw SQL against an HR table. That
+  doubles the failure surface of something whose only job is to read.
+
+The practical cost is one rule operators already know: **to change a synced
+attribute, change it in the directory.** Profile fields Signet owns (phone,
+MFA, role, local disable) stay editable exactly because the sync never touches
+them (§5).
+
 ---
 
 ## 3. Sources and integration modes
@@ -986,11 +1011,25 @@ Design:
 GET  /api/v1/admin/directory/sources                        # list
 POST /api/v1/admin/directory/sources                        # create (credential encrypted)
 PUT  /api/v1/admin/directory/sources/{code}                 # update
+POST /api/v1/admin/directory/sources/test                   # test an UNSAVED config (form button)
 POST /api/v1/admin/directory/sources/{code}/enabled         # enable/disable
 POST /api/v1/admin/directory/sources/{code}/sync            # manual trigger (async, returns a run id)
 GET  /api/v1/admin/directory/sources/{code}/runs            # run history
 GET  /api/v1/admin/directory/sources/{code}/runs/{id}       # one run's detail
 ```
+
+The source **list** answers "is this one healthy?" on the row itself: each item
+carries `last_status`, `last_finished_at` and `last_error` from its most recent
+run (null until the first run). The errors stay in `directory_sync_runs` — the
+view reads them, it does not copy them.
+
+`POST …/test` takes `{ kind, config, credential?, ca_cert_pem? }` **as the form
+holds them, unsaved**, and reports `{"ok": true, "matched": bool}` — or
+`{"ok": false, "error": …}` with a 200, discovery-check style, so the dialog
+can put the reason beside the fields it came from. `matched` says whether the
+user filter resolved an entry ("connects but finds no one" is its own
+misconfiguration). Nothing stored, nothing audited (the config is audited when
+it is saved); the outbound guard runs exactly as a save would.
 
 Permissions: all require `require_admin_role` (credentials are sensitive).
 

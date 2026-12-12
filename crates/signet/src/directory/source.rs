@@ -37,11 +37,42 @@ pub struct SourceView {
     pub interval_minutes: Option<i32>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The most recent run of this source, whatever its trigger. Null for a
+    /// source that has never run. Lives on the view rather than in a separate
+    /// "last error" column so the source list can answer "is this one healthy?"
+    /// without opening the run history — the same job Casdoor's syncer
+    /// `ErrorText` does, but without a second copy of the error text: the run
+    /// row stays the one place errors are recorded, and this is a read of it.
+    #[sqlx(default)]
+    pub last_status: Option<String>,
+    #[sqlx(default)]
+    pub last_finished_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    pub last_error: Option<String>,
 }
 
 pub const SOURCE_VIEW_COLS: &str = "id, code, name, kind, enabled, priority, config, \
     (credential_enc IS NOT NULL) AS credential_set, (ca_cert_pem IS NOT NULL) AS ca_cert_set, \
     sync_groups, interval_minutes, created_at, updated_at";
+
+/// [`SOURCE_VIEW_COLS`] plus the latest run, for queries that want the source's
+/// health on the same row.
+const SOURCE_VIEW_COLS_WITH_LAST_RUN: &str = "id, code, name, kind, enabled, priority, config, \
+    (credential_enc IS NOT NULL) AS credential_set, (ca_cert_pem IS NOT NULL) AS ca_cert_set, \
+    sync_groups, interval_minutes, created_at, updated_at, \
+    lr.status AS last_status, \
+    COALESCE(lr.finished_at, lr.started_at) AS last_finished_at, \
+    lr.error AS last_error";
+
+/// The LATERAL clause that picks each source's newest run.
+///
+/// Newest by `started_at`, matching what the runs list shows. Left-joined: a
+/// source that has never run still lists, with the health columns null.
+const LAST_RUN_JOIN: &str = "LEFT JOIN LATERAL ( \
+    SELECT r.status, r.started_at, r.finished_at, r.error \
+    FROM directory_sync_runs r WHERE r.source_id = directory_sources.id \
+    ORDER BY r.started_at DESC LIMIT 1 \
+) lr ON TRUE";
 
 /// Full source row, including the encrypted credential. Only the sync engine
 /// decrypts this.
@@ -65,7 +96,8 @@ pub const SOURCE_ROW_COLS: &str = "id, code, name, kind, enabled, priority, conf
 
 pub async fn list(pool: &PgPool) -> AppResult<Vec<SourceView>> {
     let rows = sqlx::query_as::<_, SourceView>(&format!(
-        "SELECT {SOURCE_VIEW_COLS} FROM directory_sources ORDER BY priority ASC, code ASC"
+        "SELECT {SOURCE_VIEW_COLS_WITH_LAST_RUN} FROM directory_sources \
+         {LAST_RUN_JOIN} ORDER BY priority ASC, code ASC"
     ))
     .fetch_all(pool)
     .await?;

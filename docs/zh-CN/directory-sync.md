@@ -44,6 +44,24 @@
 | D5 | 目录用户编辑权 | **完全只读**：admin 不可改邮箱/姓名/组；仅可改本地 MFA、`role`、直接禁用 | 需要托管语义与属性归属矩阵 |
 | D6 | LDAP 不可用时 | **fail closed** | 登录失败，无本地密码兜底 |
 
+### 2.1 为什么同步是单向的（不做写回）
+
+Casdoor 式同步器提供双向同步：本地改动写回源表，用一对 per-user 哈希判断
+"自上次运行谁改了"，冲突时由另一侧覆盖。Signet 有意不做，原因即 D5：
+
+- **归属优先于仲裁。** 托管字段只有一个写者——目录。管理员在 Signet 里改
+  目录用户的邮箱会被拒（`409 managed_write_blocked`），而不是进入一场变更
+  竞速、由下一次同步静默覆盖某一边。改法只有一个：去目录里改。
+- **冲突路径是显式的。** 当两个来源确实认领了同一个人，Signet 把它送进冲突
+  页（link / separate / ignore）并审计决策，而不是按哈希顺序挑赢家。
+- **少一个会出错的反向连接器。** 写回意味着每个 connector 还要对上游说
+  UPDATE——LDAP 的写路径（ACL、各服务器的 schema 规则）或对 HR 表的裸
+  SQL。这会把一个只需读取的东西的失败面翻倍。
+
+实际代价是一条操作员早已知道的规则：**要改同步过来的属性，去目录里改。**
+Signet 自己拥有的档案字段（phone、MFA、role、本地禁用）照常可编辑，因为
+同步从不碰它们（§5）。
+
 ---
 
 ## 3. 数据源与接入模式
@@ -678,11 +696,23 @@ RUST_LOG=off signet sync sources --json | jq -r '.[].code'
 GET  /api/v1/admin/directory/sources                        # 列表
 POST /api/v1/admin/directory/sources                        # 新建（凭据加密入库）
 PUT  /api/v1/admin/directory/sources/{code}                 # 更新
+POST /api/v1/admin/directory/sources/test                   # 测试未保存的配置（表单按钮）
 POST /api/v1/admin/directory/sources/{code}/enabled         # 启停
 POST /api/v1/admin/directory/sources/{code}/sync            # 手动触发（异步，返回 run id）
 GET  /api/v1/admin/directory/sources/{code}/runs            # 运行历史
 GET  /api/v1/admin/directory/sources/{code}/runs/{id}       # 单次详情
 ```
+
+源**列表**在行上直接回答"这个源健康吗"：每一项都带最近一次运行的
+`last_status`、`last_finished_at`、`last_error`（从未运行过则为 null）。错误
+仍然只存在 `directory_sync_runs` 里——视图是读它，不是复制它。
+
+`POST …/test` 接收 `{ kind, config, credential?, ca_cert_pem? }`——**表单里
+尚未保存的原值**——返回 `{"ok": true, "matched": bool}`；一切失败都以 200 返回
+`{"ok": false, "error": …}`（与 discovery-check 同一约定），弹窗可以把原因摆在
+出错字段旁边。`matched` 表示 user filter 是否解析出了条目（"连得上但一个人都
+找不到"是另一类配置错误）。不落库、不审计（配置在真正保存时才审计）；出站
+守卫与保存时完全一致。
 
 权限：全部 `require_admin_role`（凭据属敏感配置）。
 

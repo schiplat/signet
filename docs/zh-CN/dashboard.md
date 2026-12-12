@@ -126,7 +126,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 
 目录用户进入 Signet 的两条路径，同页分卡：
 
-- **Sources（拉取）**：LDAP 或 HTTP JSON 源，每行展示端点、调度与启停；**New source** 打开新建/编辑弹窗（按 kind 提供映射面板），行菜单提供 **Edit**、**Sync now**、**Delete**。两个目录列同一人时优先级低者胜；关闭某源会停止其用户经该源登录，并把账号交还本地管理。同步冲突在列表上方的独立面板中处理（`directory.conflict.opened` / `.resolved`）
+- **Sources（拉取）**：LDAP 或 HTTP JSON 源，每行展示端点、调度、启停与**内联的最近一次运行**（状态 chip、多久之前、失败时带错误）——不用点开历史就能看出哪个源不健康；**New source** 打开新建/编辑弹窗（按 kind 提供映射面板），弹窗里的 **Test connection** 用表单当前值发起真实连接，保存之前就能验证；行菜单提供 **Edit**、**Sync now**、**Delete**。两个目录列同一人时优先级低者胜；关闭某源会停止其用户经该源登录，并把账号交还本地管理。同步冲突在列表上方的独立面板中处理（`directory.conflict.opened` / `.resolved`）
 - **SCIM v2（推送）**：Okta / Entra ID / HR 系统调用的供给 API，是拉取源的推送对偶面。展示启用状态与端点，并提供 Bearer token 的 **生成 / 轮换 / 吊销**（明文仅展示一次，库中只存哈希）。它创建的账号保持 `scim_managed`：属性由上游写入，且豁免本地口令规则
 
 ### Webhooks（admin only，`/webhooks`）

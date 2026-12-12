@@ -2288,6 +2288,12 @@ export type DirectorySource = {
   interval_minutes: number | null;
   created_at: string;
   updated_at: string;
+  /** The most recent run's status; null when the source has never run. */
+  last_status: string | null;
+  /** When that run started, or finished if it has. */
+  last_finished_at: string | null;
+  /** That run's error, when it failed. */
+  last_error: string | null;
 };
 
 export type DirectoryRun = {
@@ -2330,6 +2336,32 @@ export type DirectorySourceBody = {
 export async function listDirectorySources() {
   const res = await fetch("/api/v1/admin/directory/sources", { credentials: "include" });
   return parseJson<DirectorySource[]>(res);
+}
+
+export type TestConnectionResult =
+  | { ok: true; matched: boolean }
+  | { ok: false; error: string };
+
+/**
+ * Tests a source configuration **before it is saved**, exactly as typed.
+ *
+ * Mirrors the Providers dialog's discovery check: every failure is a structured
+ * `{ok: false, error}` with a 200, so the form can put the reason next to the
+ * fields it came from. `credential` rides in the body and is never stored.
+ */
+export async function testDirectoryConnection(body: {
+  kind: DirectorySourceKind;
+  config: Record<string, unknown>;
+  credential?: string;
+  ca_cert_pem?: string;
+}): Promise<TestConnectionResult> {
+  const res = await fetch("/api/v1/admin/directory/sources/test", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(body),
+  });
+  return parseJson<TestConnectionResult>(res);
 }
 
 export async function createDirectorySource(body: DirectorySourceBody) {

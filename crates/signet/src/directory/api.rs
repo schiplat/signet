@@ -45,6 +45,9 @@ pub fn router() -> Router<AppState> {
             // framework's own 413.
             post(preview_mapping).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
         )
+        // Registered before the `{code}` routes: axum matches literal segments
+        // first, but the ordering keeps "test" from ever being read as a code.
+        .route("/admin/directory/sources/test", post(test_connection))
         .route("/admin/directory/sources/{code}/probe", post(probe_source))
 }
 
@@ -520,6 +523,102 @@ fn upstream_json(u: &crate::directory::plan::UpstreamUser) -> Value {
         "department": u.department,
         "groups": u.groups,
     })
+}
+
+#[derive(Debug, Deserialize)]
+struct TestConnectionBody {
+    kind: String,
+    config: Value,
+    /// The form's current credential value. Never stored; used for this
+    /// connection only.
+    #[serde(default)]
+    credential: Option<String>,
+    #[serde(default)]
+    ca_cert_pem: Option<String>,
+}
+
+/// Tests a source configuration **before it is saved** — the form's
+/// **Test connection** button.
+///
+/// The probe needs a saved source because it reads the stored credential; this
+/// endpoint closes the gap on the add/edit form, where an LDAP typo (CA, bind
+/// DN, base DN, filter) otherwise surfaces only as save → probe → fail → edit
+/// → save-again, leaving a trail of `source.updated` audit rows for a config
+/// that never worked.
+///
+/// Same contract as the Providers dialog's discovery check: every failure is a
+/// structured `{"ok": false, "error": …}` with a 200, so the dialog can show
+/// the reason next to the fields it came from. Success reports whether the
+/// user filter matched anything (`matched`), since "connects but finds no one"
+/// is its own class of misconfiguration.
+///
+/// Read-only: nothing stored, nothing audited (the config is audited when it
+/// is actually saved). Runs the same outbound policy a save will
+/// (`ensure_destination_allowed`), so a URL the test accepts is one the engine
+/// accepts.
+async fn test_connection(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<TestConnectionBody>,
+) -> AppResult<Json<Value>> {
+    require_admin(&state, &headers).await?;
+
+    let fail = |error: String| json!({ "ok": false, "error": error });
+    let config = match SourceConfig::parse(&body.kind, &body.config) {
+        Ok(cfg) => cfg,
+        Err(e) => return Ok(Json(fail(e.to_string()))),
+    };
+    if let Err(e) = source::ensure_destination_allowed(&state, &config).await {
+        return Ok(Json(fail(e.to_string())));
+    }
+    let credential = body
+        .credential
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if config.requires_credential() && credential.is_none() {
+        return Ok(Json(fail(
+            "credential is required: this source authenticates as a service account".to_string(),
+        )));
+    }
+
+    let matched = match &config {
+        SourceConfig::Ldap(cfg) => {
+            let ca = body.ca_cert_pem.as_deref().filter(|s| !s.trim().is_empty());
+            if let Some(ca) = ca {
+                // Refused here rather than at connect: a bad PEM is a config
+                // typo, and the connect error for it is less specific.
+                if let Err(e) = crate::directory::ldap::parse_ca_pem(ca) {
+                    return Ok(Json(fail(e)));
+                }
+            }
+            let mut connector = match LdapConnector::connect(cfg, credential, ca).await {
+                Ok(c) => c,
+                Err(e) => return Ok(Json(fail(e.to_string()))),
+            };
+            let fetched = connector.fetch_users(Some(1)).await;
+            connector.unbind().await;
+            match fetched {
+                Ok(entries) => !entries.is_empty(),
+                Err(e) => return Ok(Json(fail(e.to_string()))),
+            }
+        }
+        SourceConfig::HttpJson(cfg) => {
+            match crate::directory::http_json::fetch_sample(
+                cfg,
+                credential,
+                state.config.outbound_allow_private,
+            )
+            .await
+            {
+                Ok(Some(_)) => true,
+                Ok(None) => false,
+                Err(e) => return Ok(Json(fail(e.to_string()))),
+            }
+        }
+    };
+
+    Ok(Json(json!({ "ok": true, "matched": matched })))
 }
 
 /// Checks a mapping against a pasted sample, before anything is saved.

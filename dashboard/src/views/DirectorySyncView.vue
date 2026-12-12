@@ -32,6 +32,7 @@ import {
   listDirectoryRuns,
   listDirectorySources,
   setDirectorySourceEnabled,
+  testDirectoryConnection,
   triggerDirectorySync,
   updateDirectorySource,
   fetchIntegrations,
@@ -140,6 +141,9 @@ async function copyScimToken() {
 // --- Create/edit modal ---
 const showModal = ref(false);
 const saving = ref(false);
+/** In-flight flag for the pre-save connection test. */
+const testing = ref(false);
+const testResult = ref<{ ok: boolean; text: string } | null>(null);
 
 /*
  * The source editor shares the dashboard dialog behaviour: scroll lock, focus
@@ -297,6 +301,7 @@ function openCreate() {
     http: { ...HTTP_DEFAULTS },
   };
   formErr.value = "";
+  testResult.value = null;
   showModal.value = true;
 }
 
@@ -344,6 +349,7 @@ function openEdit(s: DirectorySource) {
       },
     };
     formErr.value = "";
+    testResult.value = null;
     showModal.value = true;
     return;
   }
@@ -364,6 +370,7 @@ function openEdit(s: DirectorySource) {
     },
   };
   formErr.value = "";
+  testResult.value = null;
   showModal.value = true;
 }
 
@@ -577,6 +584,42 @@ function needsCredential(): boolean {
   return form.value.http.auth !== "none";
 }
 
+/**
+ * Tests the connection with the form's values exactly as typed.
+ *
+ * The config comes from `buildBody()` because that is the trim-and-omit logic a
+ * save will run — testing a config the save would refuse would be a false
+ * green. The credential is read from the form directly (not the body's
+ * tri-state), since the test only needs this attempt's value: blank on an edit
+ * means "test without one", which the server refuses for kinds that bind —
+ * the message tells the user to type it or use the probe after saving.
+ */
+async function onTestConnection() {
+  testResult.value = null;
+  const f = form.value;
+  testing.value = true;
+  try {
+    const res = await testDirectoryConnection({
+      kind: f.kind,
+      config: buildBody().config,
+      credential: f.credential.trim() || undefined,
+      ca_cert_pem: f.ca_cert_pem.trim() || undefined,
+    });
+    testResult.value = res.ok
+      ? res.matched
+        ? { ok: true, text: "Connected — the user filter matches entries." }
+        : { ok: true, text: "Connected, but the user filter matched no entries." }
+      : { ok: false, text: res.error };
+  } catch (e) {
+    testResult.value = {
+      ok: false,
+      text: e instanceof Error ? e.message : "The test could not run.",
+    };
+  } finally {
+    testing.value = false;
+  }
+}
+
 function validate(): string {
   const f = form.value;
   if (!/^[a-zA-Z0-9_-]+$/.test(f.code.trim())) {
@@ -783,6 +826,18 @@ function duration(r: DirectoryRun): string {
   const ms = new Date(r.finished_at).getTime() - new Date(r.started_at).getTime();
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
+
+/** Coarse age of a timestamp ("5m ago"), for the source list's last-run line. */
+function relativeTime(iso: string | null): string {
+  if (!iso) return "";
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 </script>
 
 <template>
@@ -852,6 +907,22 @@ function duration(r: DirectoryRun): string {
               priority {{ s.priority }} · {{ scheduleLabel(s) }} ·
               {{ s.sync_groups ? "groups synced" : "groups ignored" }} ·
               {{ s.ca_cert_set ? "custom CA" : "system CAs" }}
+            </p>
+            <!-- Last run, inline: the list must answer "is this one healthy?"
+                 without opening the history. Null = never ran. -->
+            <p v-if="s.last_status" class="mt-0.5 flex items-center gap-1.5 text-[11px]">
+              <span>Last run</span>
+              <span class="chip" :class="STATUS_CLASS[s.last_status] ?? 'bg-muted/40 text-muted-foreground'">
+                {{ s.last_status }}
+              </span>
+              <span class="text-muted-foreground">{{ relativeTime(s.last_finished_at) }}</span>
+              <span
+                v-if="s.last_error"
+                class="min-w-0 truncate text-destructive"
+                :title="s.last_error"
+              >
+                {{ s.last_error }}
+              </span>
             </p>
           </div>
           <div class="flex shrink-0 items-center gap-2">
@@ -1374,6 +1445,35 @@ function duration(r: DirectoryRun): string {
             </div>
 
             <p v-if="formErr" class="field-error">{{ formErr }}</p>
+
+            <!-- Test connection: the form's values as typed, nothing stored.
+                 The result sits beside the button so the reason lands where the
+                 fields it came from are. -->
+            <div class="space-y-1.5 pt-1">
+              <div class="flex items-center justify-between gap-2">
+                <UiButton
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  :disabled="testing || saving"
+                  @click="onTestConnection"
+                >
+                  {{ testing ? "Testing…" : "Test connection" }}
+                </UiButton>
+                <p
+                  v-if="testResult"
+                  class="min-w-0 flex-1 truncate text-right text-[11px]"
+                  :class="testResult.ok ? 'text-emerald-700' : 'text-destructive'"
+                  :title="testResult.text"
+                >
+                  {{ testResult.text }}
+                </p>
+              </div>
+              <p class="text-[10px] text-muted-foreground">
+                Opens a real connection with the values above; nothing is saved. LDAP tests the bind
+                and the user filter; HTTP JSON fetches the first entry.
+              </p>
+            </div>
 
             <div class="flex justify-end gap-2 pt-1">
               <UiButton type="button" variant="ghost" size="sm" :disabled="saving" @click="showModal = false">

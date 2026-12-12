@@ -263,12 +263,16 @@ same pane:
 Both ways directory users get into Signet, on one page:
 
 - **Sources** (pull): LDAP or HTTP JSON sources, one row each with its
-  endpoint, schedule and enabled state; **New source** opens the create/edit
-  dialog (mapping panel per kind), the row menu offers **Edit**, **Sync now**
-  and **Delete**. Lowest priority wins when two directories list the same
-  person; turning a source off stops its users signing in through it and hands
-  their accounts back to local administration. Sync conflicts appear in their
-  own panel above the list (`directory.conflict.opened` / `.resolved`)
+  endpoint, schedule, enabled state and **the last run inline** (status chip,
+  how long ago, and the error on a failure) — the list answers "is this source
+  healthy?" without opening the run history; **New source** opens the create/edit
+  dialog (mapping panel per kind) whose **Test connection** button opens a real
+  connection with the form's values as typed, before anything is saved; the row
+  menu offers **Edit**, **Sync now** and **Delete**. Lowest priority wins when
+  two directories list the same person; turning a source off stops its users
+  signing in through it and hands their accounts back to local administration.
+  Sync conflicts appear in their own panel above the list
+  (`directory.conflict.opened` / `.resolved`)
 - **SCIM v2 (push)**: the provisioning API consumed by Okta / Entra ID / HR
   systems — the push counterpart to the pull sources. Shows the enable state
   and the endpoint, and offers **generate / rotate / revoke** for the bearer
