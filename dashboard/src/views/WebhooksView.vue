@@ -196,11 +196,17 @@ async function loadDeliveries() {
       deliveriesPageSize.value,
       (deliveriesPageNo.value - 1) * deliveriesPageSize.value,
     );
-    deliveries.value = page.items;
-    deliveriesTotal.value = page.total;
+    // `?? []` / `?? 0` are not defensive noise: a server older than this page
+    // answers a bare array (`items` undefined), and reading `.length` off that
+    // throws inside the render, blanking the whole dialog instead of showing
+    // an error. A stale binary during an upgrade is the ordinary way to meet
+    // that shape.
+    deliveries.value = page.items ?? [];
+    deliveriesTotal.value = page.total ?? 0;
   } catch (e) {
     deliveriesError.value = e instanceof Error ? e.message : "Failed to load deliveries";
     deliveries.value = [];
+    deliveriesTotal.value = 0;
   } finally {
     deliveriesLoading.value = false;
   }
