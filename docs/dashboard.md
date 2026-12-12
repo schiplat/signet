@@ -144,19 +144,24 @@ The sign-in participants, one page each:
   drive, with the manager boundary and IP allowlists described below
 - **Providers** (`/providers`, admin) — upstream identity providers people sign
   in with: add, edit, delete and enable/disable GitHub / Google / Feishu /
-  WeChat Open Platform / generic OIDC. One card per provider — display name,
-  code, enabled state, linked-account count — with enable/disable, edit and
-  delete in the card's action menu, enabled providers first. The callback URL
-  is a setup-time artifact: the page shows the shared **URL pattern** once, and
-  each provider's exact URL lives in its edit dialog. The dialog follows the
-  operator's work: type & name (name and code are suggested from the type until
-  edited), credentials with one line of per-type console guidance, the **exact
-  callback URL** to paste into the provider's console, and — for generic OIDC —
-  a **Check** button that fetches the discovery document live (same outbound
-  policy as a real sign-in, uncached) and shows the endpoints it names, so a
-  typo'd issuer fails here rather than at first sign-in. The page covers
-  sign-in only; bringing people in from a directory is configured under
-  **Directory sync**
+  WeChat Open Platform / generic OIDC, one table row each — provider (icon,
+  name, code, a `Disabled` chip when off), **Reachability** (the real state,
+  see below), type (with the OIDC issuer under it), linked-account count, and
+  a **Test** button beside the row menu. Enabled rows sort first. The callback
+  URL is a setup-time artifact: the page shows the shared **URL pattern** once,
+  and each provider's exact URL lives in its edit dialog. **Test** runs a real
+  request against the saved configuration — the authorize endpoint for fixed
+  types, a live discovery fetch for OIDC — through the same outbound policy a
+  sign-in uses, and stores the answer on the row, so Reachability shows the
+  last verdict with its age (green `Reachable`, red `Failed` with the error,
+  grey `Not checked`). Credentials are not verified — no upstream offers that.
+  The dialog follows the operator's work: type & name (name and code are
+  suggested from the type until edited), credentials with one line of per-type
+  console guidance, the **exact callback URL** to paste into the provider's
+  console, and — for generic OIDC — a **Check** button that fetches the
+  discovery document live (uncached) so a typo'd issuer fails here rather than
+  at first sign-in. The page covers sign-in only; bringing people in from a
+  directory is configured under **Directory sync**
 - **Devices** (`/devices`) — device-authorization ceremonies across the tenant,
   with **Revoke** for pending or approved grants (an approved grant's refresh
   tokens die with it); the human's approval page stays `/device`

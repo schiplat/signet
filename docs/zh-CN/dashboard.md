@@ -82,7 +82,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 登录参与方，一页一事：
 
 - **Applications**（`/clients`）——原 Clients 页（OAuth 客户端注册与管理）
-- **Providers**（`/providers`，admin）——用户用于登录的上游身份提供方：新增 / 编辑 / 删除 / 启用停用 GitHub / Google / 飞书 / WeChat 开放平台 / 通用 OIDC。一个 provider 一张卡片（名称、code、启停状态、绑定账号数），启停 / 编辑 / 删除收进卡片右上角的动作菜单，已启用的排前面。Callback URL 属于配置期产物：页面只在顶部展示一次**共享 URL pattern**，每个 provider 的确切地址在其编辑弹框内（编辑时 secret 留空表示「保持不变」，secret 永不回显）。弹框按操作顺序组织：类型与名称（名称与 code 由类型自动建议，手改后不再覆盖）、凭据（附各类型控制台指引）、可直接复制回 provider 控制台的**确切回调地址**；通用 OIDC 额外提供 **Check** 按钮实时拉取 discovery 文档（与真实登录同一条出站策略、不走缓存）并展示读到的端点——issuer 写错在这里暴露，而不是第一次登录时。本页只管**登录**；把人从目录同步进来在 **Directory sync** 配置
+- **Providers**（`/providers`，admin）——用户用于登录的上游身份提供方：新增 / 编辑 / 删除 / 启用停用 GitHub / Google / 飞书 / WeChat 开放平台 / 通用 OIDC，一个 provider 一行——provider（图标、名称、code、关闭时带 `Disabled` chip）、**Reachability**（真实状态，见下）、类型（OIDC 附 issuer）、绑定账号数，行内 **Test** 按钮加动作菜单，已启用的排前面。Callback URL 属于配置期产物：页面只在顶部展示一次**共享 URL pattern**，每个 provider 的确切地址在其编辑弹框内（编辑时 secret 留空表示「保持不变」，secret 永不回显）。**Test** 对已保存配置发起真实请求——固定端点类型拉其 authorize 地址，OIDC 实时跑 discovery——走与登录相同的出站策略，结果落库，Reachability 显示最近一次结论及时间（绿 `Reachable`、红 `Failed` 附错误、灰 `Not checked`）；客户端凭据不做校验（没有上游提供这种端点）。弹框按操作顺序组织：类型与名称（名称与 code 由类型自动建议，手改后不再覆盖）、凭据（附各类型控制台指引）、可直接复制回 provider 控制台的**确切回调地址**；通用 OIDC 额外提供 **Check** 按钮实时拉取 discovery 文档（不走缓存）并展示读到的端点——issuer 写错在这里暴露，而不是第一次登录时。本页只管**登录**；把人从目录同步进来在 **Directory sync** 配置
 - **Devices**（`/devices`）——全实例的设备授权流程记录，可对 pending / approved 的授权 **Revoke**（approved 授权对应的 refresh token 一并吊销）；用户侧的批准页仍是 `/device`
 - **Consents**（`/consents`）——全实例的账号→应用授权总表（含 scopes），支持搜索，可逐条 **Withdraw**
 

@@ -7,7 +7,7 @@ use anyhow::{anyhow, Result};
 pub struct WeChat;
 
 impl WeChat {
-    const AUTHORIZE: &'static str = "https://open.weixin.qq.com/connect/qrconnect";
+    pub(crate) const AUTHORIZE: &'static str = "https://open.weixin.qq.com/connect/qrconnect";
     const TOKEN: &'static str = "https://api.weixin.qq.com/sns/oauth2/access_token";
 }
 

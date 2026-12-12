@@ -6,7 +6,8 @@ use serde_json::Value;
 pub struct Feishu;
 
 impl Feishu {
-    const AUTHORIZE: &'static str = "https://accounts.feishu.cn/open-apis/authen/v1/authorize";
+    pub(crate) const AUTHORIZE: &'static str =
+        "https://accounts.feishu.cn/open-apis/authen/v1/authorize";
     const APP_TOKEN: &'static str =
         "https://open.feishu.cn/open-apis/auth/v3/app_access_token/internal";
     const USER_TOKEN: &'static str = "https://open.feishu.cn/open-apis/authen/v1/oidc/access_token";

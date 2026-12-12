@@ -1968,11 +1968,33 @@ export type SsoProvider = {
   email_trust: "inherit" | "any" | "verified";
   enabled: boolean;
   bindings: number;
+  /** Last row-level reachability check (the list's Test button); null until the first check. */
+  checked_at: string | null;
+  check_ok: boolean | null;
+  check_error: string | null;
   /** Concrete redirect URI to register with this provider (server-computed). */
   callback_url: string;
   created_at: string;
   updated_at: string;
 };
+
+/** One reachability check of a saved provider: inline result, 200 either way. */
+export type SsoTestResult =
+  | { ok: true; detail: string }
+  | { ok: false; error: string };
+
+/**
+ * Runs the reachability check for one saved provider and persists it:
+ * fixed-endpoint types get their authorize URL fetched, generic OIDC runs a
+ * live discovery fetch against the saved issuer. Credentials are not verified.
+ */
+export async function testSsoProvider(code: string) {
+  const res = await fetch(`/api/v1/admin/sso/providers/${encodeURIComponent(code)}/test`, {
+    method: "POST",
+    credentials: "include",
+  });
+  return parseJson<SsoTestResult>(res);
+}
 
 export type SsoProviderBody = {
   code: string;

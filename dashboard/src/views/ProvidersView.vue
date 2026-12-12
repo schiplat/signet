@@ -3,10 +3,12 @@ import { Check, Copy, Pencil, Plus, Power, RefreshCw, Trash2 } from "@lucide/vue
 import { computed, onMounted, ref, useId } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import RowActionsMenu, { type RowActionItem } from "@/components/ui/RowActionsMenu.vue";
+import TablePagination from "@/components/ui/TablePagination.vue";
 import { splitList } from "@/lib/directoryMapping";
 import SsoProviderIcon from "@/components/ui/SsoProviderIcon.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import { useDialog } from "@/composables/useDialog";
+import { useClientPagination } from "@/composables/useClientPagination";
 import {
   checkSsoDiscovery,
   createSsoProvider,
@@ -14,6 +16,7 @@ import {
   fetchSsoCallbackUrl,
   fetchSsoProviders,
   setSsoProviderEnabled,
+  testSsoProvider,
   updateSsoProvider,
   type SsoProvider,
   type SsoProviderType,
@@ -26,6 +29,11 @@ import { confirm } from "@/lib/confirm";
  * organised the way the operator works: pick the type, paste the credentials
  * from that provider's console, copy the exact callback URL back into it,
  * then — for OIDC — verify the issuer answers discovery before saving.
+ *
+ * The list is a table, and the Reachability column is the one column that
+ * says something the config does not: a row-level Test runs a real request
+ * (authorize endpoint for fixed types, discovery for OIDC) and the answer
+ * with its age stays on the row.
  */
 
 const loading = ref(true);
@@ -39,9 +47,11 @@ const ssoSaving = ref(false);
 const ssoErr = ref("");
 const ssoEditing = ref<string | null>(null); // provider code being edited, null = create
 const ssoBusyCode = ref<string | null>(null);
+/** The row an inline reachability test is running against. */
+const testingCode = ref<string | null>(null);
 
 /**
- * Enabled first, then by name: the cards are scanned, not compared, and a
+ * Enabled first, then by name: the rows are scanned, not compared, and a
  * disabled provider is the one an operator is usually hunting for — but the
  * healthy ones carry the page, so they lead.
  */
@@ -54,6 +64,40 @@ const sortedProviders = computed(() =>
         : 1,
   ),
 );
+
+const { page, pageSize, pageItems, total, pageCount, rangeLabel } = useClientPagination(
+  sortedProviders,
+  { initialPageSize: 10 },
+);
+
+/**
+ * The reachability column: one dimension, one answer. The config's enabled
+ * state lives in the provider cell (a Disabled chip by the name); this column
+ * is only about whether the upstream answers.
+ */
+function reachability(p: SsoProvider) {
+  if (p.checked_at === null) {
+    return { dot: "n", label: "Not checked", sub: "run Test to check now", err: "" };
+  }
+  const when = relativeTime(p.checked_at);
+  if (p.check_ok) return { dot: "g", label: "Reachable", sub: when, err: "" };
+  return {
+    dot: "r",
+    label: "Failed",
+    sub: when,
+    err: p.check_error ?? "",
+  };
+}
+
+function relativeTime(iso: string): string {
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 
 /*
  * The create/edit dialog shares the dashboard dialog behaviour: scroll lock,
@@ -303,6 +347,34 @@ async function onSsoDelete(p: SsoProvider) {
   }
 }
 
+/**
+ * Runs the row's reachability check and folds the answer into the row.
+ *
+ * The response's `detail` is not discarded: it is what makes a "Reachable"
+ * trustworthy (`discovery answered; authorization endpoint …`) — it rides on
+ * the dot's title. `checked_at` is set locally rather than re-fetched, so the
+ * row updates without a round trip.
+ */
+async function onTest(p: SsoProvider) {
+  if (testingCode.value) return;
+  testingCode.value = p.code;
+  ssoErr.value = "";
+  try {
+    const res = await testSsoProvider(p.code);
+    const now = new Date().toISOString();
+    p.checked_at = now;
+    p.check_ok = res.ok;
+    p.check_error = res.ok ? null : res.error;
+    if (!res.ok) {
+      ssoErr.value = `${p.display_name}: ${res.error}`;
+    }
+  } catch (e) {
+    ssoErr.value = e instanceof Error ? e.message : "Test failed";
+  } finally {
+    testingCode.value = null;
+  }
+}
+
 /** The card's action menu: state toggle and edit, with Delete set apart. */
 function providerActions(p: SsoProvider): RowActionItem[] {
   return [
@@ -444,53 +516,150 @@ async function copyText(text: string): Promise<boolean> {
 
       <p v-if="ssoErr" class="field-error">{{ ssoErr }}</p>
 
-      <div v-if="sortedProviders.length === 0" class="py-12 text-center text-sm text-muted-foreground">
-        No sign-in providers configured yet.
-      </div>
-
-      <!-- One card per provider: scanned at a glance, actions in one menu. The
-           callback URL is a setup-time artifact and lives in the pattern above
-           and in the edit dialog, not repeated per card. -->
-      <ul v-else class="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        <li
-          v-for="p in sortedProviders"
-          :key="p.code"
-          class="surface-card p-4"
-        >
-          <div class="flex items-start justify-between gap-2">
-            <div class="flex min-w-0 items-center gap-2">
-              <SsoProviderIcon :type="p.provider_type" class="h-6 w-6 shrink-0" />
-              <div class="min-w-0">
-                <p class="truncate text-sm font-medium">{{ p.display_name }}</p>
-                <p class="type-meta truncate font-mono text-[10px]">{{ p.code }}</p>
-              </div>
-            </div>
-            <RowActionsMenu
-              :items="providerActions(p)"
-              :label="`Actions for ${p.display_name}`"
-              @select="(key) => onProviderAction(p, key)"
-            />
-          </div>
-          <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
-            <span
-              class="chip"
-              :class="p.enabled ? 'chip-success' : 'bg-muted/40 text-muted-foreground'"
+      <!-- One table, per the list-page standard: no card padding, one 20px
+           gutter across toolbar-less header/rows/footer. Reachability is the
+           column the config cannot answer. -->
+      <div class="surface-card">
+        <table class="w-full">
+          <thead>
+            <tr>
+              <th
+                class="w-[26%] border-b border-border/40 px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+              >
+                Provider
+              </th>
+              <th
+                class="w-[26%] border-b border-border/40 px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+              >
+                Reachability
+              </th>
+              <th
+                class="w-[22%] border-b border-border/40 px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+              >
+                Type
+              </th>
+              <th
+                class="w-[10%] border-b border-border/40 px-5 py-2.5 text-center text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+              >
+                Accounts
+              </th>
+              <th
+                class="w-[18%] border-b border-border/40 px-5 py-2.5 text-right text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+              >
+                <span class="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody v-if="pageItems.length">
+            <tr
+              v-for="p in pageItems"
+              :key="p.code"
+              class="border-b border-border/40 last:border-0 hover:bg-muted/40"
             >
-              {{ p.enabled ? "Enabled" : "Disabled" }}
-            </span>
-            <span class="text-[11px] text-muted-foreground">
-              {{ p.bindings }}
-              {{ p.bindings === 1 ? "linked account" : "linked accounts" }}
-            </span>
-          </div>
-          <p class="type-meta mt-1.5 truncate text-[11px]" :title="p.provider_type === 'oidc' ? p.issuer_url ?? '' : ''">
-            {{ SSO_TYPE_LABELS[p.provider_type] }}
-            <template v-if="p.provider_type === 'oidc' && p.issuer_url">
-              · <span class="font-mono">{{ p.issuer_url }}</span>
-            </template>
-          </p>
-        </li>
-      </ul>
+              <td class="px-5 py-3">
+                <div class="flex items-center gap-2.5">
+                  <SsoProviderIcon :type="p.provider_type" class="h-[30px] w-[30px] shrink-0" />
+                  <div class="min-w-0">
+                    <p class="flex items-center gap-1.5 truncate text-[13px] font-medium">
+                      {{ p.display_name }}
+                      <span v-if="!p.enabled" class="chip chip-danger">Disabled</span>
+                    </p>
+                    <p class="truncate font-mono text-[10px] text-muted-foreground">{{ p.code }}</p>
+                  </div>
+                </div>
+              </td>
+              <td class="px-5 py-3">
+                <!-- Testing… occupies the column so a slow check never looks
+                     like a "not checked" answer. -->
+                <div v-if="testingCode === p.code" class="flex items-center gap-2.5">
+                  <span class="h-2.5 w-2.5 shrink-0 rounded-full bg-muted-foreground/40" />
+                  <div class="min-w-0">
+                    <p class="text-[13px] font-medium text-muted-foreground">Testing…</p>
+                  </div>
+                </div>
+                <div v-else class="flex items-center gap-2.5">
+                  <span
+                    v-if="reachability(p).dot === 'g'"
+                    class="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-600 ring-4 ring-emerald-600/15"
+                  />
+                  <span
+                    v-else-if="reachability(p).dot === 'r'"
+                    class="h-2.5 w-2.5 shrink-0 rounded-full bg-destructive ring-4 ring-destructive/15"
+                  />
+                  <span v-else class="h-2.5 w-2.5 shrink-0 rounded-full bg-muted-foreground/40" />
+                  <div class="min-w-0">
+                    <p
+                      class="truncate text-[13px]"
+                      :class="
+                        reachability(p).dot === 'r'
+                          ? 'font-medium text-destructive'
+                          : reachability(p).dot === 'g'
+                            ? 'font-medium'
+                            : 'text-muted-foreground'
+                      "
+                      :title="reachability(p).err || ''"
+                    >
+                      {{ reachability(p).label }}
+                    </p>
+                    <p
+                      v-if="reachability(p).sub"
+                      class="truncate text-[11px]"
+                      :class="reachability(p).err ? 'text-destructive' : 'text-muted-foreground'"
+                      :title="reachability(p).err || ''"
+                    >
+                      {{ reachability(p).sub }}
+                    </p>
+                  </div>
+                </div>
+              </td>
+              <td class="px-5 py-3">
+                <p class="text-[12px] text-muted-foreground">{{ SSO_TYPE_LABELS[p.provider_type] }}</p>
+                <p
+                  v-if="p.provider_type === 'oidc' && p.issuer_url"
+                  class="mt-0.5 truncate font-mono text-[10px] text-muted-foreground/80"
+                  :title="p.issuer_url"
+                >
+                  {{ p.issuer_url }}
+                </p>
+              </td>
+              <td class="px-5 py-3 text-center tabular-nums text-muted-foreground">
+                {{ p.bindings }}
+              </td>
+              <td class="px-5 py-3">
+                <div class="flex items-center justify-end gap-2">
+                  <UiButton
+                    variant="ghost"
+                    size="sm"
+                    :disabled="testingCode === p.code || ssoBusyCode === p.code"
+                    @click="onTest(p)"
+                  >
+                    <RefreshCw
+                      class="h-3.5 w-3.5"
+                      :class="testingCode === p.code && 'animate-spin'"
+                    />
+                    Test
+                  </UiButton>
+                  <RowActionsMenu
+                    :items="providerActions(p)"
+                    :label="`Actions for ${p.display_name}`"
+                    @select="(key) => onProviderAction(p, key)"
+                  />
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-if="total === 0" class="px-5 py-12 text-center text-sm text-muted-foreground">
+          No sign-in providers configured yet.
+        </div>
+        <TablePagination
+          v-model:page="page"
+          v-model:page-size="pageSize"
+          :total="total"
+          :page-count="pageCount"
+          :range-label="rangeLabel"
+        />
+      </div>
     </template>
 
     <!-- SSO provider create/edit modal -->

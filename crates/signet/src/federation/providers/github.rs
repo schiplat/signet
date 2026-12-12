@@ -7,7 +7,7 @@ use anyhow::{anyhow, Result};
 pub struct GitHub;
 
 impl GitHub {
-    const AUTHORIZE: &'static str = "https://github.com/login/oauth/authorize";
+    pub(crate) const AUTHORIZE: &'static str = "https://github.com/login/oauth/authorize";
     const TOKEN: &'static str = "https://github.com/login/oauth/access_token";
     const USER: &'static str = "https://api.github.com/user";
     const EMAILS: &'static str = "https://api.github.com/user/emails";

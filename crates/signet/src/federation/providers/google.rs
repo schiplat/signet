@@ -7,7 +7,7 @@ use anyhow::{anyhow, Result};
 pub struct Google;
 
 impl Google {
-    const AUTHORIZE: &'static str = "https://accounts.google.com/o/oauth2/v2/auth";
+    pub(crate) const AUTHORIZE: &'static str = "https://accounts.google.com/o/oauth2/v2/auth";
     const TOKEN: &'static str = "https://oauth2.googleapis.com/token";
     const USERINFO: &'static str = "https://openidconnect.googleapis.com/v1/userinfo";
 }

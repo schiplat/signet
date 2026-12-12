@@ -41,6 +41,10 @@ pub fn router() -> Router<AppState> {
             post(admin_set_enabled),
         )
         .route(
+            "/admin/sso/providers/{code}/test",
+            post(admin_test_provider),
+        )
+        .route(
             "/admin/settings/sso",
             get(get_sso_settings).patch(patch_sso_settings),
         )
@@ -156,6 +160,14 @@ struct AdminProvider {
     enabled: bool,
     /// Count of user bindings, for the admin list view.
     bindings: i64,
+    /// Last row-level reachability check (the list's Test button). Null until
+    /// the first check runs; `check_ok = false` carries the upstream's error.
+    #[sqlx(default)]
+    checked_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[sqlx(default)]
+    check_ok: Option<bool>,
+    #[sqlx(default)]
+    check_error: Option<String>,
     /// Concrete redirect URI to register with this provider, computed from
     /// the public base URL. Filled in after the query (see admin_list).
     #[sqlx(skip)]
@@ -180,6 +192,7 @@ async fn admin_list(
         SELECT p.code, p.provider_type, p.display_name, p.client_id, p.issuer_url,
                p.scopes, p.allowed_email_domains, p.jit_mode, p.email_trust, p.enabled,
                (SELECT COUNT(*) FROM user_identities ui WHERE ui.provider_code = p.code) AS bindings,
+               p.checked_at, p.check_ok, p.check_error,
                p.created_at, p.updated_at
         FROM upstream_providers p
         ORDER BY p.code
@@ -388,6 +401,109 @@ async fn discovery_check(
         "scopes_supported": scopes_supported,
         "warnings": warnings,
     })))
+}
+
+/// The row-level reachability check behind the Providers list's **Test**
+/// button.
+///
+/// A provider row records configuration, not health: `enabled` says the admin
+/// wants it used and the binding count says people did — neither says the
+/// upstream answers today. This runs a real request the way a sign-in will:
+/// fixed-endpoint providers (GitHub/Google/Feishu/WeChat) get their authorize
+/// URL fetched through the same pinned-client outbound policy, and generic
+/// OIDC runs a live discovery fetch against the saved issuer — which also
+/// proves the issuer is configured.
+///
+/// Any HTTP answer below 500 proves reachability: a 4xx here is the provider's
+/// opinion about an empty request, not an outage. Client credentials are
+/// deliberately NOT verified — no upstream offers a credential-check endpoint,
+/// and claiming validity would be worse than silence.
+///
+/// The result is stored on the row (`checked_at` / `check_ok` / `check_error`)
+/// so the list shows the last real answer and its age across reloads.
+/// Failures come back as `{"ok": false, "error": …}` with a 200 — the same
+/// contract as the dialog's discovery check — and, like that check, the
+/// action is read-only diagnostics: nothing audited, nothing logged beyond
+/// the stored columns.
+async fn admin_test_provider(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> AppResult<Json<Value>> {
+    require_admin(&state, &headers).await?;
+    let row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT provider_type, issuer_url FROM upstream_providers WHERE code = $1")
+            .bind(&code)
+            .fetch_optional(&state.pool)
+            .await?;
+    let Some((provider_type, issuer_url)) = row else {
+        return Err(AppError::not_found("provider not found"));
+    };
+    let allow_private = state.config.outbound_allow_private;
+
+    let outcome: Result<String, String> = match provider_type.as_str() {
+        "oidc" => {
+            let issuer = issuer_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match issuer {
+                None => Err("no issuer configured — set the issuer URL, then run the check".into()),
+                Some(iss) => {
+                    match crate::federation::providers::fetch_discovery_doc(iss, allow_private)
+                        .await
+                    {
+                        Ok(doc) => {
+                            let auth = doc
+                                .get("authorization_endpoint")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("not named");
+                            Ok(format!("discovery answered; authorization endpoint {auth}"))
+                        }
+                        Err(e) => Err(e
+                            .to_string()
+                            .lines()
+                            .next()
+                            .unwrap_or("discovery fetch failed")
+                            .to_string()),
+                    }
+                }
+            }
+        }
+        t => match crate::federation::providers::authorize_endpoint(t) {
+            None => Err(format!("unknown provider type `{t}`")),
+            Some(url) => match crate::outbound::pinned_client(url, allow_private).await {
+                Err(e) => Err(e.to_string()),
+                Ok((client, pinned)) => match client.get(pinned).send().await {
+                    Err(e) => Err(format!("request failed: {e}")),
+                    Ok(resp) => {
+                        let status = resp.status();
+                        if status.as_u16() < 500 {
+                            Ok(format!("reachable (authorize endpoint answered {status})"))
+                        } else {
+                            Err(format!("authorize endpoint answered {status}"))
+                        }
+                    }
+                },
+            },
+        },
+    };
+
+    let ok = outcome.is_ok();
+    sqlx::query(
+        "UPDATE upstream_providers SET checked_at = NOW(), check_ok = $1, check_error = $2 \
+         WHERE code = $3",
+    )
+    .bind(ok)
+    .bind(outcome.as_ref().err())
+    .bind(&code)
+    .execute(&state.pool)
+    .await?;
+
+    Ok(Json(match outcome {
+        Ok(detail) => json!({ "ok": true, "detail": detail }),
+        Err(error) => json!({ "ok": false, "error": error }),
+    }))
 }
 
 async fn admin_create(

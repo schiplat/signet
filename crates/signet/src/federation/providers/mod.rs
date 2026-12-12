@@ -16,6 +16,23 @@ pub use google::Google;
 pub use oidc::{fetch_discovery_doc, GenericOidc};
 pub use wechat::WeChat;
 
+/// The fixed authorize endpoint of a built-in provider type, for the row-level
+/// reachability check behind the admin list's Test button.
+///
+/// Generic OIDC has none here on purpose: its endpoints come from discovery,
+/// so its check runs the discovery fetch against the saved issuer — which also
+/// proves the issuer is configured — instead of pinging a URL that is not part
+/// of the row's own configuration.
+pub fn authorize_endpoint(provider_type: &str) -> Option<&'static str> {
+    match provider_type {
+        "github" => Some(GitHub::AUTHORIZE),
+        "google" => Some(Google::AUTHORIZE),
+        "feishu" => Some(Feishu::AUTHORIZE),
+        "wechat" => Some(WeChat::AUTHORIZE),
+        _ => None,
+    }
+}
+
 use super::provider::{get_json, ProviderConfig, TokenSet};
 use anyhow::Result;
 use serde_json::{Map, Value};
