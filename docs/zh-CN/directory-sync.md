@@ -725,9 +725,7 @@ SCIM push 侧（§14）另有一组，粒度是**每个请求一条**，而不�
 
 > **幂等推送不记账**。合规客户端每次轮询都会重发整个资源，若"有请求就记一条"，运维要找的那几个时间戳会被 IdP 的轮询周期淹没；同样地，一个反复重发 `active: false` 的客户端并没有做出新决定。所以 `update` 只在 `changed` 非空时记，enable/disable 只在**跃迁**时记 —— 与上面 `directory.user.enabled` 的判据是同一个道理。
 
-> ⚠️ **必须处理 webhook 扇出**：`audit.rs:107` 对**每条**审计事件无条件调用 `webhooks::dispatch`，且**不重试**。一次 10 万用户的全量同步若逐条审计，会产生 10 万条审计 + 10 万次 webhook 投递。因此：
-> - `updated` 只汇总不逐条；
-> - 为同步事件增加扇出抑制（如 `directory_sources.config.webhook_events = "summary"`），或按 run 聚合为单条 `directory.sync.finished` 推送。
+> **逐条同步事件的 webhook 扇出已被抑制。** `directory::is_summary_only_action` 让 `directory.user.created` / `.updated` / `.disabled` 不参与扇出：否则一次 10 万用户的同步会产生 10 万次投递。审计行仍逐条写入——那是合规记录，刻意不受影响——而真正投递的是携带同样汇总数的 `directory.sync.finished`。其他动作（来源配置、同步启动/失败、冲突）照常扇出。
 
 ### 11.2 指标
 

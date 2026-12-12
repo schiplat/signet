@@ -127,8 +127,9 @@ requirement differently, or the control belongs to another layer.
 - **SMS-verified phone binding** — `phone` is unverified contact information;
   a full SMS factor needs a gateway plus sending limits and replay protection.
 - **Attestation pinning** — any WebAuthn authenticator is accepted (§8).
-- **SIEM-shaped exports** (RFC 5424 syslog, ECS naming) — webhook delivery
-  already carries every event; the standard-shaped outlets are future work.
+- **RFC 5424 syslog delivery** — not implemented; webhook delivery already
+  carries every event, and the ECS field mapping ([ecs.md](./ecs.md)) covers
+  Elastic-side ingestion. A syslog outlet is future work.
 
 ## Not implemented yet
 

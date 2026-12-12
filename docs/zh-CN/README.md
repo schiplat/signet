@@ -47,6 +47,7 @@ Signet 是面向内部系统的统一身份认证服务（OIDC IdP）。本页�
 | 项目 | 说明 |
 |---|---|
 | 手机号短信验证绑定 | `phone` 目前是未验证的联系信息；绑定需要短信网关与发送限流/防重放 |
+| RFC 5424 syslog 输出 | webhook 已携带全部事件；原生 syslog 出口（过滤、severity、传输）属于后续工作 |
 
 有意不做：SAML、钉钉/企微连接器、多活动实例水平扩展、部门层级前缀匹配，
 以及 WebAuthn attestation 绑定（接受任何 WebAuthn 认证器）。

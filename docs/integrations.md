@@ -246,11 +246,22 @@ Feishu validates that `timestamp` is within ±3600 seconds of the request; see t
 
 ### 2.5 Delivery reliability
 
-- Delivery is **asynchronous and best-effort**: a failure is logged and recorded in
-  `webhook_deliveries`; there is no retry and the audit write is never blocked.
-- Each attempt times out after 10 seconds; an HTTP 2xx is stored as
-  `success=true`.
-- Every webhook is delivered concurrently and independently.
+- Delivery is **asynchronous and durable**: the audit write enqueues one outbox
+  row per subscribing webhook and returns immediately, so a receiver or relay
+  problem never blocks the operation being audited.
+- A background worker delivers with backoff — `1m → 5m → 30m → 30m → 30m`, five
+  attempts; after the fifth failure the row is dropped with its last error. A
+  restart therefore does not lose queued deliveries, which the old
+  fire-and-forget dispatch did.
+- Each HTTP attempt times out after 10 seconds; an HTTP 2xx is stored as
+  `success=true` in `webhook_deliveries`, and every failure is recorded there
+  with its error.
+- A pass runs every 10 seconds, drains up to 200 due rows, and delivers them
+  sequentially: a backlog spreads over passes instead of one slow receiver
+  pinning the others.
+
+A subscription (`events`) narrows *which* audit actions are delivered; an empty
+list means every event. One event fans out to every matching enabled webhook.
 
 ---
 
@@ -390,7 +401,7 @@ curl -s -X PATCH "$ISSUER/scim/v2/Groups/grp-001" -H "$AUTH" -H "$JSON" \
 | SCIM returns `401 invalid SCIM bearer token` | The `Authorization: Bearer` value does not match the configured token (or it was rotated/revoked) |
 | SCIM user creation returns `400 userName already exists` | The `users_email_key` unique constraint fired |
 
-## 4. Service-to-service calls (client credentials)
+## 5. Service-to-service calls (client credentials)
 
 A backend service that calls another backend service can authenticate as
 **itself** (no user in the loop) with the client-credentials grant. Register

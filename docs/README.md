@@ -50,6 +50,7 @@ yet and are listed here so no page promises them:
 | Item | Detail |
 |---|---|
 | SMS-verified phone binding | `phone` is unverified contact information; binding needs an SMS gateway plus sending rate limits and replay protection |
+| RFC 5424 syslog delivery | Webhook delivery already carries every event; a native syslog outlet (filters, severity, transport) is future work |
 
 Deliberately out of scope: SAML, DingTalk/WeCom connectors, horizontal scaling
 with multiple active instances, hierarchical department-prefix matching, and

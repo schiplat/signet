@@ -215,9 +215,12 @@ sign = Base64( HMAC-SHA256( key = timestamp + "\n" + secret, msg = "" ) )
 
 ### 2.5 投递可靠性
 
-- 投递**异步、尽力而为**；失败只记日志 + 写 `webhook_deliveries`，不重试、不阻塞审计写入。
-- 单次超时 10 秒；HTTP 2xx 记为 `success=true`。
-- 每个 webhook 单独并发投递，互不影响。
+- 投递**异步且持久**：审计写入为每个匹配的 webhook 入队一行 outbox 后立即返回，接收端或中继故障绝不阻塞被审计的操作。
+- 后台 worker 按退避投递——`1m → 5m → 30m → 30m → 30m`，共 5 次；第 5 次失败后连同最后的错误一并丢弃。因此重启不会丢失已入队的投递（旧的 fire-and-forget 会）。
+- 单次 HTTP 超时 10 秒；HTTP 2xx 在 `webhook_deliveries` 中记为 `success=true`，每次失败也连同错误记录在案。
+- 每 10 秒跑一轮，每轮最多取 200 行到期记录并**串行**投递：积压分摊到多轮，而不是一个慢接收端长期拖住其他 webhook。
+
+订阅（`events`）决定投递**哪些**审计动作；空列表表示全部事件。一条事件会扇出到所有匹配的已启用 webhook。
 
 ---
 
@@ -334,7 +337,7 @@ curl -s -X PATCH "$ISSUER/scim/v2/Groups/grp-001" -H "$AUTH" -H "$JSON" \
 | SCIM `401 invalid SCIM bearer token` | `Authorization: Bearer` 值与已配置 token 不一致（或 token 已轮换/吊销） |
 | SCIM 建用户 `400 userName already exists` | `users_email_key` 唯一约束命中 |
 
-## 4. 服务间调用（client_credentials）
+## 5. 服务间调用（client_credentials）
 
 后端服务 A 调用服务 B 时，可以以**自身**身份（无用户参与）走 client_credentials
 授权模式。先把调用方注册为 OAuth 客户端并勾选 `client_credentials` grant

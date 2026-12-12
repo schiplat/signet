@@ -217,7 +217,8 @@
 - **链路追踪（`x-request-id`）**：请求头透传/生成 UUID，回显到响应头，并写入 tracing span，访问日志与业务日志按 `request_id` 关联。
 
 ### 6.5 Webhooks 事件推送
-- 每条审计事件写入后异步 POST 到所有启用的 webhook，投递结果写入 `webhook_deliveries`。
+- 每条审计事件写入后，为每个启用的 webhook 入队一行 outbox；后台 worker 按退避投递（`1m → 5m → 30m → 30m → 30m`，共 5 次），接收端抖动或重启都不会丢失事件。
+- 投递结果写入 `webhook_deliveries`；审计写入本身从不等待接收端。
 - 两种类型：`generic`（原始 JSON + `x-signet-signature` HMAC 头）与 `feishu`（飞书卡片 + 加签 `timestamp`/`sign` 写入 body）。
 - 管理台「Webhooks」页可增删改 webhook 并查看最近投递状态。
 

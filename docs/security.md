@@ -468,8 +468,11 @@ refresh tokens are SHA-256 hashed.
   links access logs to business logs.
 
 ### 6.5 Webhook event delivery
-- Each audit event is asynchronously POSTed to every enabled webhook; delivery
-  outcomes are stored in `webhook_deliveries`.
+- Each audit event is enqueued to the outbox for every enabled webhook; a
+  background worker delivers with backoff (`1m → 5m → 30m → 30m → 30m`, five
+  attempts), so a receiver blip or a restart does not lose the event.
+- Delivery outcomes are stored in `webhook_deliveries`; the audit write itself
+  never waits on a receiver.
 - Two types: `generic` (raw JSON plus an `x-signet-signature` HMAC header) and
   `feishu` (a Feishu card with `timestamp`/`sign` in the body).
 - The dashboard's Webhooks page creates, edits, deletes and inspects recent

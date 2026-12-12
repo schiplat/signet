@@ -1060,14 +1060,14 @@ events would bury it:
 > `changed` is non-empty, and enable/disable only on **transitions** — the same
 > rule as `directory.user.enabled` above.
 
-> ⚠️ **Webhook fan-out must be handled**: `audit.rs:107` unconditionally calls
-> `webhooks::dispatch` for **every** audit event, with **no retry**. A full sync of
-> 100k users audited per entry means 100k audit rows + 100k webhook deliveries.
-> Therefore:
-> - `updated` is summarised, not per entry;
-> - add fan-out suppression for sync events (e.g.
->   `directory_sources.config.webhook_events = "summary"`), or aggregate per run
->   into a single `directory.sync.finished` push.
+> **Webhook fan-out is suppressed for per-entry sync events.**
+> `directory::is_summary_only_action` keeps `directory.user.created` /
+> `.updated` / `.disabled` out of the fan-out: with 100k users one sync would
+> otherwise produce 100k deliveries. The audit rows are still written for every
+> entry — that is the compliance record and is deliberately unaffected — while
+> the run's `directory.sync.finished` event, which carries the same totals, is
+> what gets delivered. Every other action (source configuration, sync
+> started/failed, conflicts) fans out normally.
 
 ### 11.2 Metrics
 
