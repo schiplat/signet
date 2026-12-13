@@ -435,6 +435,16 @@ onMounted(async () => {
 });
 
 const ssoPatternCopied = ref(false);
+
+/** The shared pattern split on its only variable part, so {provider} can be
+ * highlighted — it is the one thing a reader has to notice. */
+const ssoCallbackUrlParts = computed(() => {
+  const marker = "{provider}";
+  const url = ssoCallbackUrl.value;
+  const i = url.indexOf(marker);
+  if (i === -1) return null;
+  return { head: url.slice(0, i), tail: url.slice(i + marker.length) };
+});
 const dialogCallbackCopied = ref(false);
 
 async function copySsoUrl(text: string, key: string) {
@@ -514,7 +524,12 @@ async function copyText(text: string): Promise<boolean> {
       <div v-if="ssoCallbackUrl" class="space-y-1.5 surface-inset px-3 py-2.5">
         <div class="flex items-center gap-2">
           <span class="shrink-0 text-[11px] font-medium text-muted-foreground">URL pattern</span>
-          <code class="truncate font-mono text-[11px]">{{ ssoCallbackUrl }}</code>
+          <code class="truncate font-mono text-[11px]">
+            <template v-if="ssoCallbackUrlParts">
+              {{ ssoCallbackUrlParts.head }}<span class="rounded bg-muted px-1 font-semibold text-foreground">&#123;provider&#125;</span>{{ ssoCallbackUrlParts.tail }}
+            </template>
+            <template v-else>{{ ssoCallbackUrl }}</template>
+          </code>
           <UiButton
             type="button"
             variant="ghost"
@@ -528,9 +543,10 @@ async function copyText(text: string): Promise<boolean> {
           </UiButton>
         </div>
         <p class="text-[11px] leading-relaxed text-muted-foreground">
-          All providers share one path:
-          <code class="rounded-lg bg-muted/40 px-1">/api/v1/auth/sso/&#123;code&#125;/callback</code> —
-          only the code differs. A provider's exact URL is in its edit dialog.
+          All providers share one path — only
+          <code class="rounded-lg bg-muted px-1 font-semibold text-foreground">&#123;provider&#125;</code>
+          (the provider's code) changes. A provider's exact URL is in its edit
+          dialog.
         </p>
       </div>
 
