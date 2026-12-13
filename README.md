@@ -25,8 +25,8 @@ Signet is a unified identity service (OIDC IdP) for internal systems: the deploy
 - **Branding**: logo upload applies to every sign-in surface without a redeploy; the product name is fixed at deploy time
 - **Public sign-up (opt-in)**: self-registration gated by a single-use email link — no account exists before confirmation, and new accounts start as plain members
 - **First-run guidance**: a check panel flags the issuer, mail relay and first client until they are configured
-- **Third-party sign-in** (identity federation): GitHub · Google · Feishu · WeChat Open Platform · generic OIDC, with verified-email auto-linking, JIT provisioning or a short-lived pending bind; local MFA and password policies still apply. Details: [docs/api-v1.md §12](./docs/api-v1.md#12-third-party-sign-in-identity-federation)
-- **Directory sync**: LDAP and HTTP JSON pull plus SCIM v2 push, bind-through sign-in, scheduled or CLI-driven runs; mappings can be checked against the live directory, and mass-disable breakers refuse a run that would deactivate more than half of a source's accounts
+- **Third-party sign-in** (identity federation): GitHub · Google · Feishu · WeChat Open Platform · DingTalk · WeCom · generic OIDC, with verified-email auto-linking, directory-link binding for synced org members, JIT provisioning or a short-lived pending bind; local MFA and password policies still apply. Details: [docs/api-v1.md §12](./docs/api-v1.md#12-third-party-sign-in-identity-federation)
+- **Directory sync**: LDAP and HTTP JSON pull, org-platform pulls (DingTalk / WeCom / Feishu) and SCIM v2 push, bind-through sign-in, scheduled or CLI-driven runs; mappings can be checked against the live directory, and mass-disable breakers refuse a run that would deactivate more than half of a source's accounts
 - **Forward-auth**: session verification for internal services that cannot speak OIDC, passing the authenticated identity to the proxy
 - **Device authorization** (RFC 8628): sign-in for CLIs and TVs through a short code approved from another device, with scope clamping and slow-down polling
 - **Client credentials** (M2M): backend services mint their own tokens, scoped to their registration
@@ -168,7 +168,7 @@ Signet exposes four surfaces; the full references live in `docs/`:
 | OIDC protocol | `/oauth/*`, `/.well-known/openid-configuration` | [docs/client-integration.md](./docs/client-integration.md) |
 | Dashboard & admin API | `/api/v1/*` — session cookie, or `Authorization: Bearer` admin API token for automation | [docs/api-v1.md](./docs/api-v1.md) |
 | SCIM v2 | `/scim/v2/*` — bearer token | [docs/integrations.md](./docs/integrations.md) |
-| Operations | `GET /health`; `GET /metrics` on a separate loopback listener | [docs/security.md](./docs/security.md#63-observability) |
+| Operations | `GET /health`; `GET /metrics` on a separate loopback listener | [docs/security.md](./docs/security.md#6-audit-and-observability) |
 
 ## CI & release
 

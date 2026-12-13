@@ -480,8 +480,10 @@ unaffected.
   explicit Approve/Deny); the device polls the token endpoint, which answers
   `authorization_pending` / `slow_down` (interval grows 5s per early poll,
   capped 60s) / `expired_token` (15 min) / `access_denied` and then the token
-  set. Codes live in `device_codes`, swept by the retention task. Requires
-  the client to carry the device grant.
+  set. Codes live in `device_codes`, swept by the retention task. The client
+  must carry the device grant: an administrator adds
+  `urn:ietf:params:oauth:grant-type:device_code` to the client's grant types
+  on the Applications page (or via `POST/PUT /api/v1/admin/clients`).
 | `GET /api/v1/verify` | **session cookie only** — forward-auth for nginx `auth_request`, Traefik `ForwardAuth`, Caddy. Valid session: 200 + `X-Forwarded-User` / `X-Forwarded-Email` / `X-Forwarded-Groups` / `X-Forwarded-Name`. No session: 401, or with `?rd=` a 302 into the sign-in page carrying a **signed** bounce target (`forward_rd`/`forward_exp`/`forward_sig`, HMAC, host must live under the cookie domain, 10-minute expiry; the SPA re-validates it via `GET /api/v1/verify/rd` after login). The cookie domain is configured under Settings → Server identity (`SIGNET_SESSION_COOKIE_DOMAIN` as the default). Deliberately unaudited (per-request traffic) |
 
 **Additional authorization-code parameters**
@@ -628,8 +630,11 @@ with a third-party account. Configuration lives in `upstream_providers`
 (`client_secret` AES-256-GCM encrypted) and bindings in `user_identities` (unique
 on `(provider_code, subject)`).
 
-Supported types: `github` / `google` / `feishu` / `wechat` / `oidc` (generic OIDC
-discovery, needs `issuer_url`).
+Supported types: `github` / `google` / `feishu` / `wechat` / `dingtalk` / `wecom` /
+`oidc` (generic OIDC discovery, needs `issuer_url`). WeCom additionally requires
+`agent_id` — its scan login is agent-scoped. The org platforms sign in through
+their own scan-code pages and resolve their directory identity directly (see the
+binding order below), so a synced org member needs no email round-trip.
 
 ### Sign-in flow (browser redirects)
 
@@ -645,17 +650,21 @@ The callback decides in this order (first success wins):
 
 1. **Already bound**: `(provider_code, subject)` exists in `user_identities` →
    issue the session immediately.
-2. **Existing session**: the browser already holds a valid `signet_session` →
+2. **Directory link**: the upstream id matches a directory-sync entry of the
+   same platform — DingTalk/WeCom by `userid`, Feishu by its contact `user_id`
+   — whose link already points at an account → bind through it and sign in
+   immediately, no email involved (audited with `via=directory_link`).
+3. **Existing session**: the browser already holds a valid `signet_session` →
    bind that upstream identity to the current user and sign in.
-3. **Email auto-bind**: the upstream email is **verified** and `lower(email)`
+4. **Email auto-bind**: the upstream email is **verified** and `lower(email)`
    exactly matches a local `status=active` user → write `user_identities` and
    sign in.
-4. **JIT provisioning** (on by default, can be turned off): the upstream email is
+5. **JIT provisioning** (on by default, can be turned off): the upstream email is
    **verified** and no local account uses it → create a `role=member`,
    passwordless local user, write the binding and sign in. Suits a company
    Feishu / Google / OIDC OA where "first click signs you in, with no
    administrator pre-provisioning".
-5. **Otherwise → pending bind**: store the identity in
+6. **Otherwise → pending bind**: store the identity in
    `identity_link_challenges` plus the `signet_sso_pending` cookie (**15
    minutes**) and redirect to `/login?sso_error=no_matching_account`. Within the
    window the user signs in to an existing account with a password / MFA /
@@ -698,6 +707,8 @@ Notes:
   | `oidc` | Depends on the upstream, standard field | `inherit`; use `verified` when the upstream cannot be trusted | Same |
   | `feishu` | **No verification flag** (the adapter reports "unverified") | Company tenant: `email_trust=any` + `jit_mode=on`; otherwise keep `inherit` | Existing Feishu providers may be set to `any`; new ones default to `inherit` (bind only; auto-provisioning requires choosing `any`) |
   | `wechat` | **No email API** | Not applicable (`email_trust` has no effect) | Still exempt from the email requirement; can only bind an existing account |
+  | `dingtalk` | **No verification flag** (the adapter reports "unverified") | Company tenant: `email_trust=any` + `jit_mode=on`; otherwise keep `inherit` | Scan sign-in resolves the directory link first, so synced members never reach the email paths |
+  | `wecom` | **No email API** | Not applicable (`email_trust` has no effect) | Same exemption as WeChat; the directory link or a pending bind decides |
 
   A pending identity stashed when SSO could not auto-bind/provision is bound
   **only when the user explicitly confirms it in the dashboard after signing
