@@ -138,6 +138,41 @@ pub trait UpstreamProvider {
         cfg: &'a ProviderConfig,
         tokens: &'a TokenSet,
     ) -> BoxFuture<'a, Result<UpstreamProfile>>;
+
+    /// The first, server-side leg of the real sign-in chain: prove the row's
+    /// configured credentials against the provider's own credential/token
+    /// endpoint — the same call the live flow makes. `Ok` carries a human
+    /// detail for the admin UI, `Err` the upstream's rejection. Generic OIDC
+    /// keeps the discovery fetch instead (its endpoints live on the issuer,
+    /// not on this row's secrets).
+    fn verify_credentials<'a>(
+        &'a self,
+        _cfg: &'a ProviderConfig,
+    ) -> BoxFuture<'a, std::result::Result<String, String>> {
+        Box::pin(async move { Err("no credential check for this provider type".to_string()) })
+    }
+}
+
+/// Test seam shared by the fixed-type adapters: a row that carries an
+/// `issuer_url` (normally only generic OIDC rows do) re-points its fixed
+/// endpoints at that origin, which is how the test suite aims the real
+/// request code at a local stub. The vendor's endpoint path is part of the
+/// adapter's contract and is kept; the issuer's path is ignored.
+pub(crate) fn swap_origin(cfg: &ProviderConfig, fixed: &str) -> String {
+    let base = cfg
+        .issuer_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(base) = base else {
+        return fixed.to_string();
+    };
+    let (Ok(mut swapped), Ok(endpoint)) = (url::Url::parse(base), url::Url::parse(fixed)) else {
+        return fixed.to_string();
+    };
+    swapped.set_path(endpoint.path());
+    swapped.set_query(None);
+    swapped.to_string()
 }
 
 /// Normalized token response subset the adapters rely on.

@@ -1,6 +1,6 @@
 use super::{jbool, jstr, oauth2_profile, ready_url};
 use crate::federation::provider::{
-    post_token_form, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
+    post_token_form, swap_origin, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
 };
 use anyhow::{anyhow, Result};
 
@@ -77,6 +77,56 @@ impl UpstreamProvider for Google {
                 directory_subject: None,
                 raw: info,
             })
+        })
+    }
+
+    fn verify_credentials<'a>(
+        &'a self,
+        cfg: &'a ProviderConfig,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::result::Result<String, String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            // Google validates the client pair before whatever grant rides on
+            // the request, and the refresh grant involves no redirect_uri — so
+            // a refresh attempt with a probe token gives a clean split:
+            // `invalid_client` names the credentials, `invalid_grant` proves
+            // they were accepted and only the probe token was rejected.
+            let form = post_token_form(
+                &swap_origin(cfg, Self::TOKEN),
+                &[
+                    ("client_id", &cfg.client_id),
+                    ("client_secret", &cfg.client_secret),
+                    ("refresh_token", "signet-credential-probe"),
+                    ("grant_type", "refresh_token"),
+                ],
+            )
+            .await;
+            match form {
+                // A probe refresh_token must never succeed; treat a token
+                // response as a misconfigured stub, not as success.
+                Ok(_) => Err(
+                    "unexpected response: the token endpoint issued a token for a probe request"
+                        .into(),
+                ),
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg.contains("invalid_client") {
+                        Err("Google rejected the client id or secret (invalid_client)".into())
+                    } else if msg.contains("invalid_grant") {
+                        Ok(
+                            "credentials accepted — the token endpoint rejected only the probe \
+                             token (invalid_grant)"
+                                .into(),
+                        )
+                    } else {
+                        Err(format!(
+                            "google answered unexpectedly: {}",
+                            msg.lines().next().unwrap_or("unknown error")
+                        ))
+                    }
+                }
+            }
         })
     }
 }

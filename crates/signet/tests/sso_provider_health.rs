@@ -1,26 +1,31 @@
-//! The Providers list's row-level reachability check
+//! The Providers list's row-level credential check
 //! (`POST /admin/sso/providers/{code}/test`).
 //!
 //! A provider row used to record configuration only: `enabled` says the admin
 //! wants it used, and the binding count says people did — neither says the
-//! upstream answers today. The Test endpoint runs a real request (discovery
-//! for generic OIDC, the authorize endpoint for fixed types) and stores the
+//! credentials would survive the first leg of a real sign-in. The Test
+//! endpoint therefore runs that exact leg through the same adapter the live
+//! flow uses — the org/app/corp token fetch for the org platforms, the
+//! applications-API basic-auth probe for GitHub, the refresh-grant
+//! discriminator for Google, the probe-code read for WeChat — and stores the
 //! answer on the row, so the table shows the last real result and its age.
+//! Generic OIDC keeps the discovery fetch (its endpoints live on the issuer).
 //!
-//! These tests pin the two halves that matter:
+//! These tests pin the halves that matter:
 //!
-//! 1. a reachable OIDC issuer answers `{ok: true}` and the row keeps the
+//! 1. an accepting upstream answers `{ok: true}` and the row keeps the
 //!    verdict (`check_ok = true`, error cleared) — the list then reports it;
-//! 2. an unreachable one answers inline `{ok: false, error}` with a 200 (the
-//!    same contract as the dialog's discovery check) and the failure is what
-//!    gets stored;
+//! 2. a rejecting upstream answers inline `{ok: false, error}` with a 200
+//!    (the same contract as the dialog's discovery check) and the upstream's
+//!    own message is what gets stored;
 //! 3. an unknown code is a plain 404 — a typo'd code must not look like a
 //!    failed check, because a stored failure would then be a lie about a real
 //!    provider.
 //!
-//! Fixed-endpoint types (GitHub/Google/…) are deliberately not exercised over
-//! the network: their endpoints are hardcoded upstream hosts, and a CI run
-//! must not depend on the internet.
+//! The fixed-endpoint adapters run against a loopback stub through the same
+//! seam the sign-in tests use: the row's `issuer_url` re-points the adapter's
+//! fixed endpoints at `http://127.0.0.1:{port}`. A CI run never touches the
+//! internet.
 //!
 //! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
 
@@ -147,6 +152,72 @@ async fn serve_discovery(payload: String) -> String {
         let _ = socket.shutdown().await;
     });
     base
+}
+
+/// Answers exactly one HTTP request with the scripted status line and body,
+/// after reading the full request (head + content-length body) — an early RST
+/// would reach the client before the response and read as a transport
+/// failure. The captured head and body come back through the channel so the
+/// tests can assert the row's credentials actually travelled.
+async fn serve_once(
+    status_line: &'static str,
+    body: String,
+) -> (String, tokio::sync::oneshot::Receiver<(String, String)>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buf = vec![0u8; 16 * 1024];
+        let mut read = 0usize;
+        let mut head_end = 0usize;
+        loop {
+            if read == buf.len() {
+                break;
+            }
+            let n = socket.read(&mut buf[read..]).await.expect("read request");
+            if n == 0 {
+                break;
+            }
+            read += n;
+            if let Some(pos) = buf[..read].windows(4).position(|w| w == b"\r\n\r\n") {
+                head_end = pos + 4;
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("content-length:")
+                            .and_then(|v| v.trim().parse().ok())
+                    })
+                    .unwrap_or(0);
+                if read >= head_end + len {
+                    break;
+                }
+            }
+        }
+        let captured = (
+            String::from_utf8_lossy(&buf[..head_end]).to_string(),
+            String::from_utf8_lossy(&buf[head_end..read]).to_string(),
+        );
+        let response = format!(
+            "HTTP/1.1 {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+            status_line,
+            body.len(),
+            body
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+        let _ = socket.shutdown().await;
+        // Hold the socket a beat: a client that reads slowly must not hit an
+        // RST before the response lands.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let _ = tx.send(captured);
+    });
+    (base, rx)
 }
 
 #[tokio::test]
@@ -282,4 +353,353 @@ async fn the_check_requires_an_admin() {
     };
     let (status, _) = post_test(&state, &member_cookie, "whatever").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+// ---------------------------------------------------------------------------
+// The real chain: every fixed type runs its live credential leg against a
+// loopback stub via the issuer seam.
+// ---------------------------------------------------------------------------
+
+/// DingTalk: the org-token fetch is the flow's own first leg — the stub sees
+/// the row's app key and secret, and an issued token reads as a pass.
+#[tokio::test]
+async fn dingtalk_check_issues_the_org_token_with_the_row_credentials() {
+    let _guard = lock().await;
+    let Some(state) = common::state_with(|cfg| cfg.outbound_allow_private = true).await else {
+        return;
+    };
+    clear_providers(&state.pool).await;
+    let (_admin_id, cookie) = common::admin_cookie(&state).await;
+
+    let (base, captured) = serve_once(
+        "200 OK",
+        r#"{"accessToken":"org-tok","expireIn":7200}"#.into(),
+    )
+    .await;
+    seed_provider(&state, "ding-1", "dingtalk", Some(&base)).await;
+
+    let (status, body) = post_test(&state, &cookie, "ding-1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(true));
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("org access token issued")),
+        "{body}"
+    );
+    let (head, req_body) = captured.await.expect("stub answers");
+    assert!(
+        head.starts_with("POST"),
+        "the org-token fetch is a POST: {head}"
+    );
+    assert!(
+        req_body.contains(r#""appKey":"client""#)
+            && req_body.contains(r#""appSecret":"dummy-secret""#),
+        "the row's credentials travel: {req_body}"
+    );
+    let (ok, error) = row(&state, "ding-1").await;
+    assert_eq!(ok, Some(true));
+    assert_eq!(error, None);
+    clear_providers(&state.pool).await;
+}
+
+/// DingTalk: an upstream rejection travels verbatim — errcode and errmsg are
+/// what the admin sees, on the response and on the row.
+#[tokio::test]
+async fn dingtalk_check_surfaces_the_upstream_rejection() {
+    let _guard = lock().await;
+    let Some(state) = common::state_with(|cfg| cfg.outbound_allow_private = true).await else {
+        return;
+    };
+    clear_providers(&state.pool).await;
+    let (_admin_id, cookie) = common::admin_cookie(&state).await;
+
+    let (base, _) = serve_once(
+        "200 OK",
+        r#"{"errcode":40035,"errmsg":"bad appKey"}"#.into(),
+    )
+    .await;
+    seed_provider(&state, "ding-2", "dingtalk", Some(&base)).await;
+
+    let (status, body) = post_test(&state, &cookie, "ding-2").await;
+    assert_eq!(status, StatusCode::OK, "failures are inline: {body}");
+    assert_eq!(body["ok"], json!(false));
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("rejected the credentials") && e.contains("bad appKey")),
+        "{body}"
+    );
+    let (ok, error) = row(&state, "ding-2").await;
+    assert_eq!(ok, Some(false));
+    assert!(error.as_deref().is_some_and(|e| e.contains("bad appKey")));
+    clear_providers(&state.pool).await;
+}
+
+/// WeCom: the corp token rides the query string exactly like the live flow.
+#[tokio::test]
+async fn wecom_check_issues_the_corp_token() {
+    let _guard = lock().await;
+    let Some(state) = common::state_with(|cfg| cfg.outbound_allow_private = true).await else {
+        return;
+    };
+    clear_providers(&state.pool).await;
+    let (_admin_id, cookie) = common::admin_cookie(&state).await;
+
+    let (base, captured) = serve_once(
+        "200 OK",
+        r#"{"errcode":0,"errmsg":"ok","access_token":"corp-tok"}"#.into(),
+    )
+    .await;
+    seed_provider(&state, "wecom-1", "wecom", Some(&base)).await;
+
+    let (status, body) = post_test(&state, &cookie, "wecom-1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(true));
+    let (head, _) = captured.await.expect("stub answers");
+    assert!(
+        head.contains("corpid=client") && head.contains("corpsecret=dummy-secret"),
+        "the query carries the row's corp pair: {head}"
+    );
+    let (ok, _) = row(&state, "wecom-1").await;
+    assert_eq!(ok, Some(true));
+    clear_providers(&state.pool).await;
+}
+
+/// Feishu: the internal-app token endpoint is the flow's first leg.
+#[tokio::test]
+async fn feishu_check_issues_the_app_token() {
+    let _guard = lock().await;
+    let Some(state) = common::state_with(|cfg| cfg.outbound_allow_private = true).await else {
+        return;
+    };
+    clear_providers(&state.pool).await;
+    let (_admin_id, cookie) = common::admin_cookie(&state).await;
+
+    let (base, _) = serve_once(
+        "200 OK",
+        r#"{"code":0,"msg":"ok","app_access_token":"app-tok","expire":7200}"#.into(),
+    )
+    .await;
+    seed_provider(&state, "feishu-1", "feishu", Some(&base)).await;
+
+    let (status, body) = post_test(&state, &cookie, "feishu-1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(true));
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("app access token issued")),
+        "{body}"
+    );
+    let (ok, _) = row(&state, "feishu-1").await;
+    assert_eq!(ok, Some(true));
+    clear_providers(&state.pool).await;
+}
+
+/// WeChat has no app-only probe: the check sends a deliberately invalid code,
+/// and 40029 ("invalid code") means the endpoint got past appid/secret.
+#[tokio::test]
+async fn wechat_check_reads_the_probe_code_rejection_as_accepted() {
+    let _guard = lock().await;
+    let Some(state) = common::state_with(|cfg| cfg.outbound_allow_private = true).await else {
+        return;
+    };
+    clear_providers(&state.pool).await;
+    let (_admin_id, cookie) = common::admin_cookie(&state).await;
+
+    let (base, captured) = serve_once(
+        "200 OK",
+        r#"{"errcode":40029,"errmsg":"invalid code"}"#.into(),
+    )
+    .await;
+    seed_provider(&state, "wechat-1", "wechat", Some(&base)).await;
+
+    let (status, body) = post_test(&state, &cookie, "wechat-1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(true));
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("probe code")),
+        "{body}"
+    );
+    let (head, _) = captured.await.expect("stub answers");
+    assert!(
+        head.contains("appid=client") && head.contains("secret=dummy-secret"),
+        "the query carries the row's appid pair: {head}"
+    );
+    let (ok, _) = row(&state, "wechat-1").await;
+    assert_eq!(ok, Some(true));
+    clear_providers(&state.pool).await;
+}
+
+/// WeChat: anything other than the probe-code rejection is a real failure and
+/// is shown as such — an invalid appid must not read as "reachable".
+#[tokio::test]
+async fn wechat_check_reports_a_real_rejection() {
+    let _guard = lock().await;
+    let Some(state) = common::state_with(|cfg| cfg.outbound_allow_private = true).await else {
+        return;
+    };
+    clear_providers(&state.pool).await;
+    let (_admin_id, cookie) = common::admin_cookie(&state).await;
+
+    let (base, _) = serve_once(
+        "200 OK",
+        r#"{"errcode":40013,"errmsg":"invalid appid"}"#.into(),
+    )
+    .await;
+    seed_provider(&state, "wechat-2", "wechat", Some(&base)).await;
+
+    let (status, body) = post_test(&state, &cookie, "wechat-2").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(false));
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("invalid appid")),
+        "{body}"
+    );
+    let (ok, error) = row(&state, "wechat-2").await;
+    assert_eq!(ok, Some(false));
+    assert!(error.as_deref().is_some_and(|e| e.contains("40013")));
+    clear_providers(&state.pool).await;
+}
+
+/// GitHub: the applications API with basic auth is the only credential probe
+/// without a user-generated code — the stub sees the exact Basic header.
+#[tokio::test]
+async fn github_check_validates_the_oauth_app_pair() {
+    let _guard = lock().await;
+    let Some(state) = common::state_with(|cfg| cfg.outbound_allow_private = true).await else {
+        return;
+    };
+    clear_providers(&state.pool).await;
+    let (_admin_id, cookie) = common::admin_cookie(&state).await;
+
+    let (base, captured) = serve_once("200 OK", r#"{"name":"corp app"}"#.into()).await;
+    seed_provider(&state, "gh-1", "github", Some(&base)).await;
+
+    let (status, body) = post_test(&state, &cookie, "gh-1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(true));
+    let (head, _) = captured.await.expect("stub answers");
+    let expected = data_encoding::BASE64.encode(b"client:dummy-secret");
+    assert!(
+        head.to_lowercase().contains("authorization: basic")
+            && head.contains(&format!("Basic {expected}")),
+        "the Basic header carries the row's pair: {head}"
+    );
+    assert!(
+        head.contains("applications/client"),
+        "the client id names the app: {head}"
+    );
+    let (ok, _) = row(&state, "gh-1").await;
+    assert_eq!(ok, Some(true));
+    clear_providers(&state.pool).await;
+}
+
+/// GitHub: a rejected secret names itself — 401, not a vague failure.
+#[tokio::test]
+async fn github_check_names_a_rejected_secret() {
+    let _guard = lock().await;
+    let Some(state) = common::state_with(|cfg| cfg.outbound_allow_private = true).await else {
+        return;
+    };
+    clear_providers(&state.pool).await;
+    let (_admin_id, cookie) = common::admin_cookie(&state).await;
+
+    let (base, _) = serve_once(
+        "401 Unauthorized",
+        r#"{"message":"Bad credentials"}"#.into(),
+    )
+    .await;
+    seed_provider(&state, "gh-2", "github", Some(&base)).await;
+
+    let (status, body) = post_test(&state, &cookie, "gh-2").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(false));
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("rejected the client secret")),
+        "{body}"
+    );
+    let (ok, error) = row(&state, "gh-2").await;
+    assert_eq!(ok, Some(false));
+    assert!(error.as_deref().is_some_and(|e| e.contains("401")));
+    clear_providers(&state.pool).await;
+}
+
+/// Google: the refresh grant involves no redirect validation, so the probe
+/// token splits cleanly — `invalid_grant` proves the client pair was accepted.
+#[tokio::test]
+async fn google_check_reads_invalid_grant_as_accepted() {
+    let _guard = lock().await;
+    let Some(state) = common::state_with(|cfg| cfg.outbound_allow_private = true).await else {
+        return;
+    };
+    clear_providers(&state.pool).await;
+    let (_admin_id, cookie) = common::admin_cookie(&state).await;
+
+    let (base, captured) = serve_once(
+        "400 Bad Request",
+        r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#
+            .into(),
+    )
+    .await;
+    seed_provider(&state, "g-1", "google", Some(&base)).await;
+
+    let (status, body) = post_test(&state, &cookie, "g-1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(true));
+    assert!(
+        body["detail"].as_str().is_some_and(|d| d.contains("probe")),
+        "{body}"
+    );
+    let (head, req_body) = captured.await.expect("stub answers");
+    assert!(
+        req_body.contains("grant_type=refresh_token")
+            && req_body.contains("client_id=client")
+            && req_body.contains("client_secret=dummy-secret"),
+        "the probe rides the refresh grant: {head} {req_body}"
+    );
+    let (ok, _) = row(&state, "g-1").await;
+    assert_eq!(ok, Some(true));
+    clear_providers(&state.pool).await;
+}
+
+/// Google: `invalid_client` names the credentials as rejected.
+#[tokio::test]
+async fn google_check_names_rejected_client_credentials() {
+    let _guard = lock().await;
+    let Some(state) = common::state_with(|cfg| cfg.outbound_allow_private = true).await else {
+        return;
+    };
+    clear_providers(&state.pool).await;
+    let (_admin_id, cookie) = common::admin_cookie(&state).await;
+
+    let (base, _) = serve_once(
+        "401 Unauthorized",
+        r#"{"error":"invalid_client","error_description":"Unauthorized"}"#.into(),
+    )
+    .await;
+    seed_provider(&state, "g-2", "google", Some(&base)).await;
+
+    let (status, body) = post_test(&state, &cookie, "g-2").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(false));
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("rejected the client id or secret")),
+        "{body}"
+    );
+    let (ok, error) = row(&state, "g-2").await;
+    assert_eq!(ok, Some(false));
+    assert!(error
+        .as_deref()
+        .is_some_and(|e| e.contains("invalid_client")));
+    clear_providers(&state.pool).await;
 }

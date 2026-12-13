@@ -1,5 +1,7 @@
 use super::{jstr, ready_url};
-use crate::federation::provider::{ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider};
+use crate::federation::provider::{
+    swap_origin, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
+};
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 
@@ -22,33 +24,7 @@ impl DingTalk {
     /// The issuer's PATH is ignored: the vendor's endpoint paths are part of
     /// the adapter's contract.
     fn url(cfg: &ProviderConfig, fixed: &str) -> String {
-        match cfg
-            .issuer_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(base) => {
-                let endpoint = url::Url::parse(fixed).expect("fixed endpoint url");
-                let base = base.trim_end_matches('/');
-                format!(
-                    "{}://{}{}",
-                    endpoint.scheme(),
-                    endpoint.host_str().unwrap_or_default(),
-                    endpoint.path()
-                )
-                .replace("__BASE__", base)
-                .replace(
-                    &format!(
-                        "{}://{}",
-                        endpoint.scheme(),
-                        endpoint.host_str().unwrap_or_default()
-                    ),
-                    base,
-                )
-            }
-            None => fixed.to_string(),
-        }
+        swap_origin(cfg, fixed)
     }
 }
 
@@ -153,6 +129,47 @@ impl UpstreamProvider for DingTalk {
                 directory_subject,
                 raw: me,
             })
+        })
+    }
+
+    fn verify_credentials<'a>(
+        &'a self,
+        cfg: &'a ProviderConfig,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::result::Result<String, String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            // The org access token is the exact first leg the live flow takes
+            // (profile → getbyunionid needs it), so its issuance proves the
+            // app key and secret, not just that the endpoint is up.
+            let org: Value = crate::outbound::client()
+                .post(Self::url(cfg, Self::ORG_TOKEN))
+                .json(&serde_json::json!({
+                    "appKey": cfg.client_id,
+                    "appSecret": cfg.client_secret,
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("request failed: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("dingtalk answered a non-JSON body: {e}"))?;
+            let errcode = org.get("errcode").and_then(Value::as_i64).unwrap_or(0);
+            if errcode != 0 {
+                return Err(format!(
+                    "dingtalk rejected the credentials: {} (errcode {})",
+                    org.get("errmsg")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown"),
+                    errcode
+                ));
+            }
+            match jstr(&org, "accessToken") {
+                Some(_) => Ok("org access token issued — app key and secret accepted".into()),
+                None => {
+                    Err("dingtalk answered without an access token (scope not granted?)".into())
+                }
+            }
         })
     }
 }

@@ -1,6 +1,7 @@
 use super::{jbool, jstr, oauth2_profile, ready_url};
 use crate::federation::provider::{
-    get_json, post_token_form, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
+    get_json, post_token_form, swap_origin, ProviderConfig, TokenSet, UpstreamProfile,
+    UpstreamProvider,
 };
 use anyhow::{anyhow, Result};
 
@@ -92,6 +93,39 @@ impl UpstreamProvider for GitHub {
                 directory_subject: None,
                 raw: user,
             })
+        })
+    }
+
+    fn verify_credentials<'a>(
+        &'a self,
+        cfg: &'a ProviderConfig,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::result::Result<String, String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            // GitHub's app API answers a basic-auth request with the client
+            // id as username and the client secret as password: 200 means the
+            // pair is real, 401/404 name which half is wrong. This is the only
+            // credential check GitHub offers without a user-generated code.
+            let url = swap_origin(
+                cfg,
+                &format!("https://api.github.com/applications/{}", cfg.client_id),
+            );
+            let basic = data_encoding::BASE64
+                .encode(format!("{}:{}", cfg.client_id, cfg.client_secret).as_bytes());
+            let resp = crate::outbound::client()
+                .get(url)
+                .header("Authorization", format!("Basic {basic}"))
+                .header("Accept", "application/vnd.github+json")
+                .send()
+                .await
+                .map_err(|e| format!("request failed: {e}"))?;
+            match resp.status().as_u16() {
+                200 => Ok("OAuth app credentials accepted (GET /applications answered 200)".into()),
+                401 => Err("GitHub rejected the client secret (401)".into()),
+                404 => Err("GitHub has no such OAuth app — check the client id (404)".into()),
+                status => Err(format!("GitHub answered {status}")),
+            }
         })
     }
 }

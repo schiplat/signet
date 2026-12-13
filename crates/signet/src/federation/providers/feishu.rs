@@ -1,5 +1,7 @@
 use super::{jstr, ready_url};
-use crate::federation::provider::{ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider};
+use crate::federation::provider::{
+    swap_origin, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
+};
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 
@@ -10,6 +12,12 @@ impl Feishu {
         "https://accounts.feishu.cn/open-apis/authen/v1/authorize";
     const APP_TOKEN: &'static str =
         "https://open.feishu.cn/open-apis/auth/v3/app_access_token/internal";
+
+    /// The request URL for `fixed`, with the issuer's origin swapped in when
+    /// the provider carries one (tests point the adapter at a loopback stub).
+    fn url(cfg: &ProviderConfig, fixed: &str) -> String {
+        swap_origin(cfg, fixed)
+    }
     const USER_TOKEN: &'static str = "https://open.feishu.cn/open-apis/authen/v1/oidc/access_token";
     const USERINFO: &'static str = "https://open.feishu.cn/open-apis/authen/v1/user_info";
 }
@@ -142,6 +150,43 @@ impl UpstreamProvider for Feishu {
                 directory_subject,
                 raw: data,
             })
+        })
+    }
+
+    fn verify_credentials<'a>(
+        &'a self,
+        cfg: &'a ProviderConfig,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::result::Result<String, String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            // The app_access_token is the exact first leg the live flow takes
+            // (code exchange runs under it), so issuing it proves app id and
+            // secret on the internal-app endpoint.
+            let app: Value = crate::outbound::client()
+                .post(Self::url(cfg, Self::APP_TOKEN))
+                .json(&serde_json::json!({
+                    "app_id": cfg.client_id,
+                    "app_secret": cfg.client_secret,
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("request failed: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("feishu answered a non-JSON body: {e}"))?;
+            let code = app.get("code").and_then(Value::as_i64).unwrap_or(0);
+            if code != 0 {
+                return Err(format!(
+                    "feishu rejected the credentials: {} (code {})",
+                    app.get("msg").and_then(Value::as_str).unwrap_or("unknown"),
+                    code
+                ));
+            }
+            match app.pointer("/app_access_token").and_then(Value::as_str) {
+                Some(_) => Ok("app access token issued — app id and secret accepted".into()),
+                None => Err("feishu answered without an app access token".into()),
+            }
         })
     }
 }

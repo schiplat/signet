@@ -20,26 +20,24 @@ pub use oidc::{fetch_discovery_doc, GenericOidc};
 pub use wechat::WeChat;
 pub use wecom::WeCom;
 
-/// The fixed authorize endpoint of a built-in provider type, for the row-level
-/// reachability check behind the admin list's Test button.
-///
-/// Generic OIDC has none here on purpose: its endpoints come from discovery,
-/// so its check runs the discovery fetch against the saved issuer — which also
-/// proves the issuer is configured — instead of pinging a URL that is not part
-/// of the row's own configuration.
-pub fn authorize_endpoint(provider_type: &str) -> Option<&'static str> {
+/// The adapter for a built-in provider type, shared by the sign-in flow and
+/// the admin credential check so both drive the exact same code.
+pub fn adapter_for(
+    provider_type: &str,
+) -> Option<std::sync::Arc<dyn UpstreamProvider + Send + Sync>> {
     match provider_type {
-        "github" => Some(GitHub::AUTHORIZE),
-        "google" => Some(Google::AUTHORIZE),
-        "feishu" => Some(Feishu::AUTHORIZE),
-        "wechat" => Some(WeChat::AUTHORIZE),
-        "dingtalk" => Some(DingTalk::AUTHORIZE),
-        "wecom" => Some(WeCom::AUTHORIZE),
+        "github" => Some(std::sync::Arc::new(GitHub)),
+        "google" => Some(std::sync::Arc::new(Google)),
+        "feishu" => Some(std::sync::Arc::new(Feishu)),
+        "wechat" => Some(std::sync::Arc::new(WeChat)),
+        "dingtalk" => Some(std::sync::Arc::new(DingTalk)),
+        "wecom" => Some(std::sync::Arc::new(WeCom)),
+        "oidc" => Some(std::sync::Arc::new(GenericOidc)),
         _ => None,
     }
 }
 
-use super::provider::{get_json, ProviderConfig, TokenSet};
+use super::provider::{get_json, ProviderConfig, TokenSet, UpstreamProvider};
 use anyhow::Result;
 use serde_json::{Map, Value};
 

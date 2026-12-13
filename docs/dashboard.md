@@ -144,18 +144,19 @@ The sign-in participants, one page each:
   drive, with the manager boundary and IP allowlists described below
 - **Providers** (`/providers`, admin) — upstream identity providers people sign
   in with: add, edit, delete and enable/disable GitHub / Google / Feishu /
-  WeChat Open Platform / generic OIDC, one table row each — provider (icon,
-  name, code, a `Disabled` chip when off), **Reachability** (the real state,
-  see below), type (with the OIDC issuer under it), linked-account count, and
-  a **Test** button beside the row menu. Enabled rows sort first. The callback
-  URL is a setup-time artifact: the page shows the shared **URL pattern** once,
-  and each provider's exact URL lives in its edit dialog. **Test** runs a real
-  request against the saved configuration — the authorize endpoint for fixed
-  types, a live discovery fetch for OIDC — through the same outbound policy a
-  sign-in uses, and stores the answer on the row, so Reachability shows the
-  last verdict with its age (green `Reachable`, red `Failed` with the error,
-  grey `Not checked`). Credentials are not verified — no upstream offers that.
-  The dialog follows the operator's work: type & name (name and code are
+  WeChat Open Platform / DingTalk / WeCom / generic OIDC, one table row each —
+  provider (icon, name, code, a `Disabled` chip when off), **Check** (the real
+  state, see below), type (with the OIDC issuer under it), linked-account
+  count, and a **Test** button beside the row menu. Enabled rows sort first.
+  The callback URL is a setup-time artifact: the page shows the shared **URL
+  pattern** once, and each provider's exact URL lives in its edit dialog.
+  **Test** runs the credential leg of a real sign-in through the same adapter
+  the live flow uses — the org/app token fetch for DingTalk / WeCom / Feishu,
+  an applications-API basic-auth probe for GitHub, a refresh-grant probe for
+  Google, a probe code for WeChat, a live discovery fetch for OIDC — and
+  stores the answer on the row, so Check shows the last verdict with its age
+  (green `Verified`, red `Failed` with the upstream's own message, grey
+  `Not checked`). The dialog follows the operator's work: type & name (name and code are
   suggested from the type until edited), credentials with one line of per-type
   console guidance, the **exact callback URL** to paste into the provider's
   console, and — for generic OIDC — a **Check** button that fetches the

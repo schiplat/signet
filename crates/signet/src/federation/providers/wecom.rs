@@ -1,4 +1,6 @@
-use crate::federation::provider::{ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider};
+use crate::federation::provider::{
+    swap_origin, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
+};
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 
@@ -10,6 +12,12 @@ impl WeCom {
     const CORP_TOKEN: &'static str = "https://qyapi.weixin.qq.com/cgi-bin/gettoken";
     /// Code → which enterprise member scanned. Needs the corp token beside it.
     const USERINFO: &'static str = "https://qyapi.weixin.qq.com/cgi-bin/auth/getuserinfo";
+
+    /// The request URL for `fixed`, with the issuer's origin swapped in when
+    /// the provider carries one (tests point the adapter at a loopback stub).
+    fn url(cfg: &ProviderConfig, fixed: &str) -> String {
+        swap_origin(cfg, fixed)
+    }
 }
 
 impl UpstreamProvider for WeCom {
@@ -142,6 +150,47 @@ impl UpstreamProvider for WeCom {
                 directory_subject: Some(subject.clone()),
                 raw: serde_json::json!({ "userid": subject }),
             })
+        })
+    }
+
+    fn verify_credentials<'a>(
+        &'a self,
+        cfg: &'a ProviderConfig,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::result::Result<String, String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            // The corp token is the exact first leg the live flow takes
+            // (getuserinfo runs under it), so issuing it proves corp id and
+            // secret. Agent id is validated on the row save, not here.
+            let url = format!(
+                "{}?corpid={}&corpsecret={}",
+                Self::url(cfg, Self::CORP_TOKEN),
+                urlencoding::encode(&cfg.client_id),
+                urlencoding::encode(&cfg.client_secret),
+            );
+            let body: Value = crate::outbound::client()
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| format!("request failed: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("wecom answered a non-JSON body: {e}"))?;
+            let errcode = body.get("errcode").and_then(Value::as_i64).unwrap_or(0);
+            if errcode != 0 {
+                return Err(format!(
+                    "wecom rejected the credentials: {} (errcode {})",
+                    body.get("errmsg")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown"),
+                    errcode
+                ));
+            }
+            match body.get("access_token").and_then(Value::as_str) {
+                Some(_) => Ok("corp access token issued — corp id and secret accepted".into()),
+                None => Err("wecom answered without an access token".into()),
+            }
         })
     }
 }

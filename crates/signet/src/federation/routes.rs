@@ -344,16 +344,8 @@ async fn load_provider(state: &AppState, code: &str) -> Result<LoadedProvider, S
         .decrypt(&secret_enc)
         .ok_or(SsoError::Upstream)?;
 
-    let adapter: std::sync::Arc<dyn UpstreamProvider + Send + Sync> = match ptype.as_str() {
-        "github" => std::sync::Arc::new(super::providers::GitHub),
-        "google" => std::sync::Arc::new(super::providers::Google),
-        "feishu" => std::sync::Arc::new(super::providers::Feishu),
-        "wechat" => std::sync::Arc::new(super::providers::WeChat),
-        "dingtalk" => std::sync::Arc::new(super::providers::DingTalk),
-        "wecom" => std::sync::Arc::new(super::providers::WeCom),
-        "oidc" => std::sync::Arc::new(super::providers::GenericOidc),
-        _ => return Err(SsoError::Upstream),
-    };
+    let adapter: std::sync::Arc<dyn UpstreamProvider + Send + Sync> =
+        super::providers::adapter_for(&ptype).ok_or(SsoError::Upstream)?;
 
     Ok(LoadedProvider {
         adapter,

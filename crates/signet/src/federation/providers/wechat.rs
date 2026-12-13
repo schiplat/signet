@@ -1,14 +1,21 @@
 use super::{jstr, jstr_map, ready_url};
 use crate::federation::provider::{
-    get_json_plain, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
+    get_json_plain, swap_origin, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
 };
 use anyhow::{anyhow, Result};
+use serde_json::Value;
 
 pub struct WeChat;
 
 impl WeChat {
     pub(crate) const AUTHORIZE: &'static str = "https://open.weixin.qq.com/connect/qrconnect";
     const TOKEN: &'static str = "https://api.weixin.qq.com/sns/oauth2/access_token";
+
+    /// The request URL for `fixed`, with the issuer's origin swapped in when
+    /// the provider carries one (tests point the adapter at a loopback stub).
+    fn url(cfg: &ProviderConfig, fixed: &str) -> String {
+        swap_origin(cfg, fixed)
+    }
 }
 
 impl UpstreamProvider for WeChat {
@@ -101,6 +108,56 @@ impl UpstreamProvider for WeChat {
                 directory_subject: None,
                 raw: serde_json::to_value(raw)?,
             })
+        })
+    }
+
+    fn verify_credentials<'a>(
+        &'a self,
+        cfg: &'a ProviderConfig,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::result::Result<String, String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            // The sns token endpoint has no app-only credential probe, so the
+            // check sends a deliberately invalid code: errcode 40029 means the
+            // endpoint got past appid/secret validation and rejected only the
+            // code — i.e. the credentials themselves are accepted. Anything
+            // else surfaces verbatim (invalid appid, wrong secret, tenant IP
+            // allowlist rejections, ...).
+            let url = format!(
+                "{}?appid={}&secret={}&code={}&grant_type=authorization_code",
+                Self::url(cfg, Self::TOKEN),
+                urlencoding::encode(&cfg.client_id),
+                urlencoding::encode(&cfg.client_secret),
+                urlencoding::encode("signet-credential-probe"),
+            );
+            let body: Value = crate::outbound::client()
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| format!("request failed: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("wechat answered a non-JSON body: {e}"))?;
+            let errcode = body.get("errcode").and_then(Value::as_i64).unwrap_or(0);
+            match errcode {
+                0 => Err(
+                    "unexpected response: the token endpoint issued a token for a probe code"
+                        .into(),
+                ),
+                40029 => Ok(format!(
+                    "credentials accepted — the token endpoint rejected only the probe code \
+                     (errcode {})",
+                    errcode
+                )),
+                _ => Err(format!(
+                    "wechat rejected the credentials: {} (errcode {})",
+                    body.get("errmsg")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown"),
+                    errcode
+                )),
+            }
         })
     }
 }

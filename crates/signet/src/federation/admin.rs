@@ -437,14 +437,15 @@ async fn discovery_check(
 /// wants it used and the binding count says people did — neither says the
 /// upstream answers today. This runs a real request the way a sign-in will:
 /// fixed-endpoint providers (GitHub/Google/Feishu/WeChat) get their authorize
-/// URL fetched through the same pinned-client outbound policy, and generic
+/// URL fetched through the adapter's own credential leg, and generic
 /// OIDC runs a live discovery fetch against the saved issuer — which also
 /// proves the issuer is configured.
 ///
-/// Any HTTP answer below 500 proves reachability: a 4xx here is the provider's
-/// opinion about an empty request, not an outage. Client credentials are
-/// deliberately NOT verified — no upstream offers a credential-check endpoint,
-/// and claiming validity would be worse than silence.
+/// Fixed types prove the row's secrets, not the vendor's uptime: each adapter
+/// runs the exact call a live sign-in makes first (the org/app/corp token
+/// fetch, GitHub's applications-API basic-auth probe, Google's refresh-grant
+/// probe, WeChat's probe code), so a wrong id or secret fails here instead of
+/// at the first real sign-in.
 ///
 /// The result is stored on the row (`checked_at` / `check_ok` / `check_error`)
 /// so the list shows the last real answer and its age across reloads.
@@ -452,33 +453,87 @@ async fn discovery_check(
 /// contract as the dialog's discovery check — and, like that check, the
 /// action is read-only diagnostics: nothing audited, nothing logged beyond
 /// the stored columns.
+/// Columns the credential check loads. The same shape the sign-in flow's
+/// `load_provider` selects, minus `enabled` — a row can be checked before it
+/// is switched on.
+type TestProviderRow = (
+    String,         // code
+    String,         // provider_type
+    String,         // display_name
+    String,         // client_id
+    String,         // client_secret_enc
+    Option<String>, // issuer_url
+    Option<String>, // scopes
+    String,         // jit_mode
+    String,         // email_trust
+    Option<String>, // agent_id (WeCom scan login)
+);
+
 async fn admin_test_provider(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> AppResult<Json<Value>> {
     require_admin(&state, &headers).await?;
-    let row: Option<(String, Option<String>)> =
-        sqlx::query_as("SELECT provider_type, issuer_url FROM upstream_providers WHERE code = $1")
-            .bind(&code)
-            .fetch_optional(&state.pool)
-            .await?;
-    let Some((provider_type, issuer_url)) = row else {
+    let row: Option<TestProviderRow> = sqlx::query_as(
+        "SELECT code, provider_type, display_name, client_id, client_secret_enc, \
+                issuer_url, scopes, jit_mode, email_trust, agent_id \
+         FROM upstream_providers WHERE code = $1",
+    )
+    .bind(&code)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((
+        code,
+        provider_type,
+        display_name,
+        client_id,
+        secret_enc,
+        issuer_url,
+        scopes,
+        jit_mode,
+        email_trust,
+        agent_id,
+    )) = row
+    else {
         return Err(AppError::not_found("provider not found"));
     };
-    let allow_private = state.config.outbound_allow_private;
+    let client_secret = state
+        .encryptor
+        .decrypt(&secret_enc)
+        .ok_or_else(|| AppError::unavailable("provider secret could not be decrypted"))?;
+    let cfg = crate::federation::provider::ProviderConfig {
+        code: code.clone(),
+        provider_type: provider_type.clone(),
+        display_name,
+        client_id,
+        client_secret,
+        issuer_url,
+        agent_id,
+        scopes,
+        jit_mode,
+        email_trust,
+        outbound_allow_private: state.config.outbound_allow_private,
+    };
 
+    // Fixed types run the adapter's own credential leg — the same call the
+    // live sign-in makes first — so the check validates the row's secrets,
+    // not merely that a vendor host is up. OIDC keeps the discovery fetch.
     let outcome: Result<String, String> = match provider_type.as_str() {
         "oidc" => {
-            let issuer = issuer_url
+            let issuer = cfg
+                .issuer_url
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match issuer {
                 None => Err("no issuer configured — set the issuer URL, then run the check".into()),
                 Some(iss) => {
-                    match crate::federation::providers::fetch_discovery_doc(iss, allow_private)
-                        .await
+                    match crate::federation::providers::fetch_discovery_doc(
+                        iss,
+                        state.config.outbound_allow_private,
+                    )
+                    .await
                     {
                         Ok(doc) => {
                             let auth = doc
@@ -497,22 +552,24 @@ async fn admin_test_provider(
                 }
             }
         }
-        t => match crate::federation::providers::authorize_endpoint(t) {
+        t => match crate::federation::providers::adapter_for(t) {
             None => Err(format!("unknown provider type `{t}`")),
-            Some(url) => match crate::outbound::pinned_client(url, allow_private).await {
-                Err(e) => Err(e.to_string()),
-                Ok((client, pinned)) => match client.get(pinned).send().await {
-                    Err(e) => Err(format!("request failed: {e}")),
-                    Ok(resp) => {
-                        let status = resp.status();
-                        if status.as_u16() < 500 {
-                            Ok(format!("reachable (authorize endpoint answered {status})"))
-                        } else {
-                            Err(format!("authorize endpoint answered {status}"))
-                        }
-                    }
-                },
-            },
+            Some(adapter) => {
+                // The vendor endpoints are public; the only row-controlled URL
+                // is an issuer_url override (a test seam the API also
+                // accepts). Admin checks honor the same private-address policy
+                // as every other admin-initiated outbound: re-validate the
+                // origin that is about to be hit.
+                if let Some(base) = cfg
+                    .issuer_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    crate::outbound::validate_shape(base, state.config.outbound_allow_private)?;
+                }
+                adapter.verify_credentials(&cfg).await
+            }
         },
     };
 

@@ -30,10 +30,12 @@ import { confirm } from "@/lib/confirm";
  * from that provider's console, copy the exact callback URL back into it,
  * then — for OIDC — verify the issuer answers discovery before saving.
  *
- * The list is a table, and the Reachability column is the one column that
- * says something the config does not: a row-level Test runs a real request
- * (authorize endpoint for fixed types, discovery for OIDC) and the answer
- * with its age stays on the row.
+ * The list is a table, and the Check column is the one column that says
+ * something the config does not: a row-level Test runs the credential leg of
+ * the real sign-in through the same adapter the live flow uses (the org/app
+ * token fetch, GitHub's applications probe, Google's refresh-grant probe,
+ * WeChat's probe code; discovery for OIDC) and the answer with its age stays
+ * on the row.
  */
 
 const loading = ref(true);
@@ -47,7 +49,7 @@ const ssoSaving = ref(false);
 const ssoErr = ref("");
 const ssoEditing = ref<string | null>(null); // provider code being edited, null = create
 const ssoBusyCode = ref<string | null>(null);
-/** The row an inline reachability test is running against. */
+/** The row an inline credential check is running against. */
 const testingCode = ref<string | null>(null);
 
 /**
@@ -71,16 +73,16 @@ const { page, pageSize, pageItems, total, pageCount, rangeLabel } = useClientPag
 );
 
 /**
- * The reachability column: one dimension, one answer. The config's enabled
- * state lives in the provider cell (a Disabled chip by the name); this column
- * is only about whether the upstream answers.
+ * The check column: one dimension, one answer. The config's enabled state
+ * lives in the provider cell (a Disabled chip by the name); this column is
+ * only about whether the credentials passed their real first leg.
  */
 function reachability(p: SsoProvider) {
   if (p.checked_at === null) {
     return { dot: "n", label: "Not checked", sub: "run Test to check now", err: "" };
   }
   const when = relativeTime(p.checked_at);
-  if (p.check_ok) return { dot: "g", label: "Reachable", sub: when, err: "" };
+  if (p.check_ok) return { dot: "g", label: "Verified", sub: when, err: "" };
   return {
     dot: "r",
     label: "Failed",
@@ -358,12 +360,12 @@ async function onSsoDelete(p: SsoProvider) {
 }
 
 /**
- * Runs the row's reachability check and folds the answer into the row.
+ * Runs the row's credential check and folds the answer into the row.
  *
- * The response's `detail` is not discarded: it is what makes a "Reachable"
- * trustworthy (`discovery answered; authorization endpoint …`) — it rides on
- * the dot's title. `checked_at` is set locally rather than re-fetched, so the
- * row updates without a round trip.
+ * The response's `detail` is not discarded: it is what makes a "Verified"
+ * trustworthy (`org access token issued — app key and secret accepted`) —
+ * it rides on the dot's title. `checked_at` is set locally rather than
+ * re-fetched, so the row updates without a round trip.
  */
 async function onTest(p: SsoProvider) {
   if (testingCode.value) return;
@@ -527,8 +529,8 @@ async function copyText(text: string): Promise<boolean> {
       <p v-if="ssoErr" class="field-error">{{ ssoErr }}</p>
 
       <!-- One table, per the list-page standard: no card padding, one 20px
-           gutter across toolbar-less header/rows/footer. Reachability is the
-           column the config cannot answer. -->
+           gutter across toolbar-less header/rows/footer. Check is the column
+           the config cannot answer. -->
       <div class="surface-card">
         <table class="w-full">
           <thead>
@@ -541,7 +543,7 @@ async function copyText(text: string): Promise<boolean> {
               <th
                 class="w-[26%] border-b border-border/40 px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
               >
-                Reachability
+                Check
               </th>
               <th
                 class="w-[22%] border-b border-border/40 px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
