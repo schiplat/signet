@@ -101,6 +101,33 @@
   ::selection {
     background: hsl(214 90% 52% / 0.2);
   }
+
+  /*
+   * The fine scrollbar for inner scroll areas (the sidebar rail). Thin, pale,
+   * with a transparent track — the default 16px bar is out of scale next to
+   * an 8px-radius control. Firefox gets the two-property shorthand.
+   */
+  .scrollbar-fine {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--foreground) / 0.14) transparent;
+  }
+
+  .scrollbar-fine::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .scrollbar-fine::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .scrollbar-fine::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    background: hsl(var(--foreground) / 0.14);
+  }
+
+  .scrollbar-fine::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--foreground) / 0.24);
+  }
 }
 
 @layer components {
