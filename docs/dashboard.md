@@ -110,6 +110,12 @@ an OAuth client and becomes its owner, with no administrator approval involved.
   lost). Required steps cannot be dismissed until they pass; SMTP and the
   second administrator are advisory and do not block. Once dismissed it reopens
   from the header (`Setup guide · n/5`)
+- **Directory sync decisions**: when upstream entries wait for a decision
+  (a claimed email or username), a small event feed below the setup guide —
+  newest first, three visible, each row naming the person, the conflict and
+  its source, older ones counted in a "+ n more" line. Every row leads to
+  **Directory sync**, which stays the one place decisions are made; with
+  nothing waiting the block is absent
 - Sign-in detail lives in **Audit logs** (Overview does not inline a recent list, to avoid duplicating Audit logs /
   Activity)
 
