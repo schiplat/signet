@@ -1,6 +1,7 @@
 use super::{jstr, jstr_map, ready_url};
 use crate::federation::provider::{
-    get_json_plain, swap_origin, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
+    get_json_plain, probe_body, redact_url, swap_origin, upstream_excerpt, ProviderConfig,
+    TokenSet, UpstreamProfile, UpstreamProvider,
 };
 use anyhow::{anyhow, Result};
 use serde_json::Value;
@@ -131,28 +132,36 @@ impl UpstreamProvider for WeChat {
                 urlencoding::encode(&cfg.client_secret),
                 urlencoding::encode("signet-credential-probe"),
             );
-            let body: Value = crate::outbound::client()
-                .get(url)
+            let call = format!("GET {}", redact_url(&url));
+            let resp = crate::outbound::client()
+                .get(&url)
                 .send()
                 .await
-                .map_err(|e| format!("request failed: {e}"))?
-                .json()
+                .map_err(|e| format!("{call} — request failed: {e}"))?;
+            let body = probe_body(resp)
                 .await
-                .map_err(|e| format!("wechat answered a non-JSON body: {e}"))?;
-            let errcode = body.get("errcode").and_then(Value::as_i64).unwrap_or(0);
+                .map_err(|e| format!("{call} — {e}"))?;
+            let parsed: Value = serde_json::from_str(&body).map_err(|_| {
+                format!(
+                    "{call} — wechat answered a non-JSON body: {}",
+                    upstream_excerpt(&body)
+                )
+            })?;
+            let errcode = parsed.get("errcode").and_then(Value::as_i64).unwrap_or(0);
             match errcode {
-                0 => Err(
-                    "unexpected response: the token endpoint issued a token for a probe code"
-                        .into(),
-                ),
+                0 => Err(format!(
+                    "{call} — unexpected response: the token endpoint issued a token for a \
+                     probe code"
+                )),
                 40029 => Ok(format!(
                     "credentials accepted — the token endpoint rejected only the probe code \
-                     (errcode {})",
-                    errcode
+                     (errcode {errcode})"
                 )),
                 _ => Err(format!(
-                    "wechat rejected the credentials: {} (errcode {})",
-                    body.get("errmsg")
+                    "{call} (app id and secret from the row) — wechat rejected the credentials: \
+                     {} (errcode {})",
+                    parsed
+                        .get("errmsg")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown"),
                     errcode

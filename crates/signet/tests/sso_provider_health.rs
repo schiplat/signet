@@ -430,6 +430,15 @@ async fn dingtalk_check_surfaces_the_upstream_rejection() {
             .is_some_and(|e| e.contains("rejected the credentials") && e.contains("bad appKey")),
         "{body}"
     );
+    // The stored failure names the call it made, so the admin knows which leg
+    // failed without re-deriving the flow.
+    let (_, error) = row(&state, "ding-2").await;
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("/v1.0/oauth2/accessToken")),
+        "the endpoint path travels: {error:?}"
+    );
     let (ok, error) = row(&state, "ding-2").await;
     assert_eq!(ok, Some(false));
     assert!(error.as_deref().is_some_and(|e| e.contains("bad appKey")));
@@ -558,8 +567,8 @@ async fn wechat_check_reports_a_real_rejection() {
     assert!(
         body["error"]
             .as_str()
-            .is_some_and(|e| e.contains("invalid appid")),
-        "{body}"
+            .is_some_and(|e| e.contains("invalid appid") && e.contains("/sns/oauth2/access_token")),
+        "the rejection names the endpoint it hit: {body}"
     );
     let (ok, error) = row(&state, "wechat-2").await;
     assert_eq!(ok, Some(false));
@@ -621,10 +630,10 @@ async fn github_check_names_a_rejected_secret() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["ok"], json!(false));
     assert!(
-        body["error"]
-            .as_str()
-            .is_some_and(|e| e.contains("rejected the client secret")),
-        "{body}"
+        body["error"].as_str().is_some_and(
+            |e| e.contains("rejected the client secret") && e.contains("applications/client")
+        ),
+        "the rejection names the endpoint it hit: {body}"
     );
     let (ok, error) = row(&state, "gh-2").await;
     assert_eq!(ok, Some(false));

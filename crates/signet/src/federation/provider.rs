@@ -200,7 +200,7 @@ impl TokenSet {
 /// token endpoint takes `secret=` as a query parameter — and these errors end
 /// up in the log stream via the callback's warn line, so the logged form must
 /// not be able to carry them.
-fn redact_url(url: &str) -> String {
+pub(crate) fn redact_url(url: &str) -> String {
     match url::Url::parse(url) {
         Ok(u) => format!(
             "{}://{}{}",
@@ -210,6 +210,27 @@ fn redact_url(url: &str) -> String {
         ),
         Err(_) => "<unparseable url>".to_string(),
     }
+}
+
+/// First line of an upstream body, capped — it carries an errcode or
+/// error_description into a stored error without turning the stored string
+/// into a blob.
+pub(crate) fn upstream_excerpt(body: &str) -> String {
+    let line = body.lines().next().unwrap_or("").trim();
+    if line.chars().count() <= 200 {
+        return line.to_string();
+    }
+    let mut out: String = line.chars().take(200).collect();
+    out.push('…');
+    out
+}
+
+/// Reads a probe response as capped text; the caller owns the verdict.
+pub(crate) async fn probe_body(resp: reqwest::Response) -> std::result::Result<String, String> {
+    let bytes = crate::outbound::read_body_capped(resp)
+        .await
+        .map_err(|e| format!("response body could not be read: {e}"))?;
+    Ok(String::from_utf8_lossy(&bytes).to_string())
 }
 
 /// POSTs a token request over a client pinned to validated addresses.

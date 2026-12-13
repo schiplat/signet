@@ -1,5 +1,6 @@
 use crate::federation::provider::{
-    swap_origin, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
+    probe_body, redact_url, swap_origin, upstream_excerpt, ProviderConfig, TokenSet,
+    UpstreamProfile, UpstreamProvider,
 };
 use anyhow::{anyhow, Result};
 use serde_json::Value;
@@ -169,27 +170,36 @@ impl UpstreamProvider for WeCom {
                 urlencoding::encode(&cfg.client_id),
                 urlencoding::encode(&cfg.client_secret),
             );
-            let body: Value = crate::outbound::client()
-                .get(url)
+            let call = format!("GET {}", redact_url(&url));
+            let resp = crate::outbound::client()
+                .get(&url)
                 .send()
                 .await
-                .map_err(|e| format!("request failed: {e}"))?
-                .json()
+                .map_err(|e| format!("{call} — request failed: {e}"))?;
+            let body = probe_body(resp)
                 .await
-                .map_err(|e| format!("wecom answered a non-JSON body: {e}"))?;
-            let errcode = body.get("errcode").and_then(Value::as_i64).unwrap_or(0);
+                .map_err(|e| format!("{call} — {e}"))?;
+            let parsed: Value = serde_json::from_str(&body).map_err(|_| {
+                format!(
+                    "{call} — wecom answered a non-JSON body: {}",
+                    upstream_excerpt(&body)
+                )
+            })?;
+            let errcode = parsed.get("errcode").and_then(Value::as_i64).unwrap_or(0);
             if errcode != 0 {
                 return Err(format!(
-                    "wecom rejected the credentials: {} (errcode {})",
-                    body.get("errmsg")
+                    "{call} (corp id and secret from the row) — wecom rejected the credentials: \
+                     {} (errcode {})",
+                    parsed
+                        .get("errmsg")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown"),
                     errcode
                 ));
             }
-            match body.get("access_token").and_then(Value::as_str) {
+            match parsed.get("access_token").and_then(Value::as_str) {
                 Some(_) => Ok("corp access token issued — corp id and secret accepted".into()),
-                None => Err("wecom answered without an access token".into()),
+                None => Err(format!("{call} — wecom answered without an access token")),
             }
         })
     }

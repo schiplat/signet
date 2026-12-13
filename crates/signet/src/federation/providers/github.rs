@@ -1,7 +1,7 @@
 use super::{jbool, jstr, oauth2_profile, ready_url};
 use crate::federation::provider::{
-    get_json, post_token_form, swap_origin, ProviderConfig, TokenSet, UpstreamProfile,
-    UpstreamProvider,
+    get_json, post_token_form, probe_body, redact_url, swap_origin, upstream_excerpt,
+    ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
 };
 use anyhow::{anyhow, Result};
 
@@ -111,20 +111,38 @@ impl UpstreamProvider for GitHub {
                 cfg,
                 &format!("https://api.github.com/applications/{}", cfg.client_id),
             );
+            let call = format!("GET {}", redact_url(&url));
             let basic = data_encoding::BASE64
                 .encode(format!("{}:{}", cfg.client_id, cfg.client_secret).as_bytes());
             let resp = crate::outbound::client()
-                .get(url)
+                .get(&url)
                 .header("Authorization", format!("Basic {basic}"))
                 .header("Accept", "application/vnd.github+json")
                 .send()
                 .await
-                .map_err(|e| format!("request failed: {e}"))?;
-            match resp.status().as_u16() {
-                200 => Ok("OAuth app credentials accepted (GET /applications answered 200)".into()),
-                401 => Err("GitHub rejected the client secret (401)".into()),
-                404 => Err("GitHub has no such OAuth app — check the client id (404)".into()),
-                status => Err(format!("GitHub answered {status}")),
+                .map_err(|e| format!("{call} — request failed: {e}"))?;
+            let status = resp.status().as_u16();
+            if status == 200 {
+                return Ok(
+                    "OAuth app credentials accepted (GET /applications answered 200)".into(),
+                );
+            }
+            let body = probe_body(resp)
+                .await
+                .map_err(|e| format!("{call} — {e}"))?;
+            match status {
+                401 => Err(format!(
+                    "{call} (Basic credentials from the row) — GitHub rejected the client secret \
+                     (401)"
+                )),
+                404 => Err(format!(
+                    "{call} (Basic credentials from the row) — GitHub has no such OAuth app under \
+                     this client id (404)"
+                )),
+                _ => Err(format!(
+                    "{call} — GitHub answered {status}: {}",
+                    upstream_excerpt(&body)
+                )),
             }
         })
     }

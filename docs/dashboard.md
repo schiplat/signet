@@ -155,8 +155,10 @@ The sign-in participants, one page each:
   an applications-API basic-auth probe for GitHub, a refresh-grant probe for
   Google, a probe code for WeChat, a live discovery fetch for OIDC — and
   stores the answer on the row, so Check shows the last verdict with its age
-  (green `Verified`, red `Failed` with the upstream's own message, grey
-  `Not checked`). The dialog follows the operator's work: type & name (name and code are
+  (green `Verified`, red `Failed`, grey `Not checked`). A failed check expands
+  under its row — the error names the exact call it made (endpoint, credential
+  leg) and carries the upstream's own message verbatim; credentials and query
+  strings are never echoed. The dialog follows the operator's work: type & name (name and code are
   suggested from the type until edited), credentials with one line of per-type
   console guidance, the **exact callback URL** to paste into the provider's
   console, and — for generic OIDC — a **Check** button that fetches the

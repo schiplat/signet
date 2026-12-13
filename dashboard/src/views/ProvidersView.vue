@@ -51,6 +51,8 @@ const ssoEditing = ref<string | null>(null); // provider code being edited, null
 const ssoBusyCode = ref<string | null>(null);
 /** The row an inline credential check is running against. */
 const testingCode = ref<string | null>(null);
+/** The row whose failed-check detail is expanded under the table row. */
+const expandedCheck = ref<string | null>(null);
 
 /**
  * Enabled first, then by name: the rows are scanned, not compared, and a
@@ -364,7 +366,10 @@ async function onSsoDelete(p: SsoProvider) {
  *
  * The response's `detail` is not discarded: it is what makes a "Verified"
  * trustworthy (`org access token issued — app key and secret accepted`) —
- * it rides on the dot's title. `checked_at` is set locally rather than
+ * it rides on the dot's title. A failure expands under the row immediately —
+ * the error names the call it made and carries the upstream's own words, and
+ * burying that in a hover tooltip or a page-level banner would hide exactly
+ * the part the admin needs. `checked_at` is set locally rather than
  * re-fetched, so the row updates without a round trip.
  */
 async function onTest(p: SsoProvider) {
@@ -377,14 +382,17 @@ async function onTest(p: SsoProvider) {
     p.checked_at = now;
     p.check_ok = res.ok;
     p.check_error = res.ok ? null : res.error;
-    if (!res.ok) {
-      ssoErr.value = `${p.display_name}: ${res.error}`;
-    }
+    expandedCheck.value = res.ok ? null : p.code;
   } catch (e) {
     ssoErr.value = e instanceof Error ? e.message : "Test failed";
   } finally {
     testingCode.value = null;
   }
+}
+
+/** Expand or collapse the failed-check detail row under a provider row. */
+function toggleCheckDetail(code: string) {
+  expandedCheck.value = expandedCheck.value === code ? null : code;
 }
 
 /** The card's action menu: state toggle and edit, with Delete set apart. */
@@ -563,11 +571,8 @@ async function copyText(text: string): Promise<boolean> {
             </tr>
           </thead>
           <tbody v-if="pageItems.length">
-            <tr
-              v-for="p in pageItems"
-              :key="p.code"
-              class="border-b border-border/40 last:border-0 hover:bg-muted/40"
-            >
+            <template v-for="p in pageItems" :key="p.code">
+            <tr class="border-b border-border/40 last:border-0 hover:bg-muted/40">
               <td class="px-5 py-3">
                 <div class="flex items-center gap-2.5">
                   <SsoProviderIcon :type="p.provider_type" class="h-[30px] w-[30px] shrink-0" />
@@ -601,15 +606,25 @@ async function copyText(text: string): Promise<boolean> {
                   <span v-else class="h-2.5 w-2.5 shrink-0 rounded-full bg-muted-foreground/40" />
                   <div class="min-w-0">
                     <p
+                      v-if="reachability(p).dot === 'r' && p.check_error"
+                      class="w-fit cursor-pointer truncate text-[13px] font-medium text-destructive hover:underline"
+                      role="button"
+                      tabindex="0"
+                      :aria-expanded="expandedCheck === p.code"
+                      @click="toggleCheckDetail(p.code)"
+                      @keydown.enter.prevent="toggleCheckDetail(p.code)"
+                    >
+                      {{ reachability(p).label }}
+                      <span class="font-normal">
+                        {{ expandedCheck === p.code ? "· hide" : "· detail" }}
+                      </span>
+                    </p>
+                    <p
+                      v-else
                       class="truncate text-[13px]"
                       :class="
-                        reachability(p).dot === 'r'
-                          ? 'font-medium text-destructive'
-                          : reachability(p).dot === 'g'
-                            ? 'font-medium'
-                            : 'text-muted-foreground'
+                        reachability(p).dot === 'g' ? 'font-medium' : 'text-muted-foreground'
                       "
-                      :title="reachability(p).err || ''"
                     >
                       {{ reachability(p).label }}
                     </p>
@@ -617,7 +632,6 @@ async function copyText(text: string): Promise<boolean> {
                       v-if="reachability(p).sub"
                       class="truncate text-[11px]"
                       :class="reachability(p).err ? 'text-destructive' : 'text-muted-foreground'"
-                      :title="reachability(p).err || ''"
                     >
                       {{ reachability(p).sub }}
                     </p>
@@ -659,6 +673,20 @@ async function copyText(text: string): Promise<boolean> {
                 </div>
               </td>
             </tr>
+            <!-- A failed check expands under its row: the error names the
+                 call it made and carries the upstream's own words, and that
+                 belongs next to the row, not in a page-level banner. -->
+            <tr
+              v-if="expandedCheck === p.code && p.check_error"
+              class="border-b border-border/40 last:border-0"
+            >
+              <td colspan="5" class="px-5 py-3">
+                <div class="notice notice-danger break-words text-xs leading-relaxed">
+                  {{ p.check_error }}
+                </div>
+              </td>
+            </tr>
+            </template>
           </tbody>
         </table>
         <div v-if="total === 0" class="px-5 py-12 text-center text-sm text-muted-foreground">

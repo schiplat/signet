@@ -1,6 +1,7 @@
 use super::{jstr, ready_url};
 use crate::federation::provider::{
-    swap_origin, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
+    probe_body, redact_url, swap_origin, upstream_excerpt, ProviderConfig, TokenSet,
+    UpstreamProfile, UpstreamProvider,
 };
 use anyhow::{anyhow, Result};
 use serde_json::Value;
@@ -141,23 +142,35 @@ impl UpstreamProvider for DingTalk {
         Box::pin(async move {
             // The org access token is the exact first leg the live flow takes
             // (profile → getbyunionid needs it), so its issuance proves the
-            // app key and secret, not just that the endpoint is up.
-            let org: Value = crate::outbound::client()
-                .post(Self::url(cfg, Self::ORG_TOKEN))
+            // app key and secret, not just that the endpoint is up. Every
+            // failure names the call it made — endpoint path only, never the
+            // query — because the string is stored on the row and shown
+            // verbatim in the table.
+            let url = Self::url(cfg, Self::ORG_TOKEN);
+            let call = format!("POST {}", redact_url(&url));
+            let resp = crate::outbound::client()
+                .post(&url)
                 .json(&serde_json::json!({
                     "appKey": cfg.client_id,
                     "appSecret": cfg.client_secret,
                 }))
                 .send()
                 .await
-                .map_err(|e| format!("request failed: {e}"))?
-                .json()
+                .map_err(|e| format!("{call} — request failed: {e}"))?;
+            let body = probe_body(resp)
                 .await
-                .map_err(|e| format!("dingtalk answered a non-JSON body: {e}"))?;
+                .map_err(|e| format!("{call} — {e}"))?;
+            let org: Value = serde_json::from_str(&body).map_err(|_| {
+                format!(
+                    "{call} — dingtalk answered a non-JSON body: {}",
+                    upstream_excerpt(&body)
+                )
+            })?;
             let errcode = org.get("errcode").and_then(Value::as_i64).unwrap_or(0);
             if errcode != 0 {
                 return Err(format!(
-                    "dingtalk rejected the credentials: {} (errcode {})",
+                    "{call} (app key and secret from the row) — dingtalk rejected the \
+                     credentials: {} (errcode {})",
                     org.get("errmsg")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown"),
@@ -166,9 +179,9 @@ impl UpstreamProvider for DingTalk {
             }
             match jstr(&org, "accessToken") {
                 Some(_) => Ok("org access token issued — app key and secret accepted".into()),
-                None => {
-                    Err("dingtalk answered without an access token (scope not granted?)".into())
-                }
+                None => Err(format!(
+                    "{call} — dingtalk answered without an access token (scope not granted?)"
+                )),
             }
         })
     }

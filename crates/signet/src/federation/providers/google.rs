@@ -1,8 +1,10 @@
 use super::{jbool, jstr, oauth2_profile, ready_url};
 use crate::federation::provider::{
-    post_token_form, swap_origin, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
+    post_token_form, probe_body, redact_url, swap_origin, upstream_excerpt, ProviderConfig,
+    TokenSet, UpstreamProfile, UpstreamProvider,
 };
 use anyhow::{anyhow, Result};
+use serde_json::Value;
 
 pub struct Google;
 
@@ -92,40 +94,51 @@ impl UpstreamProvider for Google {
             // a refresh attempt with a probe token gives a clean split:
             // `invalid_client` names the credentials, `invalid_grant` proves
             // they were accepted and only the probe token was rejected.
-            let form = post_token_form(
-                &swap_origin(cfg, Self::TOKEN),
-                &[
-                    ("client_id", &cfg.client_id),
-                    ("client_secret", &cfg.client_secret),
+            let url = swap_origin(cfg, Self::TOKEN);
+            let call = format!("POST {}", redact_url(&url));
+            let resp = crate::outbound::client()
+                .post(&url)
+                .form(&[
+                    ("client_id", cfg.client_id.as_str()),
+                    ("client_secret", cfg.client_secret.as_str()),
                     ("refresh_token", "signet-credential-probe"),
                     ("grant_type", "refresh_token"),
-                ],
-            )
-            .await;
-            match form {
-                // A probe refresh_token must never succeed; treat a token
-                // response as a misconfigured stub, not as success.
-                Ok(_) => Err(
-                    "unexpected response: the token endpoint issued a token for a probe request"
+                ])
+                .header("Accept", "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("{call} — request failed: {e}"))?;
+            let body = probe_body(resp)
+                .await
+                .map_err(|e| format!("{call} — {e}"))?;
+            let parsed: Value = serde_json::from_str(&body).map_err(|_| {
+                format!(
+                    "{call} — google answered a non-JSON body: {}",
+                    upstream_excerpt(&body)
+                )
+            })?;
+            match parsed.get("error").and_then(Value::as_str) {
+                Some("invalid_client") => Err(format!(
+                    "{call} (client id and secret from the row) — Google rejected the client id \
+                     or secret (invalid_client)"
+                )),
+                Some("invalid_grant") => Ok(
+                    "credentials accepted — the token endpoint rejected only the probe token \
+                     (invalid_grant)"
                         .into(),
                 ),
-                Err(e) => {
-                    let msg = e.to_string();
-                    if msg.contains("invalid_client") {
-                        Err("Google rejected the client id or secret (invalid_client)".into())
-                    } else if msg.contains("invalid_grant") {
-                        Ok(
-                            "credentials accepted — the token endpoint rejected only the probe \
-                             token (invalid_grant)"
-                                .into(),
-                        )
-                    } else {
-                        Err(format!(
-                            "google answered unexpectedly: {}",
-                            msg.lines().next().unwrap_or("unknown error")
-                        ))
-                    }
-                }
+                Some(other) => Err(format!(
+                    "{call} — google answered {}: {}",
+                    other,
+                    parsed
+                        .get("error_description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("no description")
+                )),
+                None => Err(format!(
+                    "{call} — google answered without an error field: {}",
+                    upstream_excerpt(&body)
+                )),
             }
         })
     }

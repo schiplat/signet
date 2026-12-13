@@ -1,6 +1,7 @@
 use super::{jstr, ready_url};
 use crate::federation::provider::{
-    swap_origin, ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
+    probe_body, redact_url, swap_origin, upstream_excerpt, ProviderConfig, TokenSet,
+    UpstreamProfile, UpstreamProvider,
 };
 use anyhow::{anyhow, Result};
 use serde_json::Value;
@@ -163,29 +164,40 @@ impl UpstreamProvider for Feishu {
             // The app_access_token is the exact first leg the live flow takes
             // (code exchange runs under it), so issuing it proves app id and
             // secret on the internal-app endpoint.
-            let app: Value = crate::outbound::client()
-                .post(Self::url(cfg, Self::APP_TOKEN))
+            let url = Self::url(cfg, Self::APP_TOKEN);
+            let call = format!("POST {}", redact_url(&url));
+            let resp = crate::outbound::client()
+                .post(&url)
                 .json(&serde_json::json!({
                     "app_id": cfg.client_id,
                     "app_secret": cfg.client_secret,
                 }))
                 .send()
                 .await
-                .map_err(|e| format!("request failed: {e}"))?
-                .json()
+                .map_err(|e| format!("{call} — request failed: {e}"))?;
+            let body = probe_body(resp)
                 .await
-                .map_err(|e| format!("feishu answered a non-JSON body: {e}"))?;
+                .map_err(|e| format!("{call} — {e}"))?;
+            let app: Value = serde_json::from_str(&body).map_err(|_| {
+                format!(
+                    "{call} — feishu answered a non-JSON body: {}",
+                    upstream_excerpt(&body)
+                )
+            })?;
             let code = app.get("code").and_then(Value::as_i64).unwrap_or(0);
             if code != 0 {
                 return Err(format!(
-                    "feishu rejected the credentials: {} (code {})",
+                    "{call} (app id and secret from the row) — feishu rejected the credentials: \
+                     {} (code {})",
                     app.get("msg").and_then(Value::as_str).unwrap_or("unknown"),
                     code
                 ));
             }
             match app.pointer("/app_access_token").and_then(Value::as_str) {
                 Some(_) => Ok("app access token issued — app id and secret accepted".into()),
-                None => Err("feishu answered without an app access token".into()),
+                None => Err(format!(
+                    "{call} — feishu answered without an app access token"
+                )),
             }
         })
     }
