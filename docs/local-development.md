@@ -29,12 +29,19 @@ cargo run -p signet
 
 Health check: `GET http://localhost:8443/health`
 
-Before committing Rust changes:
+Before committing, run the gates exactly as CI does:
 
 ```bash
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
+scripts/ci.sh
 ```
+
+`scripts/ci.sh` mirrors [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
+command-for-command — `cargo fmt --check`, clippy with `--all-targets
+--all-features`, `cargo audit`, `cargo test -p signet`, then the dashboard's
+`pnpm typecheck` / `pnpm build` / `pnpm audit --prod`, plus the English-docs
+corruption guard. Hand-typed near-misses check a different rule set and can
+pass locally while CI fails: bare `vue-tsc --noEmit` is not `pnpm typecheck`
+(strict build mode), and clippy without `--all-features` compiles less code.
 
 ## 3. Dashboard (Vue)
 

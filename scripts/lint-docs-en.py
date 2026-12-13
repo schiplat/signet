@@ -23,6 +23,10 @@ ALLOWED_EXTRA = (
     "\u2191\u2193\u2304\u2315\u2328\u2318\u25b6\u25b2"
 )
 SWITCHER = "\u7b80\u4f53\u4e2d\u6587"
+# Vendor names keep their Chinese glosses in the English pages on purpose
+# (a Chinese-first operator can search them); everything else stays ASCII +
+# the typographic set above.
+VENDOR_NAMES = ("\u9489\u9489", "\u4f01\u4e1a\u5fae\u4fe1", "\u98de\u4e66")
 ROOT = Path(__file__).resolve().parent.parent / "docs"
 
 
@@ -42,6 +46,8 @@ def main() -> int:
         text = path.read_text(encoding="utf-8")
         for lineno, line in enumerate(text.splitlines(), 1):
             checked = line.replace(SWITCHER, "")
+            for name in VENDOR_NAMES:
+                checked = checked.replace(name, "")
             for ch in checked:
                 if allowed(ch):
                     continue

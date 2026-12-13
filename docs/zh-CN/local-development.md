@@ -23,12 +23,18 @@ cargo run -p signet
 
 探活：`GET http://localhost:8443/health`
 
-提交 Rust 改动前请执行：
+提交前按 CI 的原样命令跑一遍门禁：
 
 ```bash
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
+scripts/ci.sh
 ```
+
+`scripts/ci.sh` 与 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
+逐条命令一致——`cargo fmt --check`、clippy 带 `--all-targets --all-features`、
+`cargo audit`、`cargo test -p signet`，以及 dashboard 的 `pnpm typecheck` /
+`pnpm build` / `pnpm audit --prod`，外加英文文档损坏守卫。手打的近似命令检查
+的是另一套规则，可能出现本地通过而 CI 失败：裸 `vue-tsc --noEmit` 不等于
+`pnpm typecheck`（严格 build mode），clippy 缺 `--all-features` 编译的代码更少。
 
 ## 3. Dashboard（Vue）
 
