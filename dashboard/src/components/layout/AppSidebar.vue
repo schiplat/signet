@@ -261,19 +261,7 @@ function onLogoClick(e: MouseEvent) {
         class="border-t border-sidebar-border pt-3 text-[11px] tabular-nums text-muted-foreground"
         :title="`Powered by Signet v${appVersion}`"
       >
-        <p class="px-1">
-          Powered by
-          <a
-            href="https://github.com/schiplat/signet"
-            target="_blank"
-            rel="noreferrer"
-            class="rounded-lg transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
-            title="Source code on GitHub"
-          >
-            Signet<span aria-hidden="true"> ↗</span>
-          </a>
-        </p>
-        <p class="mt-1 flex items-center gap-x-2 px-1">
+        <p class="flex items-center gap-x-2 px-1">
           <a
             href="https://github.com/schiplat/signet/blob/master/docs/README.md"
             target="_blank"
@@ -285,6 +273,18 @@ function onLogoClick(e: MouseEvent) {
           </a>
           <span class="text-muted-foreground/45" aria-hidden="true">·</span>
           <span class="text-muted-foreground/70">v{{ appVersion }}</span>
+        </p>
+        <p class="mt-1 px-1">
+          Powered by
+          <a
+            href="https://github.com/schiplat/signet"
+            target="_blank"
+            rel="noreferrer"
+            class="rounded-lg transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+            title="Source code on GitHub"
+          >
+            Signet<span aria-hidden="true"> ↗</span>
+          </a>
         </p>
       </div>
     </div>
