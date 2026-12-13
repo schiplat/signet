@@ -85,9 +85,6 @@ an OAuth client and becomes its owner, with no administrator approval involved.
 ### Overview
 
 - User / role / client totals (global stat cards)
-- **App filter** (top right): all apps, one connected app, or `Signet (direct)`
-  (sign-ins with no app attribution). The filter applies to the login totals, the
-  trend chart, recent sign-ins and the distribution charts below
 - **Login trend**: 30 days, overlaying daily / 7-day rolling / 30-day rolling
   counts; the 24h · 7d · 30d totals stay in the top right
 - **Logins by app**: per-app sign-ins over 30 days (top 10 horizontal bars;

@@ -431,24 +431,15 @@ async function recheckGuide() {
 /** Chart range for the User logins trend (24h default, switched by KPI taps). */
 const loginRange = ref<"24h" | "7d" | "30d">("24h");
 
-// --- app (client) scope filter ---
+// The client register feeds the setup guide's checks; Overview's own numbers
+// are tenant-wide — the per-app view is the "Logins by app" chart.
 const clients = ref<AdminClient[]>([]);
-const clientFilter = ref(""); // "" = all apps; "(direct)" = unattributed sign-ins
-
-const clientOptions = computed(() => [
-  { value: "", label: "All apps" },
-  { value: "(direct)", label: `${branding.name} (direct)` },
-  ...clients.value.map((c) => ({
-    value: c.client_id,
-    label: c.client_id + (c.enabled ? "" : " (disabled)"),
-  })),
-]);
 
 async function load() {
   loading.value = true;
   error.value = "";
   try {
-    stats.value = await fetchAdminStats(clientFilter.value || undefined);
+    stats.value = await fetchAdminStats();
 
     failedLogins.value = (await fetchFailedLogins(24)).accounts;
     // The posture card is admin-facing but non-critical: a failure leaves the
@@ -689,10 +680,6 @@ onMounted(async () => {
   }
 });
 
-watch(clientFilter, () => {
-  void load();
-});
-
 // --- stat card definitions (semantic hue + glyph per identity) ---
 interface StatCard {
   key: string;
@@ -869,18 +856,6 @@ function formatShortTime(iso: string) {
         >
           Setup guide · {{ guideDone }}/{{ guideSteps.length }}
         </UiButton>
-        <label class="flex items-center gap-2 text-xs text-muted-foreground">
-          <Boxes class="h-3.5 w-3.5" />
-          <span class="sr-only">Filter by app</span>
-          <select
-            v-model="clientFilter"
-            class="field-input h-8 w-auto pl-2 pr-8 text-xs"
-          >
-            <option v-for="opt in clientOptions" :key="opt.value || 'all'" :value="opt.value">
-              {{ opt.label }}
-            </option>
-          </select>
-        </label>
       </template>
     </PageHeader>
 
