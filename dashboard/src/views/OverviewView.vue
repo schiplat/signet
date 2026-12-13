@@ -23,7 +23,7 @@ import {
 } from "@lucide/vue";
 import type { Component } from "vue";
 import type { DirectoryConflict } from "@/lib/api";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { RouterLink } from "vue-router";
 import DonutChart from "@/components/ui/DonutChart.vue";
 import HBarRank from "@/components/ui/HBarRank.vue";

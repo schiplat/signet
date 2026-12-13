@@ -281,8 +281,8 @@ const form = ref<{
 
 /** One-line summary of a config, for the list row. */
 function endpointLabel(s: DirectorySource): string {
-  if ("app_id" in (s.config ?? {})) {
-    const c = s.config as unknown as OrgSourceConfig;
+  if (s.config && "app_id" in s.config) {
+    const c = s.config;
     return `${orgKindLabel(s.kind)} · app_id ${c.app_id} · @${c.email_domain}`;
   }
   return s.config?.url ?? "—";
@@ -361,6 +361,7 @@ function openEdit(s: DirectorySource) {
       ...base,
       kind: "http_json",
       config: { ...LDAP_DEFAULTS },
+      org: { app_id: "", email_domain: "" },
       http: {
         ...HTTP_DEFAULTS,
         url: c.url ?? "",
@@ -391,6 +392,7 @@ function openEdit(s: DirectorySource) {
     ...base,
     kind: "ldap",
     http: { ...HTTP_DEFAULTS },
+    org: { app_id: "", email_domain: "" },
     config: {
       ...LDAP_DEFAULTS,
       ...(s.config as LdapSourceConfig),
@@ -1506,16 +1508,16 @@ function relativeTime(iso: string | null): string {
                       id="ds-org-app-id"
                       v-model="form.org.app_id"
                       class="field-input font-mono text-xs"
-                      :placeholder="{ dingtalk: 'AppKey', wecom: 'CorpID', feishu: 'cli_xxx' }[form.kind]"
+                      :placeholder="({ dingtalk: 'AppKey', wecom: 'CorpID', feishu: 'cli_xxx' } as Partial<Record<string, string>>)[form.kind] ?? ''"
                       required
                     />
                     <p class="type-meta mt-1 text-[11px]">
                       {{
-                        {
+                        ({
                           dingtalk: "The app's AppKey on the DingTalk open platform",
                           wecom: "The Corp ID from the WeCom admin console",
                           feishu: "The app's App ID on the Feishu open platform",
-                        }[form.kind]
+                        } as Partial<Record<string, string>>)[form.kind] ?? ""
                       }}
                     </p>
                   </div>

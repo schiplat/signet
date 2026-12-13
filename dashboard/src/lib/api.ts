@@ -1948,7 +1948,14 @@ export async function revokeScimToken() {
 
 // --- Federated identity (third-party sign-in) ---
 
-export type SsoProviderType = "github" | "google" | "feishu" | "wechat" | "oidc";
+export type SsoProviderType =
+  | "github"
+  | "google"
+  | "feishu"
+  | "wechat"
+  | "dingtalk"
+  | "wecom"
+  | "oidc";
 
 export type SsoProvider = {
   code: string;
