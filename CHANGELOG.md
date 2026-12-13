@@ -59,6 +59,9 @@ defects the existing tests could not see.
   webhook-log paths) — no test had ever walked them.
 - The Deliveries dialog hardened against stale servers returning the old
   array shape; audit-chain verification orders its rows deterministically.
+- The dashboard passes the strict build-mode typecheck (`vue-tsc -b`) — the
+  provider type records extend to DingTalk / WeCom and the org-source form
+  resets stale fields when switching kinds.
 - Dashboard copy is English throughout (14 CJK leftovers removed); the
   zh-CN dashboard handbook — which a bad file operation had replaced with
   Vue component source — is restored and re-synced.
