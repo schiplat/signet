@@ -351,7 +351,9 @@ manager 仅见允许的 action 白名单；`user.delete` / `client.delete` / `mf
 - `POST /oauth/register`：RFC 7591 动态客户端注册。需 `Authorization: Bearer <token>` 或表单 `initial_access_token`（单次使用，由管理员签发）。返回 `client_id`/`client_secret`。
 - `POST /oauth/introspect`：RFC 7662 令牌自省。客户端以 Basic 或 `client_id`+`client_secret` 认证；body `{ token }`。返回 `{ active: bool, ... }`：`active=false` 覆盖签名无效、已过期、**用户已禁用/删除**、客户端已禁用——这是本地验签 JWT 给不了的能力。未知 token 不报错（§2.2）。
 - `POST /oauth/token` 的 `grant_type=client_credentials`：机器对机器（M2M）令牌。客户端须在注册时被授予该 grant；无刷新令牌、无用户 claim，`sub` = `client_id`，scope 收敛到客户端登记列表（body `scope` 只能子集）。完整示例见 `docs/integrations.md` §4。
-- `POST /oauth/device/code` + `urn:ietf:params:oauth:grant-type:device_code` grant（RFC 8628）：设备铸造 `device_code` + 人类可读的 `user_code`（`XXXX-XXXX`，去混淆字母表）；人侧在 `/device` 页确认（需登录，显式 Approve/Deny）；设备轮询 token 端点，应答 `authorization_pending` / `slow_down`（过早轮询每次 +5s，上限 60s）/ `expired_token`（15 分钟）/ `access_denied`，随后获得令牌集。码存于 `device_codes`，由保留任务清扫。要求客户端携带 device grant。
+- `POST /oauth/device/code` + `urn:ietf:params:oauth:grant-type:device_code` grant（RFC 8628）：设备铸造 `device_code` + 人类可读的 `user_code`（`XXXX-XXXX`，去混淆字母表）；人侧在 `/device` 页确认（需登录，显式 Approve/Deny）；设备轮询 token 端点，应答 `authorization_pending` / `slow_down`（过早轮询每次 +5s，上限 60s）/ `expired_token`（15 分钟）/ `access_denied`，随后获得令牌集。码存于 `device_codes`，由保留任务清扫。要求客户端携带 device grant：管理员在
+  Applications 页把 `urn:ietf:params:oauth:grant-type:device_code` 加进该客户端
+  的 grant 类型（或经 `POST/PUT /api/v1/admin/clients`）。
 | `GET /api/v1/verify` | **仅会话 Cookie** —— forward-auth（nginx `auth_request` / Traefik `ForwardAuth` / Caddy）。有效会话：200 + `X-Forwarded-User` / `X-Forwarded-Email` / `X-Forwarded-Groups` / `X-Forwarded-Name`。无会话：401，或带 `?rd=` 时 302 跳转登录页并携带**签名**的回跳目标（`forward_rd`/`forward_exp`/`forward_sig`，HMAC，host 须位于 `SIGNET_SESSION_COOKIE_DOMAIN` 之下，10 分钟有效；SPA 登录后经 `GET /api/v1/verify/rd` 复验）。跨主机流程需要 `SIGNET_SESSION_COOKIE_DOMAIN`。有意不审计（逐请求流量） |
 
 **Authorization Code 附加参数**
@@ -423,7 +425,7 @@ SMTP 中继与 CAPTCHA，否则 PATCH 返回 409；请求路径每次都会复�
 |-----------|------|------|
 | `GET /api/v1/admin/webhooks` | admin | 列出 webhook（含 `kind`、`secret_set`、`events`） |
 | `POST /api/v1/admin/webhooks` | admin | body `{ url, secret?, kind?, events? }`；`kind` 为 `generic`（默认）或 `feishu`；`events` 为订阅的审计动作列表（空/缺省 = 全部） |
-| `PATCH /api/v1/admin/webhooks/{id}` | admin | body `{ events? }`：替换订阅（空/缺省 = 全部） |
+| `PATCH /api/v1/admin/webhooks/{id}` | admin | body `{ url?, kind?, secret?, clear_secret?, enabled?, events? }`：每个字段均可选，省略的字段保持原值；`clear_secret: true` 移除签名密钥；`events` 空/缺省 = 全部 |
 | `DELETE /api/v1/admin/webhooks/{id}` | admin | 删除 |
 | `GET /api/v1/admin/webhooks/{id}/deliveries` | admin | 最近 50 条投递结果 |
 
@@ -460,7 +462,10 @@ SMTP 中继与 CAPTCHA，否则 PATCH 返回 409；请求路径每次都会复�
 
 管理员在后台配置上游身份源后，用户可用第三方账号登录。配置存于 `upstream_providers`（`client_secret` AES-256-GCM 加密存储），绑定关系存于 `user_identities`（`(provider_code, subject)` 唯一）。
 
-支持类型：`github` / `google` / `feishu` / `wechat` / `oidc`（通用 OIDC discovery，需 `issuer_url`）。
+支持类型：`github` / `google` / `feishu` / `wechat` / `dingtalk` / `wecom` /
+`oidc`（通用 OIDC discovery，需 `issuer_url`）。企业微信额外必填 `agent_id`
+（扫码登录按应用代理）。组织平台走各自的扫码页，回调时直接解析目录身份
+（见下方绑定顺序），已同步的成员无需邮箱环节。
 
 ### 登录流程（浏览器重定向）
 
@@ -475,10 +480,11 @@ SMTP 中继与 CAPTCHA，否则 PATCH 返回 409；请求路径每次都会复�
 回调时按以下顺序判定（任一成功即结束）：
 
 1. **已绑定**：`(provider_code, subject)` 已在 `user_identities` → 直接签发会话登录。
-2. **已登录会话**：浏览器已有有效 `signet_session` → 把该上游身份绑到当前用户并登录。
-3. **邮箱自动绑定**：上游返回的 email **已验证**，且 `lower(email)` 精确匹配本地 `status=active` 用户 → 自动写入 `user_identities` 并登录。
-4. **JIT 开户**（默认开启，可关）：上游 email **已验证**且本地尚无该邮箱 → 自动创建 `role=member`、无密码的本地用户，写入绑定并登录。适合公司飞书 / Google / OIDC OA「首次点登录即可进系统、无需管理员预开户」。
-5. **否则 → 暂存待绑定**：将身份写入 `identity_link_challenges` + cookie `signet_sso_pending`（**15 分钟**），重定向 `/login?sso_error=no_matching_account`。用户在时限内用密码 / MFA / Passkey 登录已有账号后完成绑定。
+2. **目录链接**：上游 id 与同平台（钉钉/企微按 `userid`、飞书按通讯录 `user_id`）的目录同步条目匹配、且该条目已链接到账号 → 经此绑定并直接登录，不经邮箱（审计 `via=directory_link`）。
+3. **已登录会话**：浏览器已有有效 `signet_session` → 把该上游身份绑到当前用户并登录。
+4. **邮箱自动绑定**：上游返回的 email **已验证**，且 `lower(email)` 精确匹配本地 `status=active` 用户 → 自动写入 `user_identities` 并登录。
+5. **JIT 开户**（默认开启，可关）：上游 email **已验证**且本地尚无该邮箱 → 自动创建 `role=member`、无密码的本地用户，写入绑定并登录。适合公司飞书 / Google / OIDC OA「首次点登录即可进系统、无需管理员预开户」。
+6. **否则 → 暂存待绑定**：将身份写入 `identity_link_challenges` + cookie `signet_sso_pending`（**15 分钟**），重定向 `/login?sso_error=no_matching_account`。用户在时限内用密码 / MFA / Passkey 登录已有账号后完成绑定。
 
 注意：
 
@@ -496,6 +502,8 @@ SMTP 中继与 CAPTCHA，否则 PATCH 返回 409；请求路径每次都会复�
   | `oidc` | 取决于上游，标准字段 | `inherit`；上游不可信时 `verified` 收紧 | 同上 |
   | `feishu` | **无验证标志**（adapter 如实上报「未验证」） | 自有企业租户 `email_trust=any` + `jit_mode=on`；否则保持 `inherit` | 存量飞书 provider 可设为 `any`；新建默认 `inherit`（只允许绑定，需显式选 `any` 才自动开户） |
   | `wechat` | **无邮箱 API** | 不适用（`email_trust` 无效果） | 依旧豁免邮箱要求，只能绑定已有账号 |
+  | `dingtalk` | **无验证标记**（adapter 如实报告 "unverified"） | 企业租户：`email_trust=any` + `jit_mode=on`；否则保持 `inherit` | 扫码登录先解析目录链接，已同步成员不进入邮箱环节 |
+  | `wecom` | **无邮箱 API** | 不适用（`email_trust` 无效果） | 与微信同样豁免；由目录链接或待绑定流程决定 |
 
   另：SSO 无法自动绑定 / 开户时暂存的 pending 身份，**只会在用户登录后于 Dashboard 显式确认时绑定**（`GET/POST/DELETE /api/v1/auth/sso/pending`，登录后顶部横幅），不会在"同一浏览器的下一次登录"时自动绑定——共享机器上他人的暂存身份不会再落到你的账号上。确认时会按 provider 当前的邮箱域白名单重新校验。
 
@@ -513,6 +521,7 @@ SMTP 中继与 CAPTCHA，否则 PATCH 返回 409；请求路径每次都会复�
 | `PUT /api/v1/admin/sso/providers/{code}` | 更新；`client_secret` 留空保持不变，传入即轮换；`jit_mode` / `email_trust` 同创建 |
 | `DELETE /api/v1/admin/sso/providers/{code}` | 删除（级联删除绑定关系） |
 | `POST /api/v1/admin/sso/providers/{code}/enabled` | 启用/禁用 `{"enabled": bool}` |
+| `POST /api/v1/admin/sso/providers/{code}/test` | **admin**：Providers 表格的 **Test** 按钮——用与真实登录同一个 adapter 跑该行的凭据第一腿（钉钉/企微/飞书的 org/app token 获取、GitHub 的 token 端点探测、Google 的 refresh-grant 探测、微信的探测 code；OIDC 走实时 discovery），并把 `checked_at` / `check_ok` / `check_error` 写回该行。所有失败都以 200 返回 `{"ok": false, "error": <上游原话>}`，与 `discovery-check` 一致 |
 | `POST /api/v1/admin/sso/discovery-check` | **admin**：Providers 弹框 **Check** 按钮背后的 OIDC discovery 实时探测。`{"issuer": url}` → 与真实登录同一条出站策略（pinned client）、不走缓存地拉取文档，返回 `{"ok": true, issuer_reported, authorization_endpoint, token_endpoint, userinfo_endpoint, scopes_supported, warnings[]}`。所有失败——URL 不合法、`SIGNET_OUTBOUND_ALLOW_PRIVATE` 关闭时的私网目标、DNS、非 2xx、body 不可解析、会在换 token 时被出站策略拒绝的端点（列入 `warnings`）——都以 200 返回 `{"ok": false, "error": …}`，弹框可内联展示。只读：不落库、不审计 |
 | `GET/PATCH /api/v1/admin/settings/sso` | JIT 开户开关 `{"jit_provision": bool}`（写入 `app_settings`） |
 | `GET /api/v1/auth/sso/callback-url` | 返回统一 URL 模板：`{base}/api/v1/auth/sso/{provider}/callback` |

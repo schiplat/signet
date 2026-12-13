@@ -117,8 +117,8 @@ Signet 的第二因子基于 WebAuthn/passkey：**硬件认证器**（YubiKey、
 - **短信验证的手机绑定** — `phone` 是未验证的联系信息；完整短信因子需要
   网关、发送限流与重放保护。
 - **Attestation 绑定** — 接受任何 WebAuthn 认证器（见 §8）。
-- **SIEM 形态的出口**（RFC 5424 syslog、ECS 命名）— webhook 已携带全部
-  事件；标准形态出口是后续工作。
+- **RFC 5424 syslog 输出** — 未实现；webhook 已携带全部事件，Elastic 侧
+  摄取由 [ECS 映射](../ecs.md) 覆盖。syslog 出口属于后续工作。
 
 ## 尚未实现
 

@@ -5,7 +5,7 @@ use crate::http::extract::AuditIp;
 use crate::roles::require_admin_role;
 use crate::state::AppState;
 use anyhow::Result;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::HeaderMap;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -207,36 +207,104 @@ async fn delete_webhook(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// One delivery attempt, as the history shows it.
+///
+/// The action/actor come from the audit row via a join rather than a stored
+/// copy: the delivery table is a diagnostic log pruned after 30 days, while the
+/// audit log is the durable record (180 days), so joining reads the same event
+/// the receiver got without duplicating its (possibly personal) fields here.
+/// `LEFT JOIN` because retention knobs can be lowered independently — a
+/// delivery whose audit row is gone still shows, with the identifying columns
+/// null.
 #[derive(Debug, sqlx::FromRow, Serialize)]
 struct Delivery {
     id: Uuid,
     event_id: Uuid,
+    action: Option<String>,
+    actor_email: Option<String>,
+    attempt: i16,
     status_code: Option<i16>,
     success: bool,
     error: Option<String>,
+    response_body: Option<String>,
+    duration_ms: Option<i32>,
     created_at: DateTime<Utc>,
+}
+
+/// How many deliveries one page carries when the caller does not say.
+const DELIVERY_PAGE: i64 = 20;
+/// Upper bound on `limit`, so one request cannot ask for the whole table.
+const DELIVERY_MAX_LIMIT: i64 = 100;
+
+#[derive(Debug, Deserialize)]
+struct DeliveriesQuery {
+    /// Page width. Clamped to `1..=DELIVERY_MAX_LIMIT`.
+    limit: Option<i64>,
+    /// Rows to skip.
+    offset: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct DeliveriesPage {
+    items: Vec<Delivery>,
+    /// Every delivery the webhook has, so the caller can render "26–50 of 340"
+    /// and a page count without a second request.
+    total: i64,
+    /// The page width actually used, echoed back like the mapping preview's
+    /// `page_size` (the caller steps by this, never by `items.len()`).
+    limit: i64,
+    /// The offset actually used; an out-of-range value falls back to the last
+    /// page rather than returning an empty table that reads as "no deliveries".
+    offset: i64,
 }
 
 async fn list_deliveries(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Vec<Delivery>>> {
+    Query(q): Query<DeliveriesQuery>,
+) -> AppResult<Json<DeliveriesPage>> {
     let actor = crate::auth::current_user(&state, &headers).await?;
     require_admin_role(&actor)?;
-    let rows = sqlx::query_as::<_, Delivery>(
+
+    let limit = q
+        .limit
+        .unwrap_or(DELIVERY_PAGE)
+        .clamp(1, DELIVERY_MAX_LIMIT);
+    let total: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM webhook_deliveries WHERE webhook_id = $1")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await?;
+    // Clamped like the mapping preview: between two requests the retention
+    // sweep can shrink the table, and an offset past the end would otherwise
+    // render as an empty history.
+    let last_offset = ((total.saturating_sub(1)) / limit).max(0) * limit;
+    let offset = q.offset.unwrap_or(0).clamp(0, last_offset);
+
+    let items = sqlx::query_as::<_, Delivery>(
         r#"
-        SELECT id, event_id, status_code, success, error, created_at
-        FROM webhook_deliveries
-        WHERE webhook_id = $1
-        ORDER BY created_at DESC
-        LIMIT 50
+        SELECT d.id, d.event_id, a.action, a.actor_email, d.attempt, d.status_code,
+               d.success, d.error, d.response_body, d.duration_ms, d.created_at
+        FROM webhook_deliveries d
+        LEFT JOIN audit_logs a ON a.id = d.event_id
+        WHERE d.webhook_id = $1
+        ORDER BY d.created_at DESC, d.id
+        LIMIT $2 OFFSET $3
         "#,
     )
     .bind(id)
+    .bind(limit)
+    .bind(offset)
     .fetch_all(&state.pool)
     .await?;
-    Ok(Json(rows))
+
+    Ok(Json(DeliveriesPage {
+        items,
+        total,
+        limit,
+        offset,
+    }))
 }
 
 /// Dispatches an audit event to all enabled webhooks via the outbox.
@@ -256,7 +324,12 @@ pub fn dispatch(state: &AppState, event_id: Uuid, payload: Value) {
 
 #[derive(Debug, sqlx::FromRow)]
 
-pub(crate) struct WebhookRef {
+/// One webhook as the delivery path needs it — the row read at send time, so a
+/// disabled or deleted receiver is skipped and the URL/secret are current.
+///
+/// Public because the delivery-path tests build one directly; the type is not
+/// part of the HTTP surface.
+pub struct WebhookRef {
     pub id: Uuid,
     pub url: String,
     pub secret_enc: Option<String>,
@@ -266,10 +339,20 @@ pub(crate) struct WebhookRef {
 /// One delivery attempt against one receiver. Moved here from the old
 /// `deliver_all` loop unchanged (validation, pinning, signing, recording) —
 /// only the ownership moved, to the outbox worker.
-pub(crate) async fn attempt_delivery(
+///
+/// `attempt` is the outbox's own attempt number, recorded so a retried delivery
+/// is one history entry per try rather than five indistinguishable rows. The
+/// response body of a non-2xx reply is stored truncated: it is the receiver's
+/// own explanation, and without it the history says "400 failed" and nothing
+/// about why.
+///
+/// Public because the delivery tests call it directly; the outbox worker is the
+/// only production caller.
+pub async fn attempt_delivery(
     state: &AppState,
     wh: &WebhookRef,
     event_id: Uuid,
+    attempt: i32,
     payload: &Value,
 ) -> Result<()> {
     // A secret that cannot be decrypted FAILS the delivery: a webhook with a
@@ -285,7 +368,7 @@ pub(crate) async fn attempt_delivery(
             // this delivery, so say why in the logs.
             tracing::error!(
                 url = %wh.url,
-                "the webhook's configured secret could not be decrypted \\
+                "the webhook's configured secret could not be decrypted \
                  (re-keyed encryption key?); delivery will be aborted"
             );
         }
@@ -308,15 +391,17 @@ pub(crate) async fn attempt_delivery(
     // cannot verify. Recorded as a failed delivery so the operator sees it.
     // A webhook with no secret at all stays legitimately unsigned.
     let undecryptable = wh.kind != "feishu" && secret.is_none() && wh.secret_enc.is_some();
-    let (success, status_code, err) = if undecryptable {
+    let started = std::time::Instant::now();
+    let (success, status_code, err, response_body) = if undecryptable {
         (
             false,
             None,
             Some("webhook secret could not be decrypted; delivery aborted".to_string()),
+            None,
         )
     } else {
         match crate::outbound::pinned_client(&wh.url, state.config.outbound_allow_private).await {
-            Err(e) => (false, None, Some(e.to_string())),
+            Err(e) => (false, None, Some(e.to_string()), None),
             Ok((client, url)) => {
                 let mut req = client
                     .post(url)
@@ -344,18 +429,28 @@ pub(crate) async fn attempt_delivery(
                     Ok(resp) => {
                         let code = resp.status().as_u16();
                         let ok = (200..300).contains(&code);
-                        (ok, Some(code as i16), None)
+                        // The receiver's own explanation, kept only for a
+                        // failure: a 2xx body is "ok"-shaped noise, and this is
+                        // receiver-supplied data, so it is truncated.
+                        let body = if ok {
+                            None
+                        } else {
+                            receiver_explanation(resp).await
+                        };
+                        (ok, Some(code as i16), None, body)
                     }
-                    Err(e) => (false, None, Some(e.to_string())),
+                    Err(e) => (false, None, Some(e.to_string()), None),
                 }
             }
         }
     };
+    let duration_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
 
     sqlx::query(
         r#"
-        INSERT INTO webhook_deliveries (id, webhook_id, event_id, status_code, success, error)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO webhook_deliveries
+            (id, webhook_id, event_id, status_code, success, error, attempt, duration_ms, response_body)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         "#,
     )
     .bind(Uuid::new_v4())
@@ -364,6 +459,9 @@ pub(crate) async fn attempt_delivery(
     .bind(status_code)
     .bind(success)
     .bind(err)
+    .bind(attempt.clamp(1, i16::MAX as i32) as i16)
+    .bind(duration_ms)
+    .bind(response_body)
     .execute(&state.pool)
     .await?;
 
@@ -372,6 +470,38 @@ pub(crate) async fn attempt_delivery(
     } else {
         anyhow::bail!("delivery failed")
     }
+}
+
+/// How many bytes of a receiver's error response are kept.
+///
+/// The body is receiver-supplied and may echo request data, so the history
+/// stores a prefix rather than the document; 512 bytes is enough for the
+/// JSON/HTML message a receiver sends with a 4xx/5xx and small enough that
+/// `webhook_deliveries` stays a diagnostic table, not a copy of the payloads.
+const RESPONSE_BODY_CAP: usize = 512;
+
+/// Reads a non-2xx body for the delivery history, capped and made safe to
+/// display.
+async fn receiver_explanation(resp: reqwest::Response) -> Option<String> {
+    let bytes = crate::outbound::read_body_capped(resp).await.ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(truncate_bytes(text, RESPONSE_BODY_CAP))
+}
+
+/// Truncates at a char boundary (a byte slice would panic on UTF-8).
+fn truncate_bytes(value: &str, max: usize) -> String {
+    if value.len() <= max {
+        return value.to_string();
+    }
+    let mut end = max;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &value[..end])
 }
 
 /// Build a Feishu custom-bot message body (interactive card), with optional
@@ -461,9 +591,23 @@ fn format_md(payload: &Value) -> String {
     lines.join("\n")
 }
 
-/// Narrows (or widens) a webhook's event subscription after creation.
+/// Edits a webhook after creation: URL, kind, secret, enabled, and the event
+/// subscription.
+///
+/// Every field is optional; a field the caller omits keeps its stored value.
+/// The one deliberate exception is the secret: `secret: null` would be
+/// ambiguous (clear it? skip it?), so a rotation is `secret: "<new>"` and a
+/// removal is the explicit `clear_secret: true`.
 #[derive(Debug, Deserialize)]
 struct PatchWebhookBody {
+    url: Option<String>,
+    kind: Option<String>,
+    /// A replacement signing secret (stored encrypted). Ignored when
+    /// `clear_secret` is set.
+    secret: Option<String>,
+    /// Removes the configured secret, so future deliveries go unsigned.
+    clear_secret: Option<bool>,
+    enabled: Option<bool>,
     /// The full new list; empty or absent = every event.
     #[serde(default)]
     events: Option<Vec<String>>,
@@ -479,16 +623,98 @@ async fn patch_webhook(
     let actor = crate::auth::current_user(&state, &headers).await?;
     require_admin_role(&actor)?;
     let ip = crate::http::extract::audit_ip(audit_ip);
+
+    if body.url.is_none()
+        && body.kind.is_none()
+        && body.secret.is_none()
+        && !body.clear_secret.unwrap_or(false)
+        && body.enabled.is_none()
+        && body.events.is_none()
+    {
+        return Err(AppError::bad_request(
+            "empty patch: send at least one of url, kind, secret, clear_secret, enabled, events",
+        ));
+    }
+
+    let url = body.url.as_deref().map(str::trim).map(str::to_string);
+    if let Some(url) = &url {
+        // Same gate as create: a rotated destination must be http(s) and
+        // publicly routable, or the edit becomes an SSRF redirect.
+        crate::outbound::ensure_allowed(url, state.config.outbound_allow_private).await?;
+    }
+    let kind = match &body.kind {
+        Some(k) => Some(normalize_kind(Some(k.clone()))?),
+        None => None,
+    };
     let events = validate_events(body.events.as_deref())?;
 
-    let row = sqlx::query_as::<_, Webhook>(
-        "UPDATE webhooks SET events = $2, updated_at = NOW() WHERE id = $1 RETURNING {WEBHOOK_COLS}",
-    )
+    // The secret never leaves the database: it is read, optionally replaced or
+    // cleared, and written back in one statement, so a concurrent patch cannot
+    // resurrect a cleared secret.
+    let mut tx = state.pool.begin().await?;
+    let current: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT secret_enc FROM webhooks WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((current_secret,)) = current else {
+        return Err(AppError::NotFound("webhook not found".into()));
+    };
+    let new_secret = if body.clear_secret.unwrap_or(false) {
+        None
+    } else {
+        match body
+            .secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(s) => Some(state.encryptor.encrypt(s)),
+            None => current_secret,
+        }
+    };
+
+    let row = sqlx::query_as::<_, Webhook>(&format!(
+        r#"
+            UPDATE webhooks SET
+                url = COALESCE($2, url),
+                kind = COALESCE($3, kind),
+                secret_enc = $4,
+                enabled = COALESCE($5, enabled),
+                events = COALESCE($6, events),
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING {WEBHOOK_COLS}
+            "#
+    ))
     .bind(id)
+    .bind(&url)
+    .bind(&kind)
+    .bind(&new_secret)
+    .bind(body.enabled)
     .bind(&events)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("webhook not found".into()))?;
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let row = row.ok_or_else(|| AppError::NotFound("webhook not found".into()))?;
+
+    let mut changed = Vec::new();
+    if url.is_some() {
+        changed.push("url");
+    }
+    if kind.is_some() {
+        changed.push("kind");
+    }
+    if body.secret.is_some() || body.clear_secret.unwrap_or(false) {
+        changed.push("secret");
+    }
+    if body.enabled.is_some() {
+        changed.push("enabled");
+    }
+    if body.events.is_some() {
+        changed.push("events");
+    }
 
     crate::audit::record(
         &state,
@@ -497,7 +723,10 @@ async fn patch_webhook(
             action: "webhook.update",
             resource_type: "webhook",
             resource_id: Some(row.id.to_string()),
-            detail: json!({ "url": row.url, "events": events }),
+            // Field names only: the audit trail records what changed, never
+            // the secret itself or the full destination URL on a secret-only
+            // rotation.
+            detail: json!({ "url": row.url, "changed": changed, "events": row.events }),
             ip,
             user_agent: crate::http::extract::user_agent(&headers),
             client_id: None,

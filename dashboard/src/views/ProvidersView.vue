@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { Check, Copy, Link2, Plus, RefreshCw, Trash2 } from "@lucide/vue";
+import { Check, Copy, Pencil, Plus, Power, RefreshCw, Trash2 } from "@lucide/vue";
 import { computed, onMounted, ref, useId } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
+import RowActionsMenu, { type RowActionItem } from "@/components/ui/RowActionsMenu.vue";
+import TablePagination from "@/components/ui/TablePagination.vue";
 import { splitList } from "@/lib/directoryMapping";
 import SsoProviderIcon from "@/components/ui/SsoProviderIcon.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import { useDialog } from "@/composables/useDialog";
+import { useClientPagination } from "@/composables/useClientPagination";
 import {
   checkSsoDiscovery,
   createSsoProvider,
@@ -13,6 +16,7 @@ import {
   fetchSsoCallbackUrl,
   fetchSsoProviders,
   setSsoProviderEnabled,
+  testSsoProvider,
   updateSsoProvider,
   type SsoProvider,
   type SsoProviderType,
@@ -25,6 +29,13 @@ import { confirm } from "@/lib/confirm";
  * organised the way the operator works: pick the type, paste the credentials
  * from that provider's console, copy the exact callback URL back into it,
  * then — for OIDC — verify the issuer answers discovery before saving.
+ *
+ * The list is a table, and the Check column is the one column that says
+ * something the config does not: a row-level Test runs the credential leg of
+ * the real sign-in through the same adapter the live flow uses (the org/app
+ * token fetch, GitHub's applications probe, Google's refresh-grant probe,
+ * WeChat's probe code; discovery for OIDC) and the answer with its age stays
+ * on the row.
  */
 
 const loading = ref(true);
@@ -38,6 +49,59 @@ const ssoSaving = ref(false);
 const ssoErr = ref("");
 const ssoEditing = ref<string | null>(null); // provider code being edited, null = create
 const ssoBusyCode = ref<string | null>(null);
+/** The row an inline credential check is running against. */
+const testingCode = ref<string | null>(null);
+/** The row whose failed-check detail is expanded under the table row. */
+const expandedCheck = ref<string | null>(null);
+
+/**
+ * Enabled first, then by name: the rows are scanned, not compared, and a
+ * disabled provider is the one an operator is usually hunting for — but the
+ * healthy ones carry the page, so they lead.
+ */
+const sortedProviders = computed(() =>
+  [...ssoProviders.value].sort((a, b) =>
+    a.enabled === b.enabled
+      ? a.display_name.localeCompare(b.display_name)
+      : a.enabled
+        ? -1
+        : 1,
+  ),
+);
+
+const { page, pageSize, pageItems, total, pageCount, rangeLabel } = useClientPagination(
+  sortedProviders,
+  { initialPageSize: 10 },
+);
+
+/**
+ * The check column: one dimension, one answer. The config's enabled state
+ * lives in the provider cell (a Disabled chip by the name); this column is
+ * only about whether the credentials passed their real first leg.
+ */
+function reachability(p: SsoProvider) {
+  if (p.checked_at === null) {
+    return { dot: "n", label: "Not checked", sub: "run Test to check now", err: "" };
+  }
+  const when = relativeTime(p.checked_at);
+  if (p.check_ok) return { dot: "g", label: "Verified", sub: when, err: "" };
+  return {
+    dot: "r",
+    label: "Failed",
+    sub: when,
+    err: p.check_error ?? "",
+  };
+}
+
+function relativeTime(iso: string): string {
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 
 /*
  * The create/edit dialog shares the dashboard dialog behaviour: scroll lock,
@@ -75,6 +139,8 @@ const SSO_TYPE_LABELS: Record<SsoProviderType, string> = {
   google: "Google",
   feishu: "Feishu",
   wechat: "WeChat Open Platform",
+  dingtalk: "DingTalk",
+  wecom: "WeCom",
   oidc: "Generic OIDC",
 };
 
@@ -89,15 +155,23 @@ const SSO_TYPE_HELP: Record<SsoProviderType, { text: string; url?: string }> = {
     url: "https://console.cloud.google.com/apis/credentials",
   },
   feishu: {
-    text: "Create a company self-built app on the Feishu Open Platform. It must return email for first-time link / login: enable contact:user.email:readonly (and contact:user.employee:readonly for enterprise_email), then publish the app.",
+    text: "Create a company self-built app on the Feishu Open Platform; enable contact:user.email:readonly (and contact:user.employee:readonly for enterprise_email) so it returns email, then publish.",
     url: "https://open.feishu.cn/app",
   },
   wechat: {
-    text: "Register a website application on WeChat Open Platform. It provides no email, so accounts link via a pending password bind or an already-signed-in session.",
+    text: "Register a website application on WeChat Open Platform. It provides no email, so accounts link via password bind.",
     url: "https://open.weixin.qq.com",
   },
+  dingtalk: {
+    text: "Create an app on the DingTalk open platform with the contact and sign-in scopes; the AppKey is the client ID and the AppSecret is the secret.",
+    url: "https://open.dingtalk.com",
+  },
+  wecom: {
+    text: "Create a self-built app in the WeCom admin console. The Corp ID is the client ID; the agent ID and app secret come from the same page.",
+    url: "https://work.weixin.qq.com",
+  },
   oidc: {
-    text: "Point the issuer at your provider's OIDC discovery origin, then run the check below before saving — a typo'd issuer otherwise only fails at first sign-in.",
+    text: "Point the issuer at the provider's OIDC discovery origin, then run the check below before saving.",
   },
 };
 
@@ -287,6 +361,61 @@ async function onSsoDelete(p: SsoProvider) {
   }
 }
 
+/**
+ * Runs the row's credential check and folds the answer into the row.
+ *
+ * The response's `detail` is not discarded: it is what makes a "Verified"
+ * trustworthy (`org access token issued — app key and secret accepted`) —
+ * it rides on the dot's title. A failure expands under the row immediately —
+ * the error names the call it made and carries the upstream's own words, and
+ * burying that in a hover tooltip or a page-level banner would hide exactly
+ * the part the admin needs. `checked_at` is set locally rather than
+ * re-fetched, so the row updates without a round trip.
+ */
+async function onTest(p: SsoProvider) {
+  if (testingCode.value) return;
+  testingCode.value = p.code;
+  ssoErr.value = "";
+  try {
+    const res = await testSsoProvider(p.code);
+    const now = new Date().toISOString();
+    p.checked_at = now;
+    p.check_ok = res.ok;
+    p.check_error = res.ok ? null : res.error;
+    expandedCheck.value = res.ok ? null : p.code;
+  } catch (e) {
+    ssoErr.value = e instanceof Error ? e.message : "Test failed";
+  } finally {
+    testingCode.value = null;
+  }
+}
+
+/** Expand or collapse the failed-check detail row under a provider row. */
+function toggleCheckDetail(code: string) {
+  expandedCheck.value = expandedCheck.value === code ? null : code;
+}
+
+/** The card's action menu: state toggle and edit, with Delete set apart. */
+function providerActions(p: SsoProvider): RowActionItem[] {
+  return [
+    {
+      key: "toggle",
+      label: p.enabled ? "Disable" : "Enable",
+      icon: Power,
+      disabled: ssoBusyCode.value === p.code,
+      title: p.enabled ? "Hide from the login page" : "Show on the login page",
+    },
+    { key: "edit", label: "Edit", icon: Pencil },
+    { key: "delete", label: "Delete", icon: Trash2, danger: true, separator: true },
+  ];
+}
+
+function onProviderAction(p: SsoProvider, key: string) {
+  if (key === "toggle") void onSsoToggle(p);
+  else if (key === "edit") openSsoEdit(p);
+  else if (key === "delete") void onSsoDelete(p);
+}
+
 async function refresh() {
   const providers = await fetchSsoProviders();
   ssoProviders.value = providers.providers;
@@ -305,8 +434,17 @@ onMounted(async () => {
   }
 });
 
-const ssoCopiedCode = ref<string | null>(null);
 const ssoPatternCopied = ref(false);
+
+/** The shared pattern split on its only variable part, so {provider} can be
+ * highlighted — it is the one thing a reader has to notice. */
+const ssoCallbackUrlParts = computed(() => {
+  const marker = "{provider}";
+  const url = ssoCallbackUrl.value;
+  const i = url.indexOf(marker);
+  if (i === -1) return null;
+  return { head: url.slice(0, i), tail: url.slice(i + marker.length) };
+});
 const dialogCallbackCopied = ref(false);
 
 async function copySsoUrl(text: string, key: string) {
@@ -324,11 +462,6 @@ async function copySsoUrl(text: string, key: string) {
     dialogCallbackCopied.value = true;
     window.setTimeout(() => {
       dialogCallbackCopied.value = false;
-    }, 2000);
-  } else {
-    ssoCopiedCode.value = key;
-    window.setTimeout(() => {
-      if (ssoCopiedCode.value === key) ssoCopiedCode.value = null;
     }, 2000);
   }
 }
@@ -363,121 +496,226 @@ async function copyText(text: string): Promise<boolean> {
     <PageHeader
       title="Providers"
       description="Upstream identity providers people sign in with: GitHub, Google, Feishu, WeChat Open Platform or any OIDC issuer. Admin only."
-    />
+    >
+      <template #actions>
+        <UiButton size="sm" @click="openSsoCreate">
+          <Plus class="h-3.5 w-3.5" />
+          New provider
+        </UiButton>
+      </template>
+    </PageHeader>
 
     <p v-if="error" class="field-error">{{ error }}</p>
     <div v-if="loading" class="py-12 text-center text-sm text-muted-foreground">Loading…</div>
 
     <template v-else>
-      <section class="surface-card p-6">
-        <div class="mb-4 flex items-center justify-between gap-3">
-          <div>
-            <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
-              <Link2 class="h-4 w-4 text-muted-foreground" />
-              Third-party sign-in
-            </h2>
-            <p class="mt-1 text-xs text-muted-foreground">
-              Let users register and sign in with GitHub, Google, Feishu, WeChat or any OIDC
-              issuer. Register the callback URL below with each provider.
-            </p>
-          </div>
-          <UiButton size="sm" @click="openSsoCreate">
-            <Plus class="h-3.5 w-3.5" />
-            New provider
+      <!-- Scope note: sign-in here, provisioning elsewhere. The two are easy to
+           conflate — a platform like Feishu appears in both stories. -->
+      <p class="text-[11px] text-muted-foreground">
+        This page is about <span class="font-medium text-foreground">sign-in</span> only:
+        letting an account authenticate through an upstream identity provider. Bringing people
+        <em>in</em> from a directory is configured under
+        <RouterLink
+          to="/directory-sync"
+          class="rounded-lg text-primary transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+        >Directory sync</RouterLink>.
+      </p>
+
+      <div v-if="ssoCallbackUrl" class="space-y-1.5 surface-inset px-3 py-2.5">
+        <div class="flex items-center gap-2">
+          <span class="shrink-0 text-[11px] font-medium text-muted-foreground">URL pattern</span>
+          <code class="truncate font-mono text-[11px]">
+            <template v-if="ssoCallbackUrlParts">
+              {{ ssoCallbackUrlParts.head }}<span class="rounded bg-muted px-1 font-semibold text-foreground">&#123;provider&#125;</span>{{ ssoCallbackUrlParts.tail }}
+            </template>
+            <template v-else>{{ ssoCallbackUrl }}</template>
+          </code>
+          <UiButton
+            type="button"
+            variant="ghost"
+            size="icon"
+            class="ml-auto shrink-0"
+            title="Copy pattern"
+            @click="copySsoUrl(ssoCallbackUrl, '__pattern__')"
+          >
+            <Check v-if="ssoPatternCopied" class="h-3.5 w-3.5 text-emerald-600" />
+            <Copy v-else class="h-3.5 w-3.5" />
           </UiButton>
         </div>
+        <p class="text-[11px] leading-relaxed text-muted-foreground">
+          All providers share one path — only
+          <code class="rounded-lg bg-muted px-1 font-semibold text-foreground">&#123;provider&#125;</code>
+          (the provider's code) changes. A provider's exact URL is in its edit
+          dialog.
+        </p>
+      </div>
 
-        <div v-if="ssoCallbackUrl" class="mb-4 space-y-1.5 surface-inset px-3 py-2.5">
-          <div class="flex items-center gap-2">
-            <span class="shrink-0 text-[11px] font-medium text-muted-foreground">URL pattern</span>
-            <code class="truncate font-mono text-[11px]">{{ ssoCallbackUrl }}</code>
-            <UiButton
-              type="button"
-              variant="ghost"
-              size="icon"
-              class="ml-auto shrink-0"
-              title="Copy pattern"
-              @click="copySsoUrl(ssoCallbackUrl, '__pattern__')"
+      <p v-if="ssoErr" class="field-error">{{ ssoErr }}</p>
+
+      <!-- One table, per the list-page standard: no card padding, one 20px
+           gutter across toolbar-less header/rows/footer. Check is the column
+           the config cannot answer. -->
+      <div class="surface-card">
+        <table class="w-full">
+          <thead>
+            <tr>
+              <th
+                class="w-[26%] border-b border-border/40 px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+              >
+                Provider
+              </th>
+              <th
+                class="w-[26%] border-b border-border/40 px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+              >
+                Check
+              </th>
+              <th
+                class="w-[22%] border-b border-border/40 px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+              >
+                Type
+              </th>
+              <th
+                class="w-[10%] border-b border-border/40 px-5 py-2.5 text-center text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+              >
+                Accounts
+              </th>
+              <th
+                class="w-[18%] border-b border-border/40 px-5 py-2.5 text-right text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+              >
+                <span class="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody v-if="pageItems.length">
+            <template v-for="p in pageItems" :key="p.code">
+            <tr class="border-b border-border/40 last:border-0 hover:bg-muted/40">
+              <td class="px-5 py-3">
+                <div class="flex items-center gap-2.5">
+                  <SsoProviderIcon :type="p.provider_type" class="h-[30px] w-[30px] shrink-0" />
+                  <div class="min-w-0">
+                    <p class="flex items-center gap-1.5 truncate text-[13px] font-medium">
+                      {{ p.display_name }}
+                      <span v-if="!p.enabled" class="chip chip-danger">Disabled</span>
+                    </p>
+                    <p class="truncate font-mono text-[10px] text-muted-foreground">{{ p.code }}</p>
+                  </div>
+                </div>
+              </td>
+              <td class="px-5 py-3">
+                <!-- Testing… occupies the column so a slow check never looks
+                     like a "not checked" answer. -->
+                <div v-if="testingCode === p.code" class="flex items-center gap-2.5">
+                  <span class="h-2.5 w-2.5 shrink-0 rounded-full bg-muted-foreground/40" />
+                  <div class="min-w-0">
+                    <p class="text-[13px] font-medium text-muted-foreground">Testing…</p>
+                  </div>
+                </div>
+                <div v-else class="flex items-center gap-2.5">
+                  <span
+                    v-if="reachability(p).dot === 'g'"
+                    class="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-600 ring-4 ring-emerald-600/15"
+                  />
+                  <span
+                    v-else-if="reachability(p).dot === 'r'"
+                    class="h-2.5 w-2.5 shrink-0 rounded-full bg-destructive ring-4 ring-destructive/15"
+                  />
+                  <span v-else class="h-2.5 w-2.5 shrink-0 rounded-full bg-muted-foreground/40" />
+                  <div class="min-w-0">
+                    <p
+                      v-if="reachability(p).dot === 'r' && p.check_error"
+                      class="w-fit cursor-pointer truncate text-[13px] font-medium text-destructive hover:underline"
+                      role="button"
+                      tabindex="0"
+                      :aria-expanded="expandedCheck === p.code"
+                      @click="toggleCheckDetail(p.code)"
+                      @keydown.enter.prevent="toggleCheckDetail(p.code)"
+                    >
+                      {{ reachability(p).label }}
+                      <span class="font-normal">
+                        {{ expandedCheck === p.code ? "· hide" : "· detail" }}
+                      </span>
+                    </p>
+                    <p
+                      v-else
+                      class="truncate text-[13px]"
+                      :class="
+                        reachability(p).dot === 'g' ? 'font-medium' : 'text-muted-foreground'
+                      "
+                    >
+                      {{ reachability(p).label }}
+                    </p>
+                    <p
+                      v-if="reachability(p).sub"
+                      class="truncate text-[11px]"
+                      :class="reachability(p).err ? 'text-destructive' : 'text-muted-foreground'"
+                    >
+                      {{ reachability(p).sub }}
+                    </p>
+                  </div>
+                </div>
+              </td>
+              <td class="px-5 py-3">
+                <p class="text-[12px] text-muted-foreground">{{ SSO_TYPE_LABELS[p.provider_type] }}</p>
+                <p
+                  v-if="p.provider_type === 'oidc' && p.issuer_url"
+                  class="mt-0.5 truncate font-mono text-[10px] text-muted-foreground/80"
+                  :title="p.issuer_url"
+                >
+                  {{ p.issuer_url }}
+                </p>
+              </td>
+              <td class="px-5 py-3 text-center tabular-nums text-muted-foreground">
+                {{ p.bindings }}
+              </td>
+              <td class="px-5 py-3">
+                <div class="flex items-center justify-end gap-2">
+                  <UiButton
+                    variant="ghost"
+                    size="sm"
+                    :disabled="testingCode === p.code || ssoBusyCode === p.code"
+                    @click="onTest(p)"
+                  >
+                    <RefreshCw
+                      class="h-3.5 w-3.5"
+                      :class="testingCode === p.code && 'animate-spin'"
+                    />
+                    Test
+                  </UiButton>
+                  <RowActionsMenu
+                    :items="providerActions(p)"
+                    :label="`Actions for ${p.display_name}`"
+                    @select="(key) => onProviderAction(p, key)"
+                  />
+                </div>
+              </td>
+            </tr>
+            <!-- A failed check expands under its row: the error names the
+                 call it made and carries the upstream's own words, and that
+                 belongs next to the row, not in a page-level banner. -->
+            <tr
+              v-if="expandedCheck === p.code && p.check_error"
+              class="border-b border-border/40 last:border-0"
             >
-              <Check v-if="ssoPatternCopied" class="h-3.5 w-3.5 text-emerald-600" />
-              <Copy v-else class="h-3.5 w-3.5" />
-            </UiButton>
-          </div>
-          <p class="text-[11px] leading-relaxed text-muted-foreground">
-            All providers use the same path:
-            <code class="rounded-lg bg-muted/40 px-1">/api/v1/auth/sso/&#123;code&#125;/callback</code>.
-            The dialog shows the exact URL for the provider being edited.
-          </p>
-        </div>
-
-        <p v-if="ssoErr" class="field-error mb-3">{{ ssoErr }}</p>
-
-        <div v-if="ssoProviders.length === 0" class="py-8 text-center text-sm text-muted-foreground">
+              <td colspan="5" class="px-5 py-3">
+                <div class="notice notice-danger break-words text-xs leading-relaxed">
+                  {{ p.check_error }}
+                </div>
+              </td>
+            </tr>
+            </template>
+          </tbody>
+        </table>
+        <div v-if="total === 0" class="px-5 py-12 text-center text-sm text-muted-foreground">
           No sign-in providers configured yet.
         </div>
-
-        <ul v-else class="divide-y divide-border/40">
-          <li
-            v-for="p in ssoProviders"
-            :key="p.code"
-            class="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <SsoProviderIcon :type="p.provider_type" class="h-5 w-5" />
-                <span class="text-sm font-medium">{{ p.display_name }}</span>
-                <span class="type-meta font-mono text-[10px]">{{ p.code }}</span>
-                <span
-                  v-if="!p.enabled"
-                  class="chip chip-danger"
-                >
-                  Disabled
-                </span>
-              </div>
-              <p class="type-meta mt-1 text-[11px]">
-                {{ SSO_TYPE_LABELS[p.provider_type] }} · {{ p.bindings }}
-                {{ p.bindings === 1 ? "linked account" : "linked accounts" }}
-                <template v-if="p.provider_type === 'oidc' && p.issuer_url">
-                  · {{ p.issuer_url }}
-                </template>
-              </p>
-              <div class="mt-1.5 flex items-center gap-1.5">
-                <code class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">{{
-                  p.callback_url
-                }}</code>
-                <UiButton
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  class="h-6 w-6 shrink-0"
-                  title="Copy callback URL"
-                  @click="copySsoUrl(p.callback_url, p.code)"
-                >
-                  <Check
-                    v-if="ssoCopiedCode === p.code"
-                    class="h-3 w-3 text-emerald-600"
-                  />
-                  <Copy v-else class="h-3 w-3" />
-                </UiButton>
-              </div>
-            </div>
-            <div class="flex shrink-0 items-center gap-2">
-              <UiButton variant="ghost" size="sm" :disabled="ssoBusyCode === p.code" @click="onSsoToggle(p)">
-                {{ p.enabled ? "Disable" : "Enable" }}
-              </UiButton>
-              <UiButton variant="ghost" size="sm" @click="openSsoEdit(p)">Edit</UiButton>
-              <UiButton
-                variant="ghost"
-                size="icon"
-                :disabled="ssoBusyCode === p.code"
-                @click="onSsoDelete(p)"
-              >
-                <Trash2 class="h-4 w-4 text-destructive" />
-              </UiButton>
-            </div>
-          </li>
-        </ul>
-      </section>
+        <TablePagination
+          v-model:page="page"
+          v-model:page-size="pageSize"
+          :total="total"
+          :page-count="pageCount"
+          :range-label="rangeLabel"
+        />
+      </div>
     </template>
 
     <!-- SSO provider create/edit modal -->
@@ -527,6 +765,8 @@ async function copyText(text: string): Promise<boolean> {
                     <option value="google">Google</option>
                     <option value="feishu">Feishu</option>
                     <option value="wechat">WeChat Open Platform</option>
+                    <option value="dingtalk">DingTalk</option>
+                    <option value="wecom">WeCom</option>
                     <option value="oidc">Generic OIDC</option>
                   </select>
                 </div>
@@ -553,9 +793,7 @@ async function copyText(text: string): Promise<boolean> {
                   required
                   @input="codeEdited = true"
                 />
-                <p class="type-meta mt-1 text-[11px]">
-                  {{ ssoEditing ? "The code is fixed once created — it is part of the callback URL." : "Suggested from the type; part of the provider's callback URL." }}
-                </p>
+                <p class="type-meta mt-1 text-[11px]">Part of the callback URL; fixed once created.</p>
               </div>
             </div>
 
@@ -610,8 +848,7 @@ async function copyText(text: string): Promise<boolean> {
                 </UiButton>
               </div>
               <p class="text-[11px] leading-relaxed text-muted-foreground">
-                Register this exact URL with the provider — it follows the code, so a renamed
-                code (new provider) changes it.
+                Register this exact URL with the provider's console.
               </p>
             </div>
 
@@ -635,7 +872,7 @@ async function copyText(text: string): Promise<boolean> {
                     size="sm"
                     class="shrink-0"
                     :disabled="discoveryLoading || !ssoForm.issuer_url.trim()"
-                    title="Fetch the discovery document now and show the endpoints it names"
+                    title="Fetch the discovery document now"
                     @click="onDiscoveryCheck"
                   >
                     <RefreshCw class="h-3.5 w-3.5" :class="discoveryLoading && 'animate-spin'" />
@@ -643,14 +880,14 @@ async function copyText(text: string): Promise<boolean> {
                   </UiButton>
                 </div>
                 <p class="type-meta mt-1 text-[11px]">
-                  Discovery is read from issuer + /.well-known/openid-configuration
+                  Read from issuer + /.well-known/openid-configuration
                 </p>
               </div>
               <div v-if="discoveryResult" class="space-y-1.5">
                 <p v-if="discoveryResult.ok" class="notice notice-success text-xs">
-                  Discovery answered: authorization and token endpoints read.
+                  Discovery answered.
                   <template v-if="discoveryResult.issuer_reported">
-                    The document reports issuer
+                    Issuer reported:
                     <code class="font-mono">{{ discoveryResult.issuer_reported }}</code>.
                   </template>
                 </p>
@@ -688,38 +925,33 @@ async function copyText(text: string): Promise<boolean> {
                   placeholder="corp.example"
                 />
                 <p class="type-meta mt-1 text-[11px]">
-                  Comma separated. Only these domains may sign in <em>through this provider</em>;
-                  subdomains are included. It narrows the global allowlist in Settings and can never
-                  widen it. Blank means this provider adds no restriction.
+                  Comma separated; subdomains included. Narrows the global allowlist in Settings —
+                  never widens it. Blank adds no restriction.
                 </p>
               </div>
-              <div class="grid grid-cols-2 gap-3">
-                <div>
-                  <label class="type-label mb-1.5 block" :for="`${iv}-sso-jit`">Auto-create accounts (JIT)</label>
-                  <select :id="`${iv}-sso-jit`" v-model="ssoForm.jit_mode" class="field-input">
-                    <option value="inherit">Follow global setting</option>
-                    <option value="on">Always (override global off)</option>
-                    <option value="off">Never (override global on)</option>
-                  </select>
-                  <p class="type-meta mt-1 text-[11px]">
-                    First sign-in with a trusted email creates a local member. “Never” keeps
-                    sign-in to linking existing accounts — typical for open platforms like
-                    GitHub, while a corporate Feishu/Google tenant is safe to auto-create.
-                  </p>
-                </div>
-                <div>
-                  <label class="type-label mb-1.5 block" :for="`${iv}-sso-email-trust`">Email trust</label>
-                  <select :id="`${iv}-sso-email-trust`" v-model="ssoForm.email_trust" class="field-input">
-                    <option value="inherit">Provider's own verified flag</option>
-                    <option value="any">Any returned email counts as verified</option>
-                    <option value="verified">Require the verified flag</option>
-                  </select>
-                  <p class="type-meta mt-1 text-[11px]">
-                    GitHub, Google and standard OIDC report a verified flag — keep the default.
-                    Feishu reports none: “any email” is only for a tenant you control. WeChat
-                    has no email API at all, so this setting never applies to it.
-                  </p>
-                </div>
+              <div>
+                <label class="type-label mb-1.5 block" :for="`${iv}-sso-jit`">Auto-create accounts (JIT)</label>
+                <select :id="`${iv}-sso-jit`" v-model="ssoForm.jit_mode" class="field-input">
+                  <option value="inherit">Follow global setting</option>
+                  <option value="on">Always (override global off)</option>
+                  <option value="off">Never (override global on)</option>
+                </select>
+                <p class="type-meta mt-1 text-[11px]">
+                  A first sign-in with a trusted email creates a local member. “Never” only
+                  links existing accounts.
+                </p>
+              </div>
+              <div>
+                <label class="type-label mb-1.5 block" :for="`${iv}-sso-email-trust`">Email trust</label>
+                <select :id="`${iv}-sso-email-trust`" v-model="ssoForm.email_trust" class="field-input">
+                  <option value="inherit">Provider's own verified flag</option>
+                  <option value="any">Any returned email counts as verified</option>
+                  <option value="verified">Require the verified flag</option>
+                </select>
+                <p class="type-meta mt-1 text-[11px]">
+                  Keep the default where the provider reports a verified flag (GitHub, Google,
+                  OIDC). Feishu reports none; WeChat has no email API.
+                </p>
               </div>
             </div>
 

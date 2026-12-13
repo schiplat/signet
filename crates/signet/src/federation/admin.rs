@@ -41,6 +41,10 @@ pub fn router() -> Router<AppState> {
             post(admin_set_enabled),
         )
         .route(
+            "/admin/sso/providers/{code}/test",
+            post(admin_test_provider),
+        )
+        .route(
             "/admin/settings/sso",
             get(get_sso_settings).patch(patch_sso_settings),
         )
@@ -156,6 +160,14 @@ struct AdminProvider {
     enabled: bool,
     /// Count of user bindings, for the admin list view.
     bindings: i64,
+    /// Last row-level reachability check (the list's Test button). Null until
+    /// the first check runs; `check_ok = false` carries the upstream's error.
+    #[sqlx(default)]
+    checked_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[sqlx(default)]
+    check_ok: Option<bool>,
+    #[sqlx(default)]
+    check_error: Option<String>,
     /// Concrete redirect URI to register with this provider, computed from
     /// the public base URL. Filled in after the query (see admin_list).
     #[sqlx(skip)]
@@ -180,6 +192,7 @@ async fn admin_list(
         SELECT p.code, p.provider_type, p.display_name, p.client_id, p.issuer_url,
                p.scopes, p.allowed_email_domains, p.jit_mode, p.email_trust, p.enabled,
                (SELECT COUNT(*) FROM user_identities ui WHERE ui.provider_code = p.code) AS bindings,
+               p.checked_at, p.check_ok, p.check_error,
                p.created_at, p.updated_at
         FROM upstream_providers p
         ORDER BY p.code
@@ -204,6 +217,9 @@ struct ProviderBody {
     client_secret: Option<String>,
     #[serde(default)]
     issuer_url: Option<String>,
+    /// WeCom only: the agent the scan login runs under. Required for wecom.
+    #[serde(default)]
+    agent_id: Option<String>,
     #[serde(default)]
     scopes: Option<String>,
     /// Domains this provider may admit, on top of the global allowlist. Absent
@@ -221,7 +237,9 @@ struct ProviderBody {
     enabled: Option<bool>,
 }
 
-const VALID_TYPES: &[&str] = &["github", "google", "feishu", "wechat", "oidc"];
+const VALID_TYPES: &[&str] = &[
+    "github", "google", "feishu", "wechat", "dingtalk", "wecom", "oidc",
+];
 const VALID_JIT_MODES: &[&str] = &["inherit", "on", "off"];
 const VALID_EMAIL_TRUST: &[&str] = &["inherit", "any", "verified"];
 
@@ -275,6 +293,16 @@ fn provider_domains(body: &ProviderBody) -> AppResult<Vec<String>> {
         .map_err(AppError::bad_request)
 }
 
+/// The agent id as stored: trimmed, empty means absent (the column is NULL,
+/// matching how issuer_url and the other optional fields are persisted).
+fn trim_agent_id(body: &ProviderBody) -> Option<String> {
+    body.agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 fn validate_body(body: &ProviderBody, allow_private: bool) -> AppResult<()> {
     let code_ok = !body.code.is_empty()
         && body
@@ -291,6 +319,18 @@ fn validate_body(body: &ProviderBody, allow_private: bool) -> AppResult<()> {
     }
     if body.provider_type == "oidc" && body.issuer_url.as_deref().unwrap_or("").is_empty() {
         return Err(AppError::bad_request("oidc providers require issuer_url"));
+    }
+    if body.provider_type == "wecom"
+        && body
+            .agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+    {
+        return Err(AppError::bad_request(
+            "wecom providers require agent_id (the scan login is agent-scoped)",
+        ));
     }
     // Reject non-http(s) or literal private/loopback hosts up front. Only the
     // URL shape is checked here (no DNS): internal IdPs are commonly reached by
@@ -390,6 +430,166 @@ async fn discovery_check(
     })))
 }
 
+/// The row-level reachability check behind the Providers list's **Test**
+/// button.
+///
+/// A provider row records configuration, not health: `enabled` says the admin
+/// wants it used and the binding count says people did — neither says the
+/// upstream answers today. This runs a real request the way a sign-in will:
+/// fixed-endpoint providers (GitHub/Google/Feishu/WeChat) get their authorize
+/// URL fetched through the adapter's own credential leg, and generic
+/// OIDC runs a live discovery fetch against the saved issuer — which also
+/// proves the issuer is configured.
+///
+/// Fixed types prove the row's secrets, not the vendor's uptime: each adapter
+/// runs the exact call a live sign-in makes first (the org/app/corp token
+/// fetch, GitHub's token-endpoint probe, Google's refresh-grant
+/// probe, WeChat's probe code), so a wrong id or secret fails here instead of
+/// at the first real sign-in.
+///
+/// The result is stored on the row (`checked_at` / `check_ok` / `check_error`)
+/// so the list shows the last real answer and its age across reloads.
+/// Failures come back as `{"ok": false, "error": …}` with a 200 — the same
+/// contract as the dialog's discovery check — and, like that check, the
+/// action is read-only diagnostics: nothing audited, nothing logged beyond
+/// the stored columns.
+/// Columns the credential check loads. The same shape the sign-in flow's
+/// `load_provider` selects, minus `enabled` — a row can be checked before it
+/// is switched on.
+type TestProviderRow = (
+    String,         // code
+    String,         // provider_type
+    String,         // display_name
+    String,         // client_id
+    String,         // client_secret_enc
+    Option<String>, // issuer_url
+    Option<String>, // scopes
+    String,         // jit_mode
+    String,         // email_trust
+    Option<String>, // agent_id (WeCom scan login)
+);
+
+async fn admin_test_provider(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> AppResult<Json<Value>> {
+    require_admin(&state, &headers).await?;
+    let row: Option<TestProviderRow> = sqlx::query_as(
+        "SELECT code, provider_type, display_name, client_id, client_secret_enc, \
+                issuer_url, scopes, jit_mode, email_trust, agent_id \
+         FROM upstream_providers WHERE code = $1",
+    )
+    .bind(&code)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((
+        code,
+        provider_type,
+        display_name,
+        client_id,
+        secret_enc,
+        issuer_url,
+        scopes,
+        jit_mode,
+        email_trust,
+        agent_id,
+    )) = row
+    else {
+        return Err(AppError::not_found("provider not found"));
+    };
+    let client_secret = state
+        .encryptor
+        .decrypt(&secret_enc)
+        .ok_or_else(|| AppError::unavailable("provider secret could not be decrypted"))?;
+    let cfg = crate::federation::provider::ProviderConfig {
+        code: code.clone(),
+        provider_type: provider_type.clone(),
+        display_name,
+        client_id,
+        client_secret,
+        issuer_url,
+        agent_id,
+        scopes,
+        jit_mode,
+        email_trust,
+        outbound_allow_private: state.config.outbound_allow_private,
+    };
+
+    // Fixed types run the adapter's own credential leg — the same call the
+    // live sign-in makes first — so the check validates the row's secrets,
+    // not merely that a vendor host is up. OIDC keeps the discovery fetch.
+    let outcome: Result<String, String> = match provider_type.as_str() {
+        "oidc" => {
+            let issuer = cfg
+                .issuer_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match issuer {
+                None => Err("no issuer configured — set the issuer URL, then run the check".into()),
+                Some(iss) => {
+                    match crate::federation::providers::fetch_discovery_doc(
+                        iss,
+                        state.config.outbound_allow_private,
+                    )
+                    .await
+                    {
+                        Ok(doc) => {
+                            let auth = doc
+                                .get("authorization_endpoint")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("not named");
+                            Ok(format!("discovery answered; authorization endpoint {auth}"))
+                        }
+                        Err(e) => Err(e
+                            .to_string()
+                            .lines()
+                            .next()
+                            .unwrap_or("discovery fetch failed")
+                            .to_string()),
+                    }
+                }
+            }
+        }
+        t => match crate::federation::providers::adapter_for(t) {
+            None => Err(format!("unknown provider type `{t}`")),
+            Some(adapter) => {
+                // The vendor endpoints are public; the only row-controlled URL
+                // is an issuer_url override (a test seam the API also
+                // accepts). Admin checks honor the same private-address policy
+                // as every other admin-initiated outbound: re-validate the
+                // origin that is about to be hit.
+                if let Some(base) = cfg
+                    .issuer_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    crate::outbound::validate_shape(base, state.config.outbound_allow_private)?;
+                }
+                adapter.verify_credentials(&cfg).await
+            }
+        },
+    };
+
+    let ok = outcome.is_ok();
+    sqlx::query(
+        "UPDATE upstream_providers SET checked_at = NOW(), check_ok = $1, check_error = $2 \
+         WHERE code = $3",
+    )
+    .bind(ok)
+    .bind(outcome.as_ref().err())
+    .bind(&code)
+    .execute(&state.pool)
+    .await?;
+
+    Ok(Json(match outcome {
+        Ok(detail) => json!({ "ok": true, "detail": detail }),
+        Err(error) => json!({ "ok": false, "error": error }),
+    }))
+}
+
 async fn admin_create(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -428,8 +628,8 @@ async fn admin_create(
         r#"
         INSERT INTO upstream_providers
             (code, provider_type, display_name, client_id, client_secret_enc,
-             issuer_url, scopes, allowed_email_domains, jit_mode, email_trust, enabled)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             issuer_url, scopes, allowed_email_domains, jit_mode, email_trust, enabled, agent_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         "#,
     )
     .bind(&body.code)
@@ -448,6 +648,7 @@ async fn admin_create(
     .bind(&jit_mode)
     .bind(&email_trust)
     .bind(body.enabled.unwrap_or(true))
+    .bind(trim_agent_id(&body))
     .execute(&state.pool)
     .await
     .map_err(|e| db_conflict(e, &body.code))?;
@@ -517,7 +718,7 @@ async fn admin_update(
                 provider_type = $2, display_name = $3, client_id = $4,
                 client_secret_enc = $5, issuer_url = $6, scopes = $7,
                 allowed_email_domains = $8, jit_mode = $9, email_trust = $10,
-                enabled = $11, updated_at = NOW()
+                enabled = $11, agent_id = $12, updated_at = NOW()
             WHERE code = $1
             "#,
         )
@@ -537,6 +738,7 @@ async fn admin_update(
         .bind(&jit_mode)
         .bind(&email_trust)
         .bind(body.enabled.unwrap_or(true))
+        .bind(trim_agent_id(&body))
         .execute(&state.pool)
         .await
     } else {

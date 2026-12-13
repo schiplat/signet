@@ -175,7 +175,7 @@ async fn drain_due(state: &AppState) -> Result<()> {
         let result = match row.kind.as_str() {
             "webhook" => match (row.webhook_id, row.event_id, row.payload) {
                 (Some(webhook_id), Some(event_id), Some(payload)) => {
-                    deliver_webhook(state, webhook_id, event_id, &payload).await
+                    deliver_webhook(state, webhook_id, event_id, row.attempts, &payload).await
                 }
                 _ => Err(anyhow!("outbox row {} is missing webhook fields", row.id)),
             },
@@ -240,6 +240,7 @@ async fn deliver_webhook(
     state: &AppState,
     webhook_id: Uuid,
     event_id: Uuid,
+    attempt: i32,
     payload: &Value,
 ) -> Result<()> {
     let wh: Option<(Uuid, String, Option<String>, String)> =
@@ -258,5 +259,5 @@ async fn deliver_webhook(
         secret_enc,
         kind,
     };
-    crate::webhooks::attempt_delivery(state, &wh, event_id, payload).await
+    crate::webhooks::attempt_delivery(state, &wh, event_id, attempt, payload).await
 }

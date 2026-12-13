@@ -127,18 +127,48 @@ curl -s -b /tmp/signet_cookies.txt -X POST "$ISSUER/api/v1/admin/webhooks" \
   -H 'Content-Type: application/json' \
   -d '{"url":"https://open.feishu.cn/open-apis/bot/v2/hook/xxx","kind":"feishu","secret":"<feishu-signing-secret>"}'
 
+# Edit in place: rotate the URL, switch kind, replace or clear the secret,
+# enable/disable, and replace the subscription. Every field is optional;
+# omitted fields keep their stored value.
+curl -s -b /tmp/signet_cookies.txt -X PATCH "$ISSUER/api/v1/admin/webhooks/{id}" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://hooks.example.com/audit-v2","kind":"generic","secret":"new-hmac-secret","enabled":true,"events":["auth.login_failed","user.disable"]}'
+
+# Remove the signing secret (deliveries go unsigned)
+curl -s -b /tmp/signet_cookies.txt -X PATCH "$ISSUER/api/v1/admin/webhooks/{id}" \
+  -H 'Content-Type: application/json' \
+  -d '{"clear_secret":true}'
+
 # Delete
 curl -s -b /tmp/signet_cookies.txt -X DELETE "$ISSUER/api/v1/admin/webhooks/{id}"
 
-# The most recent 50 delivery results
-curl -s -b /tmp/signet_cookies.txt "$ISSUER/api/v1/admin/webhooks/{id}/deliveries"
+# The delivery history, paged: limit defaults to 20, caps at 100; an
+# out-of-range offset falls back to the last page
+curl -s -b /tmp/signet_cookies.txt \
+  "$ISSUER/api/v1/admin/webhooks/{id}/deliveries?limit=20&offset=0"
 ```
 
 Create body: `{ "url": string, "secret"?: string, "kind"?: "generic" | "feishu" }`
 (`kind` defaults to `generic`; without `secret` nothing is signed).
 
-> The dashboard's **Integrations** page offers the same capabilities with a UI
-> (Feishu preset and delivery status included) — prefer it for daily use.
+Patch body: `{ "url"?, "kind"?, "secret"?, "clear_secret"?, "enabled"?, "events"? }` —
+every field is optional and omitted fields keep their stored value;
+`clear_secret: true` removes the signing secret, and empty/absent `events`
+subscribes to every event. A rotated URL re-runs the outbound guard
+(http(s), publicly routable), so an edit cannot silently point a webhook at
+the deployment's own network.
+
+Delivery history answers
+`{ items: [...], total, limit, offset }`. Each item carries the joined audit
+`action` / `actor_email` (null once the audit row has been pruned), the
+`attempt` number within the outbox retries, `duration_ms`, the transport
+`error`, and `response_body` — the receiver's own non-2xx body, truncated to
+512 bytes and never stored for a success.
+
+> The dashboard's **Webhooks** page offers the same capabilities with a UI
+> (edit dialog with URL/kind/secret rotation, the enabled switch, the
+> subscription list, and the paged delivery-history dialog) — prefer it for
+> daily use.
 
 ### 2.2 Event payload
 
@@ -226,11 +256,22 @@ Feishu validates that `timestamp` is within ±3600 seconds of the request; see t
 
 ### 2.5 Delivery reliability
 
-- Delivery is **asynchronous and best-effort**: a failure is logged and recorded in
-  `webhook_deliveries`; there is no retry and the audit write is never blocked.
-- Each attempt times out after 10 seconds; an HTTP 2xx is stored as
-  `success=true`.
-- Every webhook is delivered concurrently and independently.
+- Delivery is **asynchronous and durable**: the audit write enqueues one outbox
+  row per subscribing webhook and returns immediately, so a receiver or relay
+  problem never blocks the operation being audited.
+- A background worker delivers with backoff — `1m → 5m → 30m → 30m → 30m`, five
+  attempts; after the fifth failure the row is dropped with its last error. A
+  restart therefore does not lose queued deliveries, which the old
+  fire-and-forget dispatch did.
+- Each HTTP attempt times out after 10 seconds; an HTTP 2xx is stored as
+  `success=true` in `webhook_deliveries`, and every failure is recorded there
+  with its error.
+- A pass runs every 10 seconds, drains up to 200 due rows, and delivers them
+  sequentially: a backlog spreads over passes instead of one slow receiver
+  pinning the others.
+
+A subscription (`events`) narrows *which* audit actions are delivered; an empty
+list means every event. One event fans out to every matching enabled webhook.
 
 ---
 
@@ -370,7 +411,7 @@ curl -s -X PATCH "$ISSUER/scim/v2/Groups/grp-001" -H "$AUTH" -H "$JSON" \
 | SCIM returns `401 invalid SCIM bearer token` | The `Authorization: Bearer` value does not match the configured token (or it was rotated/revoked) |
 | SCIM user creation returns `400 userName already exists` | The `users_email_key` unique constraint fired |
 
-## 4. Service-to-service calls (client credentials)
+## 5. Service-to-service calls (client credentials)
 
 A backend service that calls another backend service can authenticate as
 **itself** (no user in the loop) with the client-credentials grant. Register

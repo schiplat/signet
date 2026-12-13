@@ -821,13 +821,38 @@ export type AlertSettings = {
   alerts: AlertSwitch[];
 };
 
+/** One attribute of a live LDAP entry, spelled the way the directory spells it. */
+export type ProbeRawAttribute = {
+  name: string;
+  values: string[];
+  /** True when the values are binary (AD `objectGUID`), rendered as GUID/base64. */
+  binary: boolean;
+};
+
+/**
+ * The raw form of a live entry: LDAP carries the DN plus every attribute;
+ * `http_json` carries the entry object exactly as it appeared under
+ * `users_path` (arbitrary shape).
+ */
+export type ProbeRaw =
+  | { dn: string; attributes: ProbeRawAttribute[] }
+  | Record<string, unknown>;
+
 /** One normalized entry fetched live from a configured directory source. */
 export async function probeDirectorySource(code: string) {
   const res = await fetch(`/api/v1/admin/directory/sources/${encodeURIComponent(code)}/probe`, {
     method: "POST",
     credentials: "include",
   });
-  return parseJson<{ source: string; found: boolean; entry: Record<string, unknown> | null }>(res);
+  return parseJson<{
+    source: string;
+    /** The normalized entry exists (what a run would write). */
+    found: boolean;
+    /** The directory returned an entry at all, mapped or not. */
+    fetched: boolean;
+    entry: Record<string, unknown> | null;
+    raw: ProbeRaw | null;
+  }>(res);
 }
 
 /** Device-flow verification: what the code is asking for. */
@@ -1794,15 +1819,36 @@ export type Webhook = {
   kind: WebhookKind;
   enabled: boolean;
   secret_set: boolean;
+  /** Subscribed audit actions; empty = every event. */
+  events: string[];
 };
 
 export type WebhookDelivery = {
   id: string;
   event_id: string;
+  /** The audit action behind `event_id`; null when the audit row is gone. */
+  action: string | null;
+  actor_email: string | null;
+  /** Which outbox attempt this row is (1-based); retries of one event increment it. */
+  attempt: number;
   status_code: number | null;
   success: boolean;
+  /** Transport-layer error (DNS, timeout, outbound policy refusal). */
   error: string | null;
+  /** The receiver's own non-2xx body, truncated; null on success. */
+  response_body: string | null;
+  duration_ms: number | null;
   created_at: string;
+};
+
+/** One page of a webhook's delivery history. */
+export type WebhookDeliveryPage = {
+  items: WebhookDelivery[];
+  total: number;
+  /** The page width used (clamped by the server); step by this, not `items.length`. */
+  limit: number;
+  /** The offset used; a stale value falls back to the last page. */
+  offset: number;
 };
 
 export async function listWebhooks() {
@@ -1814,9 +1860,30 @@ export async function createWebhook(body: {
   url: string;
   secret?: string;
   kind?: WebhookKind;
+  events?: string[];
 }) {
   const res = await fetch("/api/v1/admin/webhooks", {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(body),
+  });
+  return parseJson<Webhook>(res);
+}
+
+export async function patchWebhook(
+  id: string,
+  body: {
+    url?: string;
+    kind?: WebhookKind;
+    secret?: string;
+    clear_secret?: boolean;
+    enabled?: boolean;
+    events?: string[];
+  },
+) {
+  const res = await fetch(`/api/v1/admin/webhooks/${id}`, {
+    method: "PATCH",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
     body: JSON.stringify(body),
@@ -1832,11 +1899,16 @@ export async function deleteWebhook(id: string) {
   return parseJson<{ ok: boolean }>(res);
 }
 
-export async function listWebhookDeliveries(id: string) {
-  const res = await fetch(`/api/v1/admin/webhooks/${id}/deliveries`, {
-    credentials: "include",
+export async function listWebhookDeliveries(id: string, limit: number, offset: number) {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
   });
-  return parseJson<WebhookDelivery[]>(res);
+  const res = await fetch(
+    `/api/v1/admin/webhooks/${encodeURIComponent(id)}/deliveries?${params}`,
+    { credentials: "include" },
+  );
+  return parseJson<WebhookDeliveryPage>(res);
 }
 
 // --- Integrations ---
@@ -1884,6 +1956,8 @@ export type SsoProvider = {
   display_name: string;
   client_id: string;
   issuer_url: string | null;
+  /** WeCom only: the agent the scan login runs under. */
+  agent_id: string | null;
   scopes: string | null;
   /**
    * Domains this provider may admit, on top of the global allowlist.
@@ -1896,11 +1970,33 @@ export type SsoProvider = {
   email_trust: "inherit" | "any" | "verified";
   enabled: boolean;
   bindings: number;
+  /** Last row-level reachability check (the list's Test button); null until the first check. */
+  checked_at: string | null;
+  check_ok: boolean | null;
+  check_error: string | null;
   /** Concrete redirect URI to register with this provider (server-computed). */
   callback_url: string;
   created_at: string;
   updated_at: string;
 };
+
+/** One reachability check of a saved provider: inline result, 200 either way. */
+export type SsoTestResult =
+  | { ok: true; detail: string }
+  | { ok: false; error: string };
+
+/**
+ * Runs the reachability check for one saved provider and persists it:
+ * fixed-endpoint types get their authorize URL fetched, generic OIDC runs a
+ * live discovery fetch against the saved issuer. Credentials are not verified.
+ */
+export async function testSsoProvider(code: string) {
+  const res = await fetch(`/api/v1/admin/sso/providers/${encodeURIComponent(code)}/test`, {
+    method: "POST",
+    credentials: "include",
+  });
+  return parseJson<SsoTestResult>(res);
+}
 
 export type SsoProviderBody = {
   code: string;
@@ -2131,7 +2227,19 @@ export async function forceUnlinkIdentity(userId: string, providerCode: string) 
 
 // --- Directory sync (LDAP pull) ---
 
-export type DirectorySourceKind = "ldap" | "scim" | "http_json";
+export type DirectorySourceKind = "ldap" | "scim" | "http_json" | "dingtalk" | "wecom" | "feishu";
+
+/**
+ * Typed `config` for the org-platform kinds (DingTalk / WeCom / Feishu): the
+ * app identity and the email fallback domain. The app secret rides in
+ * `credential`, never in `config`.
+ */
+export type OrgSourceConfig = {
+  /** Feishu app_id / DingTalk app_key / WeCom corp_id. */
+  app_id: string;
+  /** Members without a real address anchor at {user-id}@{email_domain}. */
+  email_domain: string;
+};
 
 /** Typed `config` for a `kind = "ldap"` source (mirrors `LdapConfig`). */
 export type LdapSourceConfig = {
@@ -2207,7 +2315,7 @@ export type DirectorySource = {
   enabled: boolean;
   /** Lower wins when two sources manage the same user. */
   priority: number;
-  config: LdapSourceConfig | HttpJsonSourceConfig;
+  config: LdapSourceConfig | HttpJsonSourceConfig | OrgSourceConfig;
   /** Whether a credential is stored — the value itself is never returned. */
   credential_set: boolean;
   ca_cert_set: boolean;
@@ -2216,6 +2324,12 @@ export type DirectorySource = {
   interval_minutes: number | null;
   created_at: string;
   updated_at: string;
+  /** The most recent run's status; null when the source has never run. */
+  last_status: string | null;
+  /** When that run started, or finished if it has. */
+  last_finished_at: string | null;
+  /** That run's error, when it failed. */
+  last_error: string | null;
 };
 
 export type DirectoryRun = {
@@ -2243,7 +2357,7 @@ export type DirectorySourceBody = {
   kind: DirectorySourceKind;
   enabled: boolean;
   priority: number;
-  config: LdapSourceConfig | HttpJsonSourceConfig;
+  config: LdapSourceConfig | HttpJsonSourceConfig | OrgSourceConfig;
   /**
    * Tri-state on update: omit to keep the stored credential, send "" to clear
    * it, send a value to replace it. The stored secret is never sent to the
@@ -2258,6 +2372,32 @@ export type DirectorySourceBody = {
 export async function listDirectorySources() {
   const res = await fetch("/api/v1/admin/directory/sources", { credentials: "include" });
   return parseJson<DirectorySource[]>(res);
+}
+
+export type TestConnectionResult =
+  | { ok: true; matched: boolean }
+  | { ok: false; error: string };
+
+/**
+ * Tests a source configuration **before it is saved**, exactly as typed.
+ *
+ * Mirrors the Providers dialog's discovery check: every failure is a structured
+ * `{ok: false, error}` with a 200, so the form can put the reason next to the
+ * fields it came from. `credential` rides in the body and is never stored.
+ */
+export async function testDirectoryConnection(body: {
+  kind: DirectorySourceKind;
+  config: Record<string, unknown>;
+  credential?: string;
+  ca_cert_pem?: string;
+}): Promise<TestConnectionResult> {
+  const res = await fetch("/api/v1/admin/directory/sources/test", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(body),
+  });
+  return parseJson<TestConnectionResult>(res);
 }
 
 export async function createDirectorySource(body: DirectorySourceBody) {

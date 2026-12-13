@@ -113,16 +113,32 @@ curl -s -b /tmp/signet_cookies.txt -X POST "$ISSUER/api/v1/admin/webhooks" \
   -H 'Content-Type: application/json' \
   -d '{"url":"https://open.feishu.cn/open-apis/bot/v2/hook/xxx","kind":"feishu","secret":"飞书加签secret"}'
 
+# 就地编辑：轮换 URL、切换类型、替换或清除密钥、启停、替换订阅。
+# 每个字段均可选，省略的字段保持原值。
+curl -s -b /tmp/signet_cookies.txt -X PATCH "$ISSUER/api/v1/admin/webhooks/{id}" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://hooks.example.com/audit-v2","kind":"generic","secret":"新的hmac-secret","enabled":true,"events":["auth.login_failed","user.disable"]}'
+
+# 移除签名密钥（此后投递不签名）
+curl -s -b /tmp/signet_cookies.txt -X PATCH "$ISSUER/api/v1/admin/webhooks/{id}" \
+  -H 'Content-Type: application/json' \
+  -d '{"clear_secret":true}'
+
 # 删除
 curl -s -b /tmp/signet_cookies.txt -X DELETE "$ISSUER/api/v1/admin/webhooks/{id}"
 
-# 最近 50 条投递结果
-curl -s -b /tmp/signet_cookies.txt "$ISSUER/api/v1/admin/webhooks/{id}/deliveries"
+# 投递历史（分页）：limit 默认 20、上限 100；offset 越界回落到最后一页
+curl -s -b /tmp/signet_cookies.txt \
+  "$ISSUER/api/v1/admin/webhooks/{id}/deliveries?limit=20&offset=0"
 ```
 
 创建请求体：`{ "url": string, "secret"?: string, "kind"?: "generic" | "feishu" }`（`kind` 缺省 `generic`；`secret` 缺省不签名/不加签）。
 
-> 管理台「**Integrations**」页提供同样能力的图形界面（含飞书预设与投递状态），推荐日常用 UI。
+编辑请求体：`{ "url"?, "kind"?, "secret"?, "clear_secret"?, "enabled"?, "events"? }` —— 每个字段均可选，省略的字段保持原值；`clear_secret: true` 移除签名密钥；`events` 空/缺省 = 订阅全部事件。轮换后的 URL 会重新过出站守卫（http(s)、公网可达），编辑无法把 webhook 悄悄指回部署自身网络。
+
+投递历史的响应为 `{ items: [...], total, limit, offset }`。每条记录带 join 出来的审计 `action` / `actor_email`（审计行已被清理时为 null）、该事件 outbox 重试中的 `attempt` 序号、`duration_ms`、传输层 `error`，以及 `response_body`——接收端自己返回的非 2xx 响应体，截断到 512 字节，成功时不保存。
+
+> 管理台「**Webhooks**」页提供同样能力的图形界面（编辑弹框可轮换 URL/kind/密钥、启停、改订阅，以及分页的投递历史弹框），推荐日常用 UI。
 
 ### 2.2 事件负载（payload）
 
@@ -202,9 +218,12 @@ sign = Base64( HMAC-SHA256( key = timestamp + "\n" + secret, msg = "" ) )
 
 ### 2.5 投递可靠性
 
-- 投递**异步、尽力而为**；失败只记日志 + 写 `webhook_deliveries`，不重试、不阻塞审计写入。
-- 单次超时 10 秒；HTTP 2xx 记为 `success=true`。
-- 每个 webhook 单独并发投递，互不影响。
+- 投递**异步且持久**：审计写入为每个匹配的 webhook 入队一行 outbox 后立即返回，接收端或中继故障绝不阻塞被审计的操作。
+- 后台 worker 按退避投递——`1m → 5m → 30m → 30m → 30m`，共 5 次；第 5 次失败后连同最后的错误一并丢弃。因此重启不会丢失已入队的投递（旧的 fire-and-forget 会）。
+- 单次 HTTP 超时 10 秒；HTTP 2xx 在 `webhook_deliveries` 中记为 `success=true`，每次失败也连同错误记录在案。
+- 每 10 秒跑一轮，每轮最多取 200 行到期记录并**串行**投递：积压分摊到多轮，而不是一个慢接收端长期拖住其他 webhook。
+
+订阅（`events`）决定投递**哪些**审计动作；空列表表示全部事件。一条事件会扇出到所有匹配的已启用 webhook。
 
 ---
 
@@ -321,7 +340,7 @@ curl -s -X PATCH "$ISSUER/scim/v2/Groups/grp-001" -H "$AUTH" -H "$JSON" \
 | SCIM `401 invalid SCIM bearer token` | `Authorization: Bearer` 值与已配置 token 不一致（或 token 已轮换/吊销） |
 | SCIM 建用户 `400 userName already exists` | `users_email_key` 唯一约束命中 |
 
-## 4. 服务间调用（client_credentials）
+## 5. 服务间调用（client_credentials）
 
 后端服务 A 调用服务 B 时，可以以**自身**身份（无用户参与）走 client_credentials
 授权模式。先把调用方注册为 OAuth 客户端并勾选 `client_credentials` grant

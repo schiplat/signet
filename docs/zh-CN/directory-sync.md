@@ -44,6 +44,24 @@
 | D5 | 目录用户编辑权 | **完全只读**：admin 不可改邮箱/姓名/组；仅可改本地 MFA、`role`、直接禁用 | 需要托管语义与属性归属矩阵 |
 | D6 | LDAP 不可用时 | **fail closed** | 登录失败，无本地密码兜底 |
 
+### 2.1 为什么同步是单向的（不做写回）
+
+Casdoor 式同步器提供双向同步：本地改动写回源表，用一对 per-user 哈希判断
+"自上次运行谁改了"，冲突时由另一侧覆盖。Signet 有意不做，原因即 D5：
+
+- **归属优先于仲裁。** 托管字段只有一个写者——目录。管理员在 Signet 里改
+  目录用户的邮箱会被拒（`409 managed_write_blocked`），而不是进入一场变更
+  竞速、由下一次同步静默覆盖某一边。改法只有一个：去目录里改。
+- **冲突路径是显式的。** 当两个来源确实认领了同一个人，Signet 把它送进冲突
+  页（link / separate / ignore）并审计决策，而不是按哈希顺序挑赢家。
+- **少一个会出错的反向连接器。** 写回意味着每个 connector 还要对上游说
+  UPDATE——LDAP 的写路径（ACL、各服务器的 schema 规则）或对 HR 表的裸
+  SQL。这会把一个只需读取的东西的失败面翻倍。
+
+实际代价是一条操作员早已知道的规则：**要改同步过来的属性，去目录里改。**
+Signet 自己拥有的档案字段（phone、MFA、role、本地禁用）照常可编辑，因为
+同步从不碰它们（§5）。
+
 ---
 
 ## 3. 数据源与接入模式
@@ -52,6 +70,9 @@
 |---|---|---|---|---|
 | **LDAP** | pull | Signet → 目录 | CLI / 定时 | LDAPS + 服务账号搜索；bind 直通用于登录 |
 | **通用 HTTP JSON** | pull | Signet → 上游 | CLI / 定时 | 最灵活，需 SSRF 防护 |
+| **钉钉** | pull | Signet → 组织平台 | CLI / 定时 | 经通讯录 API 读取（app_key + secret，见 §13.2） |
+| **企业微信** | pull | Signet → 组织平台 | CLI / 定时 | 经通讯录 API 读取（corp_id + secret，见 §13.2） |
+| **飞书** | pull | Signet → 组织平台 | CLI / 定时 | 经通讯录 API 读取（app_id + secret，见 §13.2） |
 | **SCIM** | push | 上游 → Signet | 上游驱动 | 即现有 `/scim/v2`，需加固（见 §14） |
 
 > ⚠️ **LDAP 没有 push 语义**。文档与需求描述必须写成「三类数据源 × 两种接入模式（pull / push）」，避免产生"LDAP 也应支持推送"的误解。
@@ -211,7 +232,7 @@ status = CASE WHEN local_disabled OR directory_disabled OR scim_disabled
 
 被拒时返回 `403`；文案与**所有权字段清单**都是 `Authority` 上的纯函数/常量（`write_error(field)` / `delete_error()` / `managed_fields()`，见 §5.1），测试 `tests/directory_policy.rs` 把它们与上表钉在一起。
 
-`Authority::managed_fields()` 有一个刻意的差异：目录拥有 `directory_groups`，**SCIM 不拥有**。SCIM 的组仍写 `users.groups` 这个本地列，若在此声明所有权，本地改组就会撞上一个 SCIM 会覆盖的值。把 SCIM 组迁到 `directory_groups` 是独立工作（§6.5、§14）。
+`Authority::managed_fields()` 有一个刻意的差异：目录拥有 `directory_groups`，**SCIM 不拥有**。SCIM 的推送同样写 `users.directory_groups`（见 §14），这正是管理员能在 Dashboard 树里编辑 SCIM 组成员关系的原因：两个写入者共享一列，互不覆盖，claim 取并集。
 
 | 入口 | 行为 |
 |---|---|
@@ -386,7 +407,7 @@ UPDATE users SET directory_groups = signet_group_ids($2, 'directory') WHERE id =
 - 仅同步**直接成员**，不做嵌套组展开；
 - LDAP 侧按 `member`（OpenLDAP 组对象）或 `memberOf`（AD 反查）解析，具体取法在源配置里选择；
 - SCIM 的组在 `scim_groups` 中标记 `source='scim'`，`/scim/v2/Groups` 只看见自己的组；目录组与本地组不会出现在 IdP 的列表里。
-- 目录组会出现在 Dashboard → **Groups** 的树里（带 Directory 徽章），管理员可以移动到部门下；名称、成员与存在性仍由同步源决定。
+- 目录组会出现在 Dashboard → **Groups** 的树里（带 Directory 徽章），管理员可以移动到部门下；名称与存在性仍由同步源决定，但成员关系可编辑——编辑落在 `users.directory_groups` 列，下一次同步会保留它。
 
 同步会全量替换 `users.directory_groups`（`update_user` 里 `$5 IS NULL` 时保留原值，因此 `sync_groups` 关闭的源不会清空已有值；非空时经 `signet_group_ids($5,'directory')` 写 id）；同步成功且开启 `sync_groups` 时，无成员且无子节点的 `source='directory'` 组置墓碑（上游已删除的组不残留）；OIDC 的 `groups` claim 由 `models::effective_groups` 计算两列并集（去重 + 排序，保证同一用户每次拿到的 claim 一致）。测试 `tests/oidc_groups_claim.rs`。
 
@@ -678,11 +699,23 @@ RUST_LOG=off signet sync sources --json | jq -r '.[].code'
 GET  /api/v1/admin/directory/sources                        # 列表
 POST /api/v1/admin/directory/sources                        # 新建（凭据加密入库）
 PUT  /api/v1/admin/directory/sources/{code}                 # 更新
+POST /api/v1/admin/directory/sources/test                   # 测试未保存的配置（表单按钮）
 POST /api/v1/admin/directory/sources/{code}/enabled         # 启停
 POST /api/v1/admin/directory/sources/{code}/sync            # 手动触发（异步，返回 run id）
 GET  /api/v1/admin/directory/sources/{code}/runs            # 运行历史
 GET  /api/v1/admin/directory/sources/{code}/runs/{id}       # 单次详情
 ```
+
+源**列表**在行上直接回答"这个源健康吗"：每一项都带最近一次运行的
+`last_status`、`last_finished_at`、`last_error`（从未运行过则为 null）。错误
+仍然只存在 `directory_sync_runs` 里——视图是读它，不是复制它。
+
+`POST …/test` 接收 `{ kind, config, credential?, ca_cert_pem? }`——**表单里
+尚未保存的原值**——返回 `{"ok": true, "matched": bool}`；一切失败都以 200 返回
+`{"ok": false, "error": …}`（与 discovery-check 同一约定），弹窗可以把原因摆在
+出错字段旁边。`matched` 表示 user filter 是否解析出了条目（"连得上但一个人都
+找不到"是另一类配置错误）。不落库、不审计（配置在真正保存时才审计）；出站
+守卫与保存时完全一致。
 
 权限：全部 `require_admin_role`（凭据属敏感配置）。
 
@@ -725,9 +758,7 @@ SCIM push 侧（§14）另有一组，粒度是**每个请求一条**，而不�
 
 > **幂等推送不记账**。合规客户端每次轮询都会重发整个资源，若"有请求就记一条"，运维要找的那几个时间戳会被 IdP 的轮询周期淹没；同样地，一个反复重发 `active: false` 的客户端并没有做出新决定。所以 `update` 只在 `changed` 非空时记，enable/disable 只在**跃迁**时记 —— 与上面 `directory.user.enabled` 的判据是同一个道理。
 
-> ⚠️ **必须处理 webhook 扇出**：`audit.rs:107` 对**每条**审计事件无条件调用 `webhooks::dispatch`，且**不重试**。一次 10 万用户的全量同步若逐条审计，会产生 10 万条审计 + 10 万次 webhook 投递。因此：
-> - `updated` 只汇总不逐条；
-> - 为同步事件增加扇出抑制（如 `directory_sources.config.webhook_events = "summary"`），或按 run 聚合为单条 `directory.sync.finished` 推送。
+> **逐条同步事件的 webhook 扇出已被抑制。** `directory::is_summary_only_action` 让 `directory.user.created` / `.updated` / `.disabled` 不参与扇出：否则一次 10 万用户的同步会产生 10 万次投递。审计行仍逐条写入——那是合规记录，刻意不受影响——而真正投递的是携带同样汇总数的 `directory.sync.finished`。其他动作（来源配置、同步启动/失败、冲突）照常扇出。
 
 ### 11.2 指标
 
@@ -847,20 +878,50 @@ Dashboard：新建数据源时可选 kind（创建后不可改，与 API 一致�
 
 ### 13.1.4 `POST /admin/directory/sources/{code}/probe`（admin-only，实时）
 
-通过同步所用的同一连接器（LDAP 搜索或带存储凭据的 HTTP JSON，`limit 1`）抓取
-**一条**真实条目，返回规范化后的字段——`{ external_id, external_dn, email,
-username, display_name, department, groups }`——即一次运行实际会读到的内容。
-映射页的 **Fetch a live entry** 按钮（保存源后出现）即调用此端点。
+通过同步所用的同一连接器（LDAP 搜索或带存储凭据的 HTTP JSON，只读第一页）抓取
+**一条**真实条目，返回它的**两个视图**：
+
+```jsonc
+{
+  "source": "corp-ldap",
+  "found": true,    // 规范化条目存在
+  "fetched": true,  // 目录确实返回了一条条目
+  "entry": { "external_id": "…", "external_dn": "…", "email": "…",
+             "username": "…", "display_name": "…", "department": "…",
+             "groups": ["…"] },              // 一次运行会写入的内容
+  "raw": { "dn": "…", "attributes": [        // LDAP：全部属性
+            { "name": "objectClass", "values": ["top", "person"], "binary": false }
+         ] }
+  // http_json：users_path 下那条原始 JSON 对象，原样返回
+}
+```
+
+`raw` 才是这个视图的意义：它展示目录**实际返回的**属性名、拼写与值，映射正是据此
+修正的。只看 `entry` 回答不了"为什么 `uid` 一条都解析不出来"——答案通常是目录里叫
+`sAMAccountName`。LDAP 侧请求 `*` 加上映射里点名的每个属性（`entryUUID`/
+`objectGUID` 是 operational 属性，`*` 不返回）。属性名保留目录自身的大小写，值不做
+trim，二进制值带标记显示——是 GUID 就渲染成 GUID，否则 base64。
+
+两个标志刻意分开：
+
+| 情形 | `fetched` | `found` | 含义 / 修法 |
+|---|:---:|:---:|---|
+| 正常 | true | true | 映射能在真实条目上解析 |
+| 有条目，但映射解析为空 | true | false | `raw` 里是真实属性名 |
+| 目录应答但结果为空 | false | false | `base_dn` / `user_filter` / `users_path` 错了 |
 
 - 凭据仅在内存中解密；条目返回给调用者，不落库、不进日志。
 - 审计为 `directory.source.probe`，detail 仅 `{ found }`——与粘贴预览不同，
   此操作会建立连接并读取存储凭据，该行为必须留痕。
-- 错误原样呈现（源不可达、bind 被拒），这正是本端点的目的：检查连通性。
+- 错误原样呈现（源不可达、bind 被拒、私网目标被出站策略拒绝），这正是本端点的目的：
+  检查连通性。
+- 映射页的 **Fetch a live entry** 按钮（保存源后出现）即调用此端点，并排展示原始视图
+  与规范化视图；默认先显示原始视图。
 
 ### 13.1.5 一次有意的近似
 LDAP 的组在真实同步里是从**组侧**搜索得到（`fetch_group_membership` 对 `group_base_dn` 做带 `group_filter` 的服务器端搜索）。粘贴的 LDIF 没有服务器可查，只能按"DN 落在 `group_base_dn` 之下且带 `group_member_attribute`"推定成员关系。
 
-因此组列在 LDIF 模式下标注**最佳推定**（`warnings`），其余五列是精确的。精确答案留给"从上游拉取样例"（不做 probe 就不做精确承诺）。
+因此组列在 LDIF 模式下标注**最佳推定**（`warnings`），其余五列是精确的。实时 probe（§13.1.4）让组列也变精确：它按真实的组侧搜索解析成员关系，因此面向真实目录配置的源无需粘贴任何内容即可核对。
 
 ### 13.1.5 预览与保存的一致性
 
@@ -869,6 +930,37 @@ LDAP 的组在真实同步里是从**组侧**搜索得到（`fetch_group_members
 之所以能这样做，是因为**后端放宽了校验**：未填写的映射键被报成"尚未设置"（该行 `ok = false`，`error = "… is not set yet"`），而不是"配置非法"。早期的严格校验要求 `display_name_attribute` 这类可选键必须存在，于是直接预览原始表单会因为一个空字符串而 400 —— 那样反而会逼着前端把预览接到 `buildBody()` 上。
 
 一致性靠这一点保证：预览与保存读同一份表单值，而"保存会省略空的可选键"这件事由后端按"空即未设置"来解释，两边就不会出现"预览通过但保存失败"或反之。
+
+### 13.2 组织平台源：钉钉 / 企业微信 / 飞书
+
+三种 pull kind 直接读取组织平台的通讯录 API——对这些部署来说平台本身就是组织树，
+在它前面搭一层 HTTP JSON 中转是整个部署的主要成本。一个连接器骨架，三家各一层薄适配：
+
+| 配置 | 含义 |
+|---|---|
+| `app_id` | 飞书 app_id / 钉钉 app_key / 企业微信 corp_id——统一字段名，一个表单 |
+| `email_domain` | **必填。** 无邮箱成员锚定在 `{user-id}@{email_domain}` |
+| 凭据（app secret） | 与其他类型的 secret 一样加密入库 |
+
+- **身份**：external id 用平台的稳定用户 id（飞书 `user_id`（`user_id_type=user_id`）、
+  钉钉/企微 `userid`）——与未来登录连接器必须断言的标识一致，因此"既同步又扫码"的
+  平台会落在同一个账号上。这些平台的联邦绑定规则优先匹配目录链接（目录链接即平台
+  已验证的身份），邮箱匹配作为后续路径保留。
+- **邮箱**：真实地址优先；缺失/为空时合成锚点。合成地址是标识不是信箱——寄往它的
+  邮件不可达，这类成员请阅读站内告警。
+- **组**：成员的直接部门名即其组；部门名以 `source='directory'` 组行落库。两个子树
+  撞名会合并为一个组——要么部门命名唯一，要么接受合并。
+- **Scope**：组织平台拥有且仅拥有自己的树；§7 的邮箱/部门 scope 对这些 kind 不适用。
+- **固定源站**：连接器只访问厂商自己的 API 域名（pinned client 每请求校验）；已保存
+  的源无法把连接器指到别处，因此无需按源出站预检。
+- **错误**：每次响应都检查平台自身的信封（`errcode` / `code`）——token 被拒会以
+  "检查 app_id 与已存 secret" 的形式呈现在源上，而不是裸的 fetch 失败。
+- **Probe** 返回平台的原始成员记录（真实邮箱与合成判定并列、平台拼写的部门 id），
+  带 `email_source` 标记。
+- **冲突**与其他 pull 类型走同一决策页：新的平台 id 撞上现有账号的用户名或邮箱时，
+  记一条冲突（`directory.conflict.opened`）而不是直接收编账号，由管理员以
+  link / separate / keep-username / ignore 处置。有未决决策的成员被挂起
+  （`disable_held`，不停用），防批量误停用熔断照常生效。
 
 ---
 

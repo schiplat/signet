@@ -47,6 +47,31 @@
 | D5 | Edit rights on directory users | **Fully read-only**: admins cannot change email/name/groups; only local MFA, `role` and a direct disable | Needs managed semantics and an attribute-ownership matrix |
 | D6 | LDAP unavailable | **Fail closed** | Sign-in fails; no local-password fallback |
 
+### 2.1 Why the sync is one-way (no write-back)
+
+Casdoor-style syncers offer bidirectional sync: local edits are written back to
+the source table, with a per-user hash pair deciding "who changed since the
+last run" and the *other side* overwriting on conflict. Signet deliberately
+does not, and D5 is the reason:
+
+- **Ownership beats arbitration.** A managed field has exactly one writer — the
+  directory. An admin editing a directory user's email in Signet is refused
+  (`409 managed_write_blocked`) instead of entering a change race the next run
+  resolves by overwriting one side, silently. The fix belongs where the field
+  is owned: in the directory.
+- **The conflict path is explicit.** When two sources *do* claim one person,
+  Signet routes it into the conflict page (link / separate / ignore) with the
+  decision audited, rather than picking a winner by hash ordering.
+- **No reverse connector to get wrong.** Write-back means every connector also
+  speaks UPDATE against the upstream system — an LDAP write path (ACLs,
+  structural rules differ per server) or raw SQL against an HR table. That
+  doubles the failure surface of something whose only job is to read.
+
+The practical cost is one rule operators already know: **to change a synced
+attribute, change it in the directory.** Profile fields Signet owns (phone,
+MFA, role, local disable) stay editable exactly because the sync never touches
+them (§5).
+
 ---
 
 ## 3. Sources and integration modes
@@ -55,6 +80,9 @@
 |---|---|---|---|---|
 | **LDAP** | pull | Signet → directory | CLI / schedule | LDAPS + service-account search; bind-through for sign-in |
 | **Generic HTTP JSON** | pull | Signet → upstream | CLI / schedule | Most flexible; needs SSRF protection |
+| **钉钉 (DingTalk)** | pull | Signet → org platform | CLI / schedule | Contact API via app key + secret (§13.2) |
+| **企业微信 (WeCom)** | pull | Signet → org platform | CLI / schedule | Contact API via corp id + secret (§13.2) |
+| **飞书 (Feishu)** | pull | Signet → org platform | CLI / schedule | Contact API via app id + secret (§13.2) |
 | **SCIM** | push | Upstream → Signet | Upstream-driven | The existing `/scim/v2`, needs hardening (§14) |
 
 > ⚠️ **LDAP has no push semantics.** Documentation and requirements must say
@@ -266,10 +294,10 @@ functions/constants on `Authority` (`write_error(field)` / `delete_error()` /
 above.
 
 `Authority::managed_fields()` has one deliberate difference: the directory owns
-`directory_groups`, **SCIM does not**. SCIM groups still write the local
-`users.groups` column; claiming ownership here would make local group edits
-collide with a value SCIM overwrites. Moving SCIM groups to `directory_groups` is
-separate work (§6.5, §14).
+`directory_groups`, **SCIM does not**. SCIM pushes write `users.directory_groups`
+too (see §14), which is what lets an administrator edit a SCIM group's
+membership from the dashboard: both writers share the column, so neither
+erases the other and the claim unions the result.
 
 | Entry point | Behaviour |
 |---|---|
@@ -529,8 +557,9 @@ Group boundaries:
 - SCIM groups are tagged `source='scim'` in `scim_groups`, and `/scim/v2/Groups`
   sees only its own; directory and local groups never appear in the IdP's list;
 - Directory groups appear in Dashboard → **Directory**'s tree (with a Directory
-  badge) and can be moved under a department; name, membership and existence
-  still belong to the sync source.
+  badge) and can be moved under a department; name and existence still belong
+  to the sync source, but membership can be edited — the edit rides
+  `users.directory_groups`, so the next sync keeps it.
 
 Sync fully replaces `users.directory_groups` (`update_user`
 keeps the existing value when `$5 IS NULL`, so a source with `sync_groups` off
@@ -985,11 +1014,25 @@ Design:
 GET  /api/v1/admin/directory/sources                        # list
 POST /api/v1/admin/directory/sources                        # create (credential encrypted)
 PUT  /api/v1/admin/directory/sources/{code}                 # update
+POST /api/v1/admin/directory/sources/test                   # test an UNSAVED config (form button)
 POST /api/v1/admin/directory/sources/{code}/enabled         # enable/disable
 POST /api/v1/admin/directory/sources/{code}/sync            # manual trigger (async, returns a run id)
 GET  /api/v1/admin/directory/sources/{code}/runs            # run history
 GET  /api/v1/admin/directory/sources/{code}/runs/{id}       # one run's detail
 ```
+
+The source **list** answers "is this one healthy?" on the row itself: each item
+carries `last_status`, `last_finished_at` and `last_error` from its most recent
+run (null until the first run). The errors stay in `directory_sync_runs` — the
+view reads them, it does not copy them.
+
+`POST …/test` takes `{ kind, config, credential?, ca_cert_pem? }` **as the form
+holds them, unsaved**, and reports `{"ok": true, "matched": bool}` — or
+`{"ok": false, "error": …}` with a 200, discovery-check style, so the dialog
+can put the reason beside the fields it came from. `matched` says whether the
+user filter resolved an entry ("connects but finds no one" is its own
+misconfiguration). Nothing stored, nothing audited (the config is audited when
+it is saved); the outbound guard runs exactly as a save would.
 
 Permissions: all require `require_admin_role` (credentials are sensitive).
 
@@ -1059,14 +1102,14 @@ events would bury it:
 > `changed` is non-empty, and enable/disable only on **transitions** — the same
 > rule as `directory.user.enabled` above.
 
-> ⚠️ **Webhook fan-out must be handled**: `audit.rs:107` unconditionally calls
-> `webhooks::dispatch` for **every** audit event, with **no retry**. A full sync of
-> 100k users audited per entry means 100k audit rows + 100k webhook deliveries.
-> Therefore:
-> - `updated` is summarised, not per entry;
-> - add fan-out suppression for sync events (e.g.
->   `directory_sources.config.webhook_events = "summary"`), or aggregate per run
->   into a single `directory.sync.finished` push.
+> **Webhook fan-out is suppressed for per-entry sync events.**
+> `directory::is_summary_only_action` keeps `directory.user.created` /
+> `.updated` / `.disabled` out of the fan-out: with 100k users one sync would
+> otherwise produce 100k deliveries. The audit rows are still written for every
+> entry — that is the compliance record and is deliberately unaffected — while
+> the run's `directory.sync.finished` event, which carries the same totals, is
+> what gets delivered. Every other action (source configuration, sync
+> started/failed, conflicts) fans out normally.
 
 ### 11.2 Metrics
 
@@ -1277,18 +1320,52 @@ picker.
 ### 13.1.4 `POST /admin/directory/sources/{code}/probe` (admin-only, live)
 
 Fetches **one entry** through the same connector a sync uses (LDAP search or
-HTTP JSON with the stored credential, `limit 1`), and returns it normalized -
-`{ external_id, external_dn, email, username, display_name, department, groups }`
-- which is exactly what a run would read. The mapping page's **Fetch a live
-entry** button (shown once the source is saved) drives it.
+HTTP JSON with the stored credential, first page only) and returns **two views
+of it**:
+
+```jsonc
+{
+  "source": "corp-ldap",
+  "found": true,    // the normalized entry exists
+  "fetched": true,  // the directory returned an entry at all
+  "entry": { "external_id": "…", "external_dn": "…", "email": "…",
+             "username": "…", "display_name": "…", "department": "…",
+             "groups": ["…"] },              // what a run would write
+  "raw": { "dn": "…", "attributes": [        // LDAP: all attributes
+            { "name": "objectClass", "values": ["top", "person"], "binary": false }
+         ] }
+  // http_json: the entry object exactly as it appeared under users_path
+}
+```
+
+`raw` is the point of the view: it shows the attribute names, spelling and
+values **the directory actually returned**, which is what a mapping is fixed
+from. `entry` alone cannot answer "why did `uid` resolve nothing?" — the answer
+is usually that the directory calls it `sAMAccountName`. LDAP fetches `*` plus
+every attribute the mapping names (`entryUUID`/`objectGUID` are operational
+attributes `*` does not return). Names keep the directory's own casing, values
+are shown untrimmed, and binary values are flagged and rendered as a GUID where
+the bytes are a GUID, base64 otherwise.
+
+The two flags are distinct on purpose:
+
+| Case | `fetched` | `found` | Meaning / fix |
+|---|:---:|:---:|---|
+| Normal | true | true | the mapping resolves against a real entry |
+| Entry came back, mapping resolved nothing | true | false | `raw` shows the real attribute names |
+| Directory answered with an empty result | false | false | wrong `base_dn` / `user_filter` / `users_path` |
 
 - The credential is decrypted in memory only; the entry goes to the caller and
   is never persisted or logged.
-- Audited as `directory.source.probe` with `{ found }` - unlike the paste
+- Audited as `directory.source.probe` with `{ found }` — unlike the paste
   preview this opens a connection and reads a stored credential, and that act
   belongs in the trail.
-- Errors surface verbatim (source unreachable, bind refused), which is the
-  point: connectivity is the thing being checked.
+- Errors surface verbatim (source unreachable, bind refused, the outbound
+  refusal for a private target), which is the point: connectivity is the thing
+  being checked.
+- The page's **Fetch a live entry** button (shown once the source is saved)
+  drives it and offers the raw and normalized views side by side; the raw view
+  opens first.
 
 ### 13.1.5 One deliberate approximation
 
@@ -1298,8 +1375,10 @@ has no server to query, so membership is inferred from "the DN falls under
 `group_base_dn` and carries `group_member_attribute`".
 
 The group column is therefore marked **best effort** in LDIF mode (`warnings`);
-the other five columns are exact. Exactness awaits "fetch the sample from the
-upstream" (no probe, no exact promise).
+the other five columns are exact. The live probe (§13.1.4) is what makes the
+group column exact: it resolves membership through a real group-side search, so
+a source configured against a live directory can be checked without pasting
+anything.
 
 ### 13.1.5 Preview and save consistency
 
@@ -1316,6 +1395,50 @@ empty string — which would have pushed the frontend to preview
 Consistency rests on this: preview and save read the same form values, and "save
 omits empty optional keys" is interpreted by the backend as "empty means unset",
 so neither "preview passes but save fails" nor the reverse can occur.
+
+### 13.2 Org-platform sources: 钉钉 / 企业微信 / 飞书
+
+Three pull kinds read an organisation platform's contact API directly — for
+these deployments the platform IS the org tree, and standing up an HTTP JSON
+shim in front of it was the entire deployment cost. One connector shape, three
+vendor adapters:
+
+| Config | Meaning |
+|---|---|
+| `app_id` | Feishu app_id / DingTalk app_key / WeCom corp_id — one field name, one form |
+| `email_domain` | **Required.** Members without a real address anchor at `{user-id}@{email_domain}` |
+| credential (app secret) | Stored encrypted like every other kind's secret |
+
+- **Identity**: the external id is the platform's stable user id (Feishu
+  `user_id` with `user_id_type=user_id`, DingTalk/WeCom `userid`) — the same
+  identifier a federated sign-in connector must assert, so a platform that both
+  syncs and signs in lands on one account. The federated-bind rule for these
+  platforms matches the directory link first (the directory link IS the
+  platform-verified identity), with email matching as the later path.
+- **Email**: the real address wins; absent/empty synthesizes the anchor. The
+  synthesized address is an identifier, not a mailbox — mail to it is not
+  deliverable, so these members read alerts in-app.
+- **Groups**: each member's direct department names become their groups; the
+  department names are written as `source='directory'` group rows. Two
+  sub-trees sharing a department name collapse into one group — name your
+  departments uniquely, or accept the merge.
+- **Scope**: an org platform owns exactly its own tree; §7 email/department
+  scoping does not apply to these kinds.
+- **Fixed origins**: the connector only ever talks to the vendor's own API
+  origin (validated per request by the pinned client); a saved source cannot
+  redirect it anywhere else, so no per-source outbound pre-check is needed.
+- **Errors**: the platform's own envelope (`errcode` / `code`) is checked on
+  every response — a token rejection surfaces as "check app_id and the stored
+  secret" at the source, not as a bare fetch failure.
+- **The probe** returns the platform's raw member record (real email beside
+  the synthesized decision, department ids as the platform spells them) with
+  an `email_source` marker.
+- **Conflicts** flow through the same decision page as every other pull kind:
+  a new platform id matching an existing account's username or email opens a
+  conflict (`directory.conflict.opened`) instead of adopting the account, and
+  the admin resolves it as link / separate / keep-username / ignore. A member
+  with a pending decision is held (`disable_held`, not disabled), and the
+  mass-disable breaker applies unchanged.
 
 ---
 

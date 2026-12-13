@@ -16,7 +16,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// Source kinds accepted by the `directory_sources.kind` CHECK constraint.
-pub const KINDS: &[&str] = &["ldap", "scim", "http_json"];
+pub const KINDS: &[&str] = &["ldap", "scim", "http_json", "dingtalk", "wecom", "feishu"];
 
 /// API-shaped source row. Deliberately excludes `credential_enc` and the
 /// certificate body: the admin UI only needs to know whether they are set.
@@ -37,11 +37,42 @@ pub struct SourceView {
     pub interval_minutes: Option<i32>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The most recent run of this source, whatever its trigger. Null for a
+    /// source that has never run. Lives on the view rather than in a separate
+    /// "last error" column so the source list can answer "is this one healthy?"
+    /// without opening the run history — the same job Casdoor's syncer
+    /// `ErrorText` does, but without a second copy of the error text: the run
+    /// row stays the one place errors are recorded, and this is a read of it.
+    #[sqlx(default)]
+    pub last_status: Option<String>,
+    #[sqlx(default)]
+    pub last_finished_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    pub last_error: Option<String>,
 }
 
 pub const SOURCE_VIEW_COLS: &str = "id, code, name, kind, enabled, priority, config, \
     (credential_enc IS NOT NULL) AS credential_set, (ca_cert_pem IS NOT NULL) AS ca_cert_set, \
     sync_groups, interval_minutes, created_at, updated_at";
+
+/// [`SOURCE_VIEW_COLS`] plus the latest run, for queries that want the source's
+/// health on the same row.
+const SOURCE_VIEW_COLS_WITH_LAST_RUN: &str = "id, code, name, kind, enabled, priority, config, \
+    (credential_enc IS NOT NULL) AS credential_set, (ca_cert_pem IS NOT NULL) AS ca_cert_set, \
+    sync_groups, interval_minutes, created_at, updated_at, \
+    lr.status AS last_status, \
+    COALESCE(lr.finished_at, lr.started_at) AS last_finished_at, \
+    lr.error AS last_error";
+
+/// The LATERAL clause that picks each source's newest run.
+///
+/// Newest by `started_at`, matching what the runs list shows. Left-joined: a
+/// source that has never run still lists, with the health columns null.
+const LAST_RUN_JOIN: &str = "LEFT JOIN LATERAL ( \
+    SELECT r.status, r.started_at, r.finished_at, r.error \
+    FROM directory_sync_runs r WHERE r.source_id = directory_sources.id \
+    ORDER BY r.started_at DESC LIMIT 1 \
+) lr ON TRUE";
 
 /// Full source row, including the encrypted credential. Only the sync engine
 /// decrypts this.
@@ -65,7 +96,8 @@ pub const SOURCE_ROW_COLS: &str = "id, code, name, kind, enabled, priority, conf
 
 pub async fn list(pool: &PgPool) -> AppResult<Vec<SourceView>> {
     let rows = sqlx::query_as::<_, SourceView>(&format!(
-        "SELECT {SOURCE_VIEW_COLS} FROM directory_sources ORDER BY priority ASC, code ASC"
+        "SELECT {SOURCE_VIEW_COLS_WITH_LAST_RUN} FROM directory_sources \
+         {LAST_RUN_JOIN} ORDER BY priority ASC, code ASC"
     ))
     .fetch_all(pool)
     .await?;
@@ -591,6 +623,7 @@ fn validate_max_pages(max_pages: u32) -> Result<(), String> {
 pub enum SourceConfig {
     Ldap(Box<LdapConfig>),
     HttpJson(Box<HttpJsonConfig>),
+    Org(Box<super::org::OrgConfig>),
 }
 
 impl SourceConfig {
@@ -599,6 +632,9 @@ impl SourceConfig {
         match kind {
             "ldap" => Ok(Self::Ldap(Box::new(LdapConfig::parse(config)?))),
             "http_json" => Ok(Self::HttpJson(Box::new(HttpJsonConfig::parse(config)?))),
+            "dingtalk" | "wecom" | "feishu" => Ok(Self::Org(Box::new(
+                super::org::OrgConfig::parse(kind, config)?,
+            ))),
             other => Err(AppError::bad_request(format!(
                 "source kind `{other}` has no connector yet"
             ))),
@@ -614,6 +650,10 @@ impl SourceConfig {
         match self {
             Self::Ldap(cfg) => cfg.scope(),
             Self::HttpJson(cfg) => cfg.scope(),
+            // An org platform owns exactly its own tree; there is no second
+            // axis to filter on, and a half-configured scope would silently
+            // exclude departments nobody remembers excluding.
+            Self::Org(_) => ScopeFilter::default(),
         }
     }
 
@@ -625,6 +665,9 @@ impl SourceConfig {
         match self {
             Self::Ldap(cfg) => cfg.group_base_dn.is_some(),
             Self::HttpJson(cfg) => cfg.groups_configured(),
+            // The department tree IS the group structure of an org platform;
+            // there is no separate "groups configured" switch to consult.
+            Self::Org(_) => true,
         }
     }
 
@@ -639,6 +682,8 @@ impl SourceConfig {
         match self {
             Self::Ldap(_) => true,
             Self::HttpJson(cfg) => cfg.auth.requires_credential(),
+            // Every org API authenticates with the app secret on every call.
+            Self::Org(_) => true,
         }
     }
 
@@ -647,6 +692,7 @@ impl SourceConfig {
         match self {
             Self::Ldap(_) => "ldap",
             Self::HttpJson(_) => "http_json",
+            Self::Org(cfg) => cfg.platform.kind(),
         }
     }
 }
@@ -707,6 +753,11 @@ pub fn validate_payload(
         "http_json" => {
             HttpJsonConfig::parse(config)?;
         }
+        // DingTalk / WeCom / Feishu: config parse validates app_id and the
+        // required email fallback domain; the secret is checked at connect.
+        "dingtalk" | "wecom" | "feishu" => {
+            super::org::OrgConfig::parse(kind, config)?;
+        }
         // The SCIM *pull* connector lands in P5 alongside the inbound push work;
         // accepting and storing its config now would only produce runs that fail
         // at connect time.
@@ -749,7 +800,9 @@ pub async fn ensure_destination_allowed(state: &AppState, cfg: &SourceConfig) ->
     match cfg {
         // LDAP does not use the HTTP client. Its transport is LDAPS-only with
         // mandatory certificate verification, enforced by `LdapConfig::validate`.
-        SourceConfig::Ldap(_) => Ok(()),
+        // Org platforms always talk to their vendor's fixed HTTPS origin, which
+        // the pinned client validates on every request — nothing to pre-check.
+        SourceConfig::Ldap(_) | SourceConfig::Org(_) => Ok(()),
         SourceConfig::HttpJson(cfg) => {
             crate::outbound::ensure_allowed(&cfg.url, state.config.outbound_allow_private)
                 .await

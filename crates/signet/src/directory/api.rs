@@ -10,6 +10,7 @@ use crate::directory::engine::{self, Trigger};
 use crate::directory::ldap::LdapConnector;
 use crate::directory::mapping;
 use crate::directory::model;
+use crate::directory::org::OrgConnector;
 use crate::directory::source::{self, SourceConfig, SourceView, SOURCE_VIEW_COLS};
 use crate::error::{AppError, AppResult};
 use crate::http::extract::AuditIp;
@@ -45,6 +46,9 @@ pub fn router() -> Router<AppState> {
             // framework's own 413.
             post(preview_mapping).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
         )
+        // Registered before the `{code}` routes: axum matches literal segments
+        // first, but the ordering keeps "test" from ever being read as a code.
+        .route("/admin/directory/sources/test", post(test_connection))
         .route("/admin/directory/sources/{code}/probe", post(probe_source))
 }
 
@@ -411,13 +415,22 @@ async fn trigger_sync(
     Ok(Json(json!({ "run_id": run_id, "source": code })))
 }
 
-/// Fetches one live entry from a configured source, normalized the way a run
-/// would read it.
+/// Fetches one live entry from a configured source, both raw and normalized.
 ///
 /// Reads `limit 1` through the same connector the sync uses, so the page can
-/// show the fields the sync would actually see - external id, address, groups
-/// as resolved - against the real directory rather than a pasted guess. The
-/// raw-attribute mapping preview stays a separate, paste-based tool.
+/// show two views of the same real entry: `entry` is the normalized form (what
+/// a run would write), and `raw` is what the directory actually returned
+/// (attributes with their own spelling for LDAP, the JSON object for
+/// `http_json`). The raw view is what the mapping is fixed from — an attribute
+/// that is misspelled in the config shows up in `entry` as missing, and the raw
+/// names are the answer.
+///
+/// An empty result is not a 502: `fetched: false` with `raw: null` says the
+/// server answered and had nothing under the base DN, which is a different
+/// problem from "the directory is unreachable" and has a different fix.
+/// `found: false` with `fetched: true` is the third case — an entry came back
+/// but could not be normalized, and `raw` is then exactly what the mapping is
+/// fixed from.
 ///
 /// The credential is decrypted in-memory only; the entry is returned to the
 /// caller and never persisted or logged. Audited (`directory.source.probe`,
@@ -434,39 +447,40 @@ async fn probe_source(
     let cfg = SourceConfig::parse(&row.kind, &row.config)?;
     let credential = source::decrypt_credential(&state, &row)?;
 
-    let fetched = match &cfg {
+    let sample = match &cfg {
         SourceConfig::Ldap(cfg) => {
             let mut connector =
                 LdapConnector::connect(cfg, credential.as_deref(), row.ca_cert_pem.as_deref())
                     .await?;
-            let fetched = connector.fetch_users(Some(1)).await;
+            let fetched = connector.fetch_sample().await;
             connector.unbind().await;
-            fetched?
+            fetched?.map(|sample| (raw_ldap(&sample.entry), sample.user))
         }
-        SourceConfig::HttpJson(cfg) => {
-            crate::directory::http_json::fetch_users(
-                cfg,
-                credential.as_deref(),
-                state.config.outbound_allow_private,
-                Some(1),
-            )
-            .await?
+        SourceConfig::Org(cfg) => {
+            let mut connector = OrgConnector::connect((**cfg).clone(), credential.as_deref())?;
+            let entry = connector.probe_entry().await?;
+            entry.map(|(user, raw)| (raw, Some(user)))
         }
+        SourceConfig::HttpJson(cfg) => crate::directory::http_json::fetch_sample(
+            cfg,
+            credential.as_deref(),
+            state.config.outbound_allow_private,
+        )
+        .await?
+        .map(|sample| (sample.entry, sample.user)),
     };
 
-    // The normalized entry is what a run would read, which is the thing the
-    // admin is checking: fields as the sync sees them, groups as resolved.
-    let entry = fetched.first().map(|u| {
-        json!({
-            "external_id": u.external_id,
-            "external_dn": u.external_dn,
-            "email": u.email,
-            "username": u.username,
-            "display_name": u.display_name,
-            "department": u.department,
-            "groups": u.groups,
-        })
-    });
+    let (raw, entry) = match sample {
+        Some((raw, user)) => (Some(raw), user.as_ref().map(upstream_json)),
+        None => (None, None),
+    };
+    // `found` keeps its original meaning — the normalized entry exists — while
+    // `fetched` reports whether the directory returned an entry at all. The two
+    // differ exactly when the mapping names an attribute the entry lacks: the
+    // raw view is then the only useful thing in the response, and the page can
+    // say "the directory answered, your mapping did not match" instead of
+    // showing an unexplained empty result.
+    let fetched = raw.is_some();
 
     crate::audit::record(
         &state,
@@ -486,8 +500,141 @@ async fn probe_source(
     Ok(Json(json!({
         "source": code,
         "found": entry.is_some(),
+        "fetched": fetched,
         "entry": entry,
+        "raw": raw,
     })))
+}
+
+/// The raw LDAP view: every attribute, spelled the way the directory spells it.
+fn raw_ldap(entry: &crate::directory::ldap::RawEntry) -> Value {
+    json!({
+        "dn": entry.dn,
+        "attributes": entry.raw_attributes().into_iter().map(|attr| json!({
+            "name": attr.name,
+            "values": attr.values,
+            "binary": attr.binary,
+        })).collect::<Vec<Value>>(),
+    })
+}
+
+/// The normalized entry as the probe reports it.
+fn upstream_json(u: &crate::directory::plan::UpstreamUser) -> Value {
+    json!({
+        "external_id": u.external_id,
+        "external_dn": u.external_dn,
+        "email": u.email,
+        "username": u.username,
+        "display_name": u.display_name,
+        "department": u.department,
+        "groups": u.groups,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct TestConnectionBody {
+    kind: String,
+    config: Value,
+    /// The form's current credential value. Never stored; used for this
+    /// connection only.
+    #[serde(default)]
+    credential: Option<String>,
+    #[serde(default)]
+    ca_cert_pem: Option<String>,
+}
+
+/// Tests a source configuration **before it is saved** — the form's
+/// **Test connection** button.
+///
+/// The probe needs a saved source because it reads the stored credential; this
+/// endpoint closes the gap on the add/edit form, where an LDAP typo (CA, bind
+/// DN, base DN, filter) otherwise surfaces only as save → probe → fail → edit
+/// → save-again, leaving a trail of `source.updated` audit rows for a config
+/// that never worked.
+///
+/// Same contract as the Providers dialog's discovery check: every failure is a
+/// structured `{"ok": false, "error": …}` with a 200, so the dialog can show
+/// the reason next to the fields it came from. Success reports whether the
+/// user filter matched anything (`matched`), since "connects but finds no one"
+/// is its own class of misconfiguration.
+///
+/// Read-only: nothing stored, nothing audited (the config is audited when it
+/// is actually saved). Runs the same outbound policy a save will
+/// (`ensure_destination_allowed`), so a URL the test accepts is one the engine
+/// accepts.
+async fn test_connection(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<TestConnectionBody>,
+) -> AppResult<Json<Value>> {
+    require_admin(&state, &headers).await?;
+
+    let fail = |error: String| json!({ "ok": false, "error": error });
+    let config = match SourceConfig::parse(&body.kind, &body.config) {
+        Ok(cfg) => cfg,
+        Err(e) => return Ok(Json(fail(e.to_string()))),
+    };
+    if let Err(e) = source::ensure_destination_allowed(&state, &config).await {
+        return Ok(Json(fail(e.to_string())));
+    }
+    let credential = body
+        .credential
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if config.requires_credential() && credential.is_none() {
+        return Ok(Json(fail(
+            "credential is required: this source authenticates as a service account".to_string(),
+        )));
+    }
+
+    let matched = match &config {
+        SourceConfig::Ldap(cfg) => {
+            let ca = body.ca_cert_pem.as_deref().filter(|s| !s.trim().is_empty());
+            if let Some(ca) = ca {
+                // Refused here rather than at connect: a bad PEM is a config
+                // typo, and the connect error for it is less specific.
+                if let Err(e) = crate::directory::ldap::parse_ca_pem(ca) {
+                    return Ok(Json(fail(e)));
+                }
+            }
+            let mut connector = match LdapConnector::connect(cfg, credential, ca).await {
+                Ok(c) => c,
+                Err(e) => return Ok(Json(fail(e.to_string()))),
+            };
+            let fetched = connector.fetch_users(Some(1)).await;
+            connector.unbind().await;
+            match fetched {
+                Ok(entries) => !entries.is_empty(),
+                Err(e) => return Ok(Json(fail(e.to_string()))),
+            }
+        }
+        SourceConfig::Org(cfg) => {
+            let mut connector = match OrgConnector::connect((**cfg).clone(), credential) {
+                Ok(c) => c,
+                Err(e) => return Ok(Json(fail(e.to_string()))),
+            };
+            match connector.fetch_users(Some(1)).await {
+                Ok(entries) => !entries.is_empty(),
+                Err(e) => return Ok(Json(fail(e.to_string()))),
+            }
+        }
+        SourceConfig::HttpJson(cfg) => {
+            match crate::directory::http_json::fetch_sample(
+                cfg,
+                credential,
+                state.config.outbound_allow_private,
+            )
+            .await
+            {
+                Ok(Some(_)) => true,
+                Ok(None) => false,
+                Err(e) => return Ok(Json(fail(e.to_string()))),
+            }
+        }
+    };
+
+    Ok(Json(json!({ "ok": true, "matched": matched })))
 }
 
 /// Checks a mapping against a pasted sample, before anything is saved.

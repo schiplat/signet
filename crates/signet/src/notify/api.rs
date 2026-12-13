@@ -62,8 +62,8 @@ async fn list(
         Option<chrono::DateTime<chrono::Utc>>,
     );
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT id, alert_key, subject, body, created_at, read_at \\
-             FROM user_notifications WHERE user_id = $1 {filter} \\
+        "SELECT id, alert_key, subject, body, created_at, read_at \
+             FROM user_notifications WHERE user_id = $1 {filter} \
              ORDER BY created_at DESC LIMIT $2 OFFSET $3"
     ))
     .bind(actor.id)
@@ -122,7 +122,7 @@ async fn mark_read(
 
     if body.all.unwrap_or(false) {
         sqlx::query(
-            "UPDATE user_notifications SET read_at = NOW() \\
+            "UPDATE user_notifications SET read_at = NOW() \
              WHERE user_id = $1 AND read_at IS NULL",
         )
         .bind(actor.id)
@@ -132,7 +132,7 @@ async fn mark_read(
         let ids = body.ids.unwrap_or_default();
         if !ids.is_empty() {
             sqlx::query(
-                "UPDATE user_notifications SET read_at = NOW() \\
+                "UPDATE user_notifications SET read_at = NOW() \
                  WHERE user_id = $1 AND read_at IS NULL AND id = ANY($2)",
             )
             .bind(actor.id)
@@ -162,7 +162,7 @@ async fn mark_one(
     // The user_id predicate is the authorization: a foreign id simply matches
     // nothing.
     sqlx::query(
-        "UPDATE user_notifications SET read_at = NOW() \\
+        "UPDATE user_notifications SET read_at = NOW() \
          WHERE user_id = $1 AND id = $2 AND read_at IS NULL",
     )
     .bind(actor.id)

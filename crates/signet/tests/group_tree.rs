@@ -3,8 +3,8 @@
 //! Pins the semantics the dashboard relies on: one tree with `kind`, direct
 //! membership only in the OIDC claim, rename-by-id (membership follows), cycle
 //! rejection, delete moving children up and releasing members, and `source`
-//! ownership (SCIM/directory nodes are move-only; name/membership/deletion stay
-//! with the source).
+//! ownership (SCIM/directory nodes refuse rename and deletion; membership
+//! edits land in `directory_groups`, the column the source itself writes).
 //!
 //! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
 
@@ -349,8 +349,8 @@ async fn source_owned_groups_are_move_only() {
         .await;
         assert_eq!(
             status,
-            StatusCode::CONFLICT,
-            "the directory owns membership"
+            StatusCode::OK,
+            "membership edits land in directory_groups even on an upstream-owned group"
         );
 
         // Moving is a local organisational decision and stays allowed.

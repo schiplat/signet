@@ -508,8 +508,9 @@ function sourceLabel(source: AdminGroup["source"]) {
                 </span>
               </div>
               <p v-if="selectedGroup.source !== 'local'" class="type-meta mt-2 text-[11px]">
-                Name, membership and existence are managed by
-                {{ sourceLabel(selectedGroup.source) }}. Moving it in the tree is still allowed.
+                Name and existence are managed by {{ sourceLabel(selectedGroup.source) }};
+                members added or removed here ride the same column that
+                {{ sourceLabel(selectedGroup.source) }} writes, so the next sync keeps them.
               </p>
             </div>
 
@@ -524,7 +525,6 @@ function sourceLabel(source: AdminGroup["source"]) {
               </label>
               <UiButton size="sm" variant="secondary" @click="openEdit">Edit</UiButton>
               <UiButton
-                v-if="selectedGroup.source === 'local'"
                 size="sm"
                 @click="openAddMembers"
               >

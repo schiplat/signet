@@ -22,6 +22,7 @@ import {
   X,
 } from "@lucide/vue";
 import type { Component } from "vue";
+import type { DirectoryConflict } from "@/lib/api";
 import { computed, onMounted, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
 import DonutChart from "@/components/ui/DonutChart.vue";
@@ -430,24 +431,15 @@ async function recheckGuide() {
 /** Chart range for the User logins trend (24h default, switched by KPI taps). */
 const loginRange = ref<"24h" | "7d" | "30d">("24h");
 
-// --- app (client) scope filter ---
+// The client register feeds the setup guide's checks; Overview's own numbers
+// are tenant-wide — the per-app view is the "Logins by app" chart.
 const clients = ref<AdminClient[]>([]);
-const clientFilter = ref(""); // "" = all apps; "(direct)" = unattributed sign-ins
-
-const clientOptions = computed(() => [
-  { value: "", label: "All apps" },
-  { value: "(direct)", label: `${branding.name} (direct)` },
-  ...clients.value.map((c) => ({
-    value: c.client_id,
-    label: c.client_id + (c.enabled ? "" : " (disabled)"),
-  })),
-]);
 
 async function load() {
   loading.value = true;
   error.value = "";
   try {
-    stats.value = await fetchAdminStats(clientFilter.value || undefined);
+    stats.value = await fetchAdminStats();
 
     failedLogins.value = (await fetchFailedLogins(24)).accounts;
     // The posture card is admin-facing but non-critical: a failure leaves the
@@ -631,17 +623,47 @@ const postureChips = computed<PostureChip[]>(() => {
 });
 
 // --- directory sync conflicts ----------------------------------------------
-// One line, only when something is waiting: the sync page owns the detail.
+// A small event feed, only when something is waiting; the sync page owns the
+// decisions themselves.
 const syncConflicts = ref(0);
+const syncConflictItems = ref<DirectoryConflict[]>([]);
 
 async function loadConflicts() {
   try {
-    syncConflicts.value = (await listDirectoryConflicts()).conflicts.length;
+    const list = await listDirectoryConflicts();
+    syncConflictItems.value = [...list.conflicts].sort(
+      (a, b) => new Date(b.last_seen_at).getTime() - new Date(a.last_seen_at).getTime(),
+    );
+    syncConflicts.value = list.conflicts.length;
   } catch {
     // The Overview must load for admins of instances without sync configured;
     // a failed probe simply shows nothing.
+    syncConflictItems.value = [];
     syncConflicts.value = 0;
   }
+}
+
+/** Plain words for why an upstream entry is waiting for a decision. */
+function conflictReason(c: DirectoryConflict): string {
+  switch (c.kind) {
+    case "duplicate_in_run":
+      return `two upstream entries claim the same ${c.field}`;
+    case "linked_change":
+      return "the linked upstream identity changed";
+    default:
+      return `new entry — the ${c.field} "${c.value}" is already in use`;
+  }
+}
+
+/** Relative age of a conflict, from its last sync sighting. */
+function conflictAge(iso: string): string {
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
 }
 
 onMounted(async () => {
@@ -656,10 +678,6 @@ onMounted(async () => {
     void loadGuide();
     void loadConflicts();
   }
-});
-
-watch(clientFilter, () => {
-  void load();
 });
 
 // --- stat card definitions (semantic hue + glyph per identity) ---
@@ -838,18 +856,6 @@ function formatShortTime(iso: string) {
         >
           Setup guide · {{ guideDone }}/{{ guideSteps.length }}
         </UiButton>
-        <label class="flex items-center gap-2 text-xs text-muted-foreground">
-          <Boxes class="h-3.5 w-3.5" />
-          <span class="sr-only">Filter by app</span>
-          <select
-            v-model="clientFilter"
-            class="field-input h-8 w-auto pl-2 pr-8 text-xs"
-          >
-            <option v-for="opt in clientOptions" :key="opt.value || 'all'" :value="opt.value">
-              {{ opt.label }}
-            </option>
-          </select>
-        </label>
       </template>
     </PageHeader>
 
@@ -1012,20 +1018,6 @@ function formatShortTime(iso: string) {
     </section>
 
     <p v-if="error" class="field-error">{{ error }}</p>
-
-    <!-- Directory sync has entries waiting for a decision: one line, always. -->
-    <RouterLink
-      v-if="syncConflicts > 0"
-      to="/directory-sync"
-      class="notice notice-warning flex items-center gap-2 text-sm transition-colors hover:bg-amber-500/15"
-    >
-      <AlertTriangle class="h-4 w-4 shrink-0" />
-      <span>
-        Directory sync: {{ syncConflicts }}
-        {{ syncConflicts === 1 ? "entry needs" : "entries need" }} a decision
-      </span>
-      <ArrowRight class="ml-auto h-4 w-4 shrink-0" />
-    </RouterLink>
 
     <!-- Identity cards: semantic hue + glyph, arrow marks navigable cards. -->
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1312,6 +1304,56 @@ function formatShortTime(iso: string) {
             Open audit logs
           </RouterLink>
         </div>
+      </div>
+    </section>
+
+    <!-- Directory sync has entries waiting for a decision: a small event
+         feed at the foot of the page — newest first, three visible — while
+         the sync page stays the one place decisions are made. -->
+    <section v-if="syncConflicts > 0" class="surface-card px-5 py-6">
+      <div class="mb-4 flex items-center justify-between gap-3">
+        <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
+          <AlertTriangle class="h-4 w-4 shrink-0 text-amber-600" />
+          Directory sync
+          <span class="chip chip-warning tabular-nums">
+            {{ syncConflicts }} {{ syncConflicts === 1 ? "decision" : "decisions" }} waiting
+          </span>
+        </h2>
+        <RouterLink
+          to="/directory-sync"
+          class="flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+        >
+          Review
+          <ArrowRight class="h-3 w-3" />
+        </RouterLink>
+      </div>
+      <div class="space-y-1">
+        <RouterLink
+          v-for="c in syncConflictItems.slice(0, 3)"
+          :key="c.id"
+          to="/directory-sync"
+          class="block rounded-xl px-2.5 py-2 transition-colors hover:bg-muted/40"
+        >
+          <div class="flex items-baseline justify-between gap-3">
+            <p class="flex min-w-0 items-center gap-2 text-[13px] font-medium">
+              <span class="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+              <span class="truncate">{{ c.entry_display_name || c.entry_email }}</span>
+            </p>
+            <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+              {{ conflictAge(c.last_seen_at) }}
+            </span>
+          </div>
+          <p class="mt-0.5 truncate pl-4 text-[11px] text-muted-foreground">
+            {{ conflictReason(c) }} · source {{ c.source }}
+          </p>
+        </RouterLink>
+        <RouterLink
+          v-if="syncConflicts > 3"
+          to="/directory-sync"
+          class="block rounded-xl px-2.5 py-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted/40"
+        >
+          + {{ syncConflicts - 3 }} more on the Directory sync page
+        </RouterLink>
       </div>
     </section>
   </div>

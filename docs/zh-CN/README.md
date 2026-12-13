@@ -21,8 +21,9 @@ Signet 是面向内部系统的统一身份认证服务（OIDC IdP）。本页�
 |---|---|
 | [管理台](../dashboard.md) | 页面与权限、Settings、My apps、Identity 分区（Applications / Providers / Devices / Consents）、Directory、键盘与无障碍 |
 | [MFA](../mfa.md) | TOTP + 恢复码、强制策略、会话模型、API 与审计动作 |
-| [目录同步](../directory-sync.md) | LDAP / HTTP JSON 拉取、bind 直通登录、定时调度、`signet sync` CLI、SCIM push 加固 |
+| [目录同步](../directory-sync.md) | LDAP / HTTP JSON / 组织平台（钉钉、企业微信、飞书）拉取、bind 直通登录、定时调度、`signet sync` CLI、SCIM push 加固 |
 | [目录映射交互](../directory-mapping-ux.md) | 两种 pull 源共用的字段映射交互规范（英文） |
+| [ECS 映射](../ecs.md) | 审计与访问日志字段到 Elastic Common Schema 的映射，含 ingest pipeline（英文） |
 
 ## 集成
 
@@ -46,11 +47,9 @@ Signet 是面向内部系统的统一身份认证服务（OIDC IdP）。本页�
 | 项目 | 说明 |
 |---|---|
 | 手机号短信验证绑定 | `phone` 目前是未验证的联系信息；绑定需要短信网关与发送限流/防重放 |
-| SCIM 组写入 `directory_groups`：目录树的成员编辑 | SCIM 成员关系走 `directory_groups`，计数与 claim 均已生效；但目录树对 SCIM 组的成员编辑仍写本地列，从树上移除 SCIM 成员会同时清理两列 |
-| 上游样例 probe 的原始属性视图 | probe 返回规范化条目（同步实际读到的字段）；原始上游属性文档仍需粘贴 |
-| Webhook 接收方管理 | 订阅在创建时设置，`PATCH /admin/webhooks/{id}` 可改；URL/kind 的就地编辑表单未实现 |
+| RFC 5424 syslog 输出 | webhook 已携带全部事件；原生 syslog 出口（过滤、severity、传输）属于后续工作 |
 
-有意不做：SAML、钉钉/企微连接器、多活动实例水平扩展、部门层级前缀匹配，
+有意不做：SAML、多活动实例水平扩展、部门层级前缀匹配，
 以及 WebAuthn attestation 绑定（接受任何 WebAuthn 认证器）。
 
 ## 文档约定

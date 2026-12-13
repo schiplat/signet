@@ -8,7 +8,14 @@ const props = defineProps<{
 }>();
 
 /** Brand marks live at `/sso-{type}.svg` (allogo). OIDC has no mark → letter badge. */
-const BRAND_TYPES = new Set<SsoProviderType>(["feishu", "github", "google", "wechat"]);
+const BRAND_TYPES = new Set<SsoProviderType>([
+  "feishu",
+  "github",
+  "google",
+  "wechat",
+  "dingtalk",
+  "wecom",
+]);
 
 const brandSrc = BRAND_TYPES.has(props.type) ? `/sso-${props.type}.svg` : null;
 </script>

@@ -32,6 +32,7 @@ import {
   listDirectoryRuns,
   listDirectorySources,
   setDirectorySourceEnabled,
+  testDirectoryConnection,
   triggerDirectorySync,
   updateDirectorySource,
   fetchIntegrations,
@@ -46,6 +47,7 @@ import {
   type HttpJsonAuth,
   type HttpJsonPagination,
   type LdapSourceConfig,
+  type OrgSourceConfig,
 } from "@/lib/api";
 import { confirm } from "@/lib/confirm";
 
@@ -140,6 +142,9 @@ async function copyScimToken() {
 // --- Create/edit modal ---
 const showModal = ref(false);
 const saving = ref(false);
+/** In-flight flag for the pre-save connection test. */
+const testing = ref(false);
+const testResult = ref<{ ok: boolean; text: string } | null>(null);
 
 /*
  * The source editor shares the dashboard dialog behaviour: scroll lock, focus
@@ -257,6 +262,7 @@ const form = ref<{
   ca_cert_pem: string;
   config: ConfigForm;
   http: HttpForm;
+  org: OrgSourceConfig;
 }>({
   kind: "ldap",
   code: "",
@@ -270,12 +276,26 @@ const form = ref<{
   ca_cert_pem: "",
   config: { ...LDAP_DEFAULTS },
   http: { ...HTTP_DEFAULTS },
+  org: { app_id: "", email_domain: "" },
 });
 
 /** One-line summary of a config, for the list row. */
 function endpointLabel(s: DirectorySource): string {
+  if ("app_id" in (s.config ?? {})) {
+    const c = s.config as unknown as OrgSourceConfig;
+    return `${orgKindLabel(s.kind)} · app_id ${c.app_id} · @${c.email_domain}`;
+  }
   return s.config?.url ?? "—";
 }
+
+/** The platform's own name for an org kind. */
+function orgKindLabel(kind: string): string {
+  return { dingtalk: "DingTalk", wecom: "WeCom", feishu: "Feishu" }[kind] ?? kind;
+}
+
+const isOrgKind = computed(() =>
+  ["dingtalk", "wecom", "feishu"].includes(form.value.kind),
+);
 
 function scheduleLabel(s: DirectorySource): string {
   return s.interval_minutes ? `every ${s.interval_minutes}m` : "manual only";
@@ -295,8 +315,10 @@ function openCreate() {
     ca_cert_pem: "",
     config: { ...LDAP_DEFAULTS },
     http: { ...HTTP_DEFAULTS },
+    org: { app_id: "", email_domain: "" },
   };
   formErr.value = "";
+  testResult.value = null;
   showModal.value = true;
 }
 
@@ -315,6 +337,23 @@ function openEdit(s: DirectorySource) {
     credential: "",
     ca_cert_pem: "",
   };
+  if (["dingtalk", "wecom", "feishu"].includes(s.kind)) {
+    const c = (s.config ?? {}) as OrgSourceConfig;
+    form.value = {
+      ...base,
+      kind: s.kind,
+      config: { ...LDAP_DEFAULTS },
+      http: { ...HTTP_DEFAULTS },
+      org: {
+        app_id: c.app_id ?? "",
+        email_domain: c.email_domain ?? "",
+      },
+    };
+    formErr.value = "";
+    testResult.value = null;
+    showModal.value = true;
+    return;
+  }
   if (s.kind === "http_json") {
     const c = (s.config ?? {}) as HttpJsonSourceConfig;
     const auth = c.auth ?? "none";
@@ -344,6 +383,7 @@ function openEdit(s: DirectorySource) {
       },
     };
     formErr.value = "";
+    testResult.value = null;
     showModal.value = true;
     return;
   }
@@ -364,6 +404,7 @@ function openEdit(s: DirectorySource) {
     },
   };
   formErr.value = "";
+  testResult.value = null;
   showModal.value = true;
 }
 
@@ -528,6 +569,24 @@ function buildBody(): DirectorySourceBody {
     };
   }
 
+  if (isOrgKind.value) {
+    return {
+      code: f.code.trim(),
+      name: f.name.trim(),
+      kind: f.kind,
+      enabled: f.enabled,
+      priority: Number(f.priority),
+      config: {
+        app_id: f.org.app_id.trim(),
+        email_domain: f.org.email_domain.trim().replace(/^@/, "").toLowerCase(),
+      },
+      credential: f.credential.trim(),
+      ca_cert_pem: undefined,
+      sync_groups: f.sync_groups,
+      interval_minutes: interval ? Number(interval) : null,
+    };
+  }
+
   // Trim before deciding what to omit: the inputs are the only place an operator
   // can introduce whitespace, and the server compares a blank optional attribute
   // against absent rather than against itself.
@@ -573,8 +632,44 @@ function buildBody(): DirectorySourceBody {
 
 /** Whether the selected kind + auth scheme needs a stored secret. */
 function needsCredential(): boolean {
-  if (form.value.kind === "ldap") return true;
+  if (form.value.kind === "ldap" || isOrgKind.value) return true;
   return form.value.http.auth !== "none";
+}
+
+/**
+ * Tests the connection with the form's values exactly as typed.
+ *
+ * The config comes from `buildBody()` because that is the trim-and-omit logic a
+ * save will run — testing a config the save would refuse would be a false
+ * green. The credential is read from the form directly (not the body's
+ * tri-state), since the test only needs this attempt's value: blank on an edit
+ * means "test without one", which the server refuses for kinds that bind —
+ * the message tells the user to type it or use the probe after saving.
+ */
+async function onTestConnection() {
+  testResult.value = null;
+  const f = form.value;
+  testing.value = true;
+  try {
+    const res = await testDirectoryConnection({
+      kind: f.kind,
+      config: buildBody().config,
+      credential: f.credential.trim() || undefined,
+      ca_cert_pem: f.ca_cert_pem.trim() || undefined,
+    });
+    testResult.value = res.ok
+      ? res.matched
+        ? { ok: true, text: "Connected — the user filter matches entries." }
+        : { ok: true, text: "Connected, but the user filter matched no entries." }
+      : { ok: false, text: res.error };
+  } catch (e) {
+    testResult.value = {
+      ok: false,
+      text: e instanceof Error ? e.message : "The test could not run.",
+    };
+  } finally {
+    testing.value = false;
+  }
 }
 
 function validate(): string {
@@ -583,6 +678,23 @@ function validate(): string {
     return "Code may only contain letters, digits, - and _";
   }
   if (!f.name.trim()) return "Name is required";
+
+  if (isOrgKind.value) {
+    if (!f.org.app_id.trim()) {
+      return `The app ID is required for ${orgKindLabel(f.kind)}`;
+    }
+    const domain = f.org.email_domain.trim().replace(/^@/, "");
+    if (!/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(domain)) {
+      return "The email domain must be a domain (e.g. corp.example.com) — members without an address anchor at user-id@domain";
+    }
+    if (!editing.value && !f.credential.trim()) {
+      return "The app secret is required";
+    }
+    if (f.interval_minutes.trim() && Number(f.interval_minutes) < 1) {
+      return "The interval must be at least 1 minute (leave it blank for manual only)";
+    }
+    return "";
+  }
 
   if (f.kind === "http_json") {
     const h = f.http;
@@ -783,6 +895,18 @@ function duration(r: DirectoryRun): string {
   const ms = new Date(r.finished_at).getTime() - new Date(r.started_at).getTime();
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
+
+/** Coarse age of a timestamp ("5m ago"), for the source list's last-run line. */
+function relativeTime(iso: string | null): string {
+  if (!iso) return "";
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 </script>
 
 <template>
@@ -852,6 +976,22 @@ function duration(r: DirectoryRun): string {
               priority {{ s.priority }} · {{ scheduleLabel(s) }} ·
               {{ s.sync_groups ? "groups synced" : "groups ignored" }} ·
               {{ s.ca_cert_set ? "custom CA" : "system CAs" }}
+            </p>
+            <!-- Last run, inline: the list must answer "is this one healthy?"
+                 without opening the history. Null = never ran. -->
+            <p v-if="s.last_status" class="mt-0.5 flex items-center gap-1.5 text-[11px]">
+              <span>Last run</span>
+              <span class="chip" :class="STATUS_CLASS[s.last_status] ?? 'bg-muted/40 text-muted-foreground'">
+                {{ s.last_status }}
+              </span>
+              <span class="text-muted-foreground">{{ relativeTime(s.last_finished_at) }}</span>
+              <span
+                v-if="s.last_error"
+                class="min-w-0 truncate text-destructive"
+                :title="s.last_error"
+              >
+                {{ s.last_error }}
+              </span>
             </p>
           </div>
           <div class="flex shrink-0 items-center gap-2">
@@ -1096,10 +1236,16 @@ function duration(r: DirectoryRun): string {
           @keydown.esc="!saving && (showModal = false)"
         >
           <div class="mb-4 flex items-center justify-between">
-            <h2 class="flex items-center gap-2 text-base font-semibold">
-              <ArrowRightLeft class="h-4 w-4 text-muted-foreground" />
-              {{ editing ? "Edit directory source" : "New directory source" }}
-            </h2>
+            <div>
+              <h2 class="flex items-center gap-2 text-base font-semibold">
+                <ArrowRightLeft class="h-4 w-4 text-muted-foreground" />
+                {{ editing ? "Edit directory source" : "New directory source" }}
+              </h2>
+              <p class="type-meta mt-0.5 text-[11px]">
+                Four decisions, top to bottom: what it is, how to reach it, what a member looks
+                like, how often it runs.
+              </p>
+            </div>
             <button
               class="rounded-xl p-1.5 text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
               type="button"
@@ -1110,272 +1256,399 @@ function duration(r: DirectoryRun): string {
             </button>
           </div>
 
-          <form class="space-y-4" @submit.prevent="onSave">
-            <div class="grid gap-3 sm:grid-cols-3">
-              <div>
-                <label class="type-label mb-1.5 block" for="ds-code">Code</label>
-                id="ds-code" <input
-                  v-model="form.code"
-                  class="field-input"
-                  placeholder="corp-ldap"
-                  pattern="[a-zA-Z0-9_-]+"
-                  :disabled="!!editing"
-                  required
-                />
+          <form @submit.prevent="onSave">
+            <!-- 1 · Source type — the first decision leads the dialog. -->
+            <div class="relative pb-1 pl-9">
+              <span
+                class="absolute left-0 top-0.5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground"
+                aria-hidden="true">1</span
+              >
+              <span class="absolute bottom-0 left-[8px] top-8 w-0.5 rounded bg-border" aria-hidden="true" />
+              <div class="mb-3 flex items-baseline justify-between gap-3">
+                <h3 class="text-sm font-semibold">Source type</h3>
+                <span class="type-meta text-[11px]">Fixed once created</span>
               </div>
-              <div>
-                <label class="type-label mb-1.5 block" for="ds-display-name">Display name</label>
-                id="ds-display-name" <input v-model="form.name" class="field-input" placeholder="Corporate LDAP" required />
-              </div>
-              <div>
-                <label class="type-label mb-1.5 block" for="ds-priority">Priority</label>
-                id="ds-priority" <input v-model.number="form.priority" type="number" min="1" class="field-input" />
-                <p class="type-meta mt-1 text-[11px]">Lower wins</p>
+              <div class="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-source-kind">Source kind</label>
+                  <select id="ds-source-kind" v-model="form.kind" class="field-input" :disabled="!!editing">
+                    <option value="ldap">LDAP (LDAPS)</option>
+                    <option value="http_json">HTTP JSON API</option>
+                    <option value="dingtalk">DingTalk</option>
+                    <option value="wecom">WeCom</option>
+                    <option value="feishu">Feishu</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-display-name">Display name</label>
+                  <input id="ds-display-name" v-model="form.name" class="field-input" placeholder="Corporate LDAP" required />
+                </div>
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-code">Code</label>
+                  <input
+                    id="ds-code"
+                    v-model="form.code"
+                    class="field-input font-mono text-xs"
+                    placeholder="corp-ldap"
+                    pattern="[a-zA-Z0-9_-]+"
+                    :disabled="!!editing"
+                    required
+                  />
+                </div>
               </div>
             </div>
 
-            <div v-if="!editing" class="grid gap-3 sm:grid-cols-3">
-              <div class="sm:col-span-1">
-                <label class="type-label mb-1.5 block" for="ds-source-kind">Source kind</label>
-                id="ds-source-kind" <select v-model="form.kind" class="field-input">
-                  <option value="ldap">LDAP (LDAPS)</option>
-                  <option value="http_json">HTTP JSON API</option>
-                </select>
-                <p class="type-meta mt-1 text-[11px]">Cannot be changed later.</p>
-              </div>
-            </div>
-
-            <template v-if="form.kind === 'ldap'">
-              <div class="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label class="type-label mb-1.5 block" for="ds-ldaps-url">LDAPS URL</label>
-                  id="ds-ldaps-url" <input
-                    v-model="form.config.url"
-                    class="field-input"
-                    placeholder="ldaps://ldap.corp.example.com:636"
-                    required
-                  />
-                  <p class="type-meta mt-1 text-[11px]">
-                    Must be ldaps:// — certificate verification cannot be turned off.
-                  </p>
-                </div>
-                <div>
-                  <label class="type-label mb-1.5 block" for="ds-ldap-credential">
-                    Service-account password
-                    {{ editing ? "(leave blank to keep the stored one)" : "" }}
-                  </label>
-                  <input
-                    id="ds-ldap-credential"
-                    v-model="form.credential"
-                    type="password"
-                    class="field-input"
-                    :placeholder="editing ? '••••••••' : 'Password for the bind DN'"
-                    autocomplete="new-password"
-                    :required="!editing"
-                  />
-                </div>
+            <!-- 2 · Connection — per-kind reach settings, with the live test beside them. -->
+            <div class="relative mt-5 border-t border-border/40 pl-9 pt-4">
+              <span
+                class="absolute left-0 top-5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground"
+                aria-hidden="true">2</span
+              >
+              <span class="absolute bottom-2 left-[8px] top-10 w-0.5 rounded bg-border" aria-hidden="true" />
+              <div class="mb-3 flex items-center justify-between gap-3">
+                <h3 class="text-sm font-semibold">Connection</h3>
+                <UiButton
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  :disabled="testing || saving"
+                  @click="onTestConnection"
+                >
+                  <RefreshCw class="h-3.5 w-3.5" :class="testing && 'animate-spin'" />
+                  {{ testing ? "Testing…" : "Test connection" }}
+                </UiButton>
               </div>
 
-              <div class="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label class="type-label mb-1.5 block" for="ds-bind-dn">Bind DN</label>
-                  id="ds-bind-dn" <input
-                    v-model="form.config.bind_dn"
-                    class="field-input"
-                    placeholder="cn=svc-signet,ou=service,dc=corp,dc=example,dc=com"
-                    required
-                  />
-                </div>
-                <div>
-                  <label class="type-label mb-1.5 block" for="ds-page-size">Page size</label>
-                  id="ds-page-size" <input
-                    v-model.number="form.config.page_size"
-                    type="number"
-                    min="1"
-                    max="1000"
-                    class="field-input"
-                  />
-                  <p class="type-meta mt-1 text-[11px]">AD caps paged searches at 1000</p>
-                </div>
-              </div>
-
-              <div>
-                <label class="type-label mb-1.5 block" for="ds-ca-certificate-optional">CA certificate (optional)</label>
-                id="ds-ca-certificate-optional" <textarea
-                  v-model="form.ca_cert_pem"
-                  rows="3"
-                  class="field-input font-mono text-[11px]"
-                  :placeholder="
-                    editing && !form.ca_cert_pem
-                      ? 'A certificate is stored — leave blank to keep it for a self-signed directory'
-                      : 'PEM for a self-signed / internal CA. Leave blank to use the system trust store.'
-                  "
-                />
-              </div>
-            </template>
-
-            <template v-else>
-              <div class="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label class="type-label mb-1.5 block" for="ds-endpoint-url">Endpoint URL</label>
-                  id="ds-endpoint-url" <input
-                    v-model="form.http.url"
-                    class="field-input"
-                    placeholder="https://directory.corp.example.com/api/users"
-                    required
-                  />
-                  <p class="type-meta mt-1 text-[11px]">
-                    Must be http(s):// and publicly routable, unless the deployment opted into
-                    private networks. Redirects are not followed.
-                  </p>
-                </div>
-                <div>
-                  <label class="type-label mb-1.5 block" for="ds-auth">Auth</label>
-                  id="ds-auth" <select v-model="form.http.auth" class="field-input">
-                    <option value="bearer">Bearer token</option>
-                    <option value="basic">Basic (username + password)</option>
-                    <option value="none">None</option>
-                  </select>
-                </div>
-              </div>
-
-              <div class="grid gap-3 sm:grid-cols-2">
-                <div v-if="form.http.auth === 'basic'">
-                  <label class="type-label mb-1.5 block" for="ds-username">Username</label>
-                  id="ds-username" <input
-                    v-model="form.http.basic_username"
-                    class="field-input"
-                    placeholder="svc-signet"
-                    :required="form.http.auth === 'basic'"
-                  />
-                </div>
-                <div v-if="form.http.auth !== 'none'">
-                  <label class="type-label mb-1.5 block" for="ds-http-credential">
-                    {{ form.http.auth === "bearer" ? "Token" : "Password" }}
-                    {{ editing ? "(leave blank to keep the stored one)" : "" }}
-                  </label>
-                  <input
-                    id="ds-http-credential"
-                    v-model="form.credential"
-                    type="password"
-                    class="field-input"
-                    :placeholder="editing ? '••••••••' : 'Secret sent with every request'"
-                    autocomplete="new-password"
-                    :required="!editing"
-                  />
-                </div>
-              </div>
-
-              <div class="grid gap-3 sm:grid-cols-4">
-                <div>
-                  <label class="type-label mb-1.5 block" for="ds-pagination">Pagination</label>
-                  id="ds-pagination" <select v-model="form.http.pagination" class="field-input">
-                    <option value="none">None (single response)</option>
-                    <option value="page">Page number</option>
-                    <option value="cursor">Cursor</option>
-                  </select>
-                </div>
-                <template v-if="form.http.pagination === 'page'">
+              <template v-if="form.kind === 'ldap'">
+                <div class="grid gap-3 sm:grid-cols-2">
                   <div>
-                    <label class="type-label mb-1.5 block" for="ds-page-param">Page param</label>
-                    id="ds-page-param" <input v-model="form.http.page_param" class="field-input font-mono text-xs" />
+                    <label class="type-label mb-1.5 block" for="ds-ldaps-url">LDAPS URL</label>
+                    <input
+                      id="ds-ldaps-url"
+                      v-model="form.config.url"
+                      class="field-input"
+                      placeholder="ldaps://ldap.corp.example.com:636"
+                      required
+                    />
+                    <p class="type-meta mt-1 text-[11px]">
+                      Must be ldaps:// — certificate verification cannot be turned off.
+                    </p>
                   </div>
                   <div>
-                    <label class="type-label mb-1.5 block" for="ds-size-param">Size param</label>
-                    id="ds-size-param" <input v-model="form.http.page_size_param" class="field-input font-mono text-xs" />
+                    <label class="type-label mb-1.5 block" for="ds-ldap-credential">
+                      Service-account password
+                      {{ editing ? "(leave blank to keep the stored one)" : "" }}
+                    </label>
+                    <input
+                      id="ds-ldap-credential"
+                      v-model="form.credential"
+                      type="password"
+                      class="field-input"
+                      :placeholder="editing ? '••••••••' : 'Password for the bind DN'"
+                      autocomplete="new-password"
+                      :required="!editing"
+                    />
                   </div>
+                </div>
+                <div class="mt-3 grid gap-3 sm:grid-cols-2">
                   <div>
-                    <label class="type-label mb-1.5 block" for="ds-page-size-max-pages">Page size / max pages</label>
-                    <div class="flex gap-2">
-                      id="ds-page-size-max-pages" <input
-                        v-model.number="form.http.page_size"
-                        type="number"
-                        min="1"
-                        max="1000"
-                        class="field-input"
-                      />
-                      <input
-                        v-model.number="form.http.max_pages"
-                        type="number"
-                        min="1"
-                        class="field-input"
-                      />
-                    </div>
-                  </div>
-                </template>
-                <template v-else-if="form.http.pagination === 'cursor'">
-                  <div>
-                    <label class="type-label mb-1.5 block" for="ds-cursor-param">Cursor param</label>
-                    id="ds-cursor-param" <input v-model="form.http.cursor_param" class="field-input font-mono text-xs" />
-                  </div>
-                  <div>
-                    <label class="type-label mb-1.5 block" for="ds-next-cursor-path">Next-cursor path</label>
-                    id="ds-next-cursor-path" <input
-                      v-model="form.http.cursor_next_path"
-                      class="field-input font-mono text-xs"
-                      placeholder="paging.next"
+                    <label class="type-label mb-1.5 block" for="ds-bind-dn">Bind DN</label>
+                    <input
+                      id="ds-bind-dn"
+                      v-model="form.config.bind_dn"
+                      class="field-input"
+                      placeholder="cn=svc-signet,ou=service,dc=corp,dc=example,dc=com"
+                      required
                     />
                   </div>
                   <div>
-                    <label class="type-label mb-1.5 block" for="ds-max-pages">Max pages</label>
-                    id="ds-max-pages" <input
-                      v-model.number="form.http.max_pages"
+                    <label class="type-label mb-1.5 block" for="ds-page-size">Page size</label>
+                    <input
+                      id="ds-page-size"
+                      v-model.number="form.config.page_size"
                       type="number"
                       min="1"
+                      max="1000"
                       class="field-input"
                     />
+                    <p class="type-meta mt-1 text-[11px]">AD caps paged searches at 1000</p>
                   </div>
-                </template>
-              </div>
-            </template>
+                </div>
+                <div class="mt-3">
+                  <label class="type-label mb-1.5 block" for="ds-ca-certificate-optional">CA certificate (optional)</label>
+                  <textarea
+                    id="ds-ca-certificate-optional"
+                    v-model="form.ca_cert_pem"
+                    rows="3"
+                    class="field-input font-mono text-[11px]"
+                    :placeholder="
+                      editing && !form.ca_cert_pem
+                        ? 'A certificate is stored — leave blank to keep it for a self-signed directory'
+                        : 'PEM for a self-signed / internal CA. Leave blank to use the system trust store.'
+                    "
+                  />
+                </div>
+              </template>
 
-            <div class="border-t border-border/40 pt-4">
-              <div class="mb-3 flex items-baseline gap-2">
-                <h3 class="text-sm font-semibold">Field mapping</h3>
-                <p class="type-meta text-[11px]">
+              <template v-else-if="form.kind === 'http_json'">
+                <div class="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label class="type-label mb-1.5 block" for="ds-endpoint-url">Endpoint URL</label>
+                    <input
+                      id="ds-endpoint-url"
+                      v-model="form.http.url"
+                      class="field-input"
+                      placeholder="https://directory.corp.example.com/api/users"
+                      required
+                    />
+                    <p class="type-meta mt-1 text-[11px]">
+                      Must be http(s):// and publicly routable, unless the deployment opted into
+                      private networks. Redirects are not followed.
+                    </p>
+                  </div>
+                  <div>
+                    <label class="type-label mb-1.5 block" for="ds-auth">Auth</label>
+                    <select id="ds-auth" v-model="form.http.auth" class="field-input">
+                      <option value="bearer">Bearer token</option>
+                      <option value="basic">Basic (username + password)</option>
+                      <option value="none">None</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="mt-3 grid gap-3 sm:grid-cols-2">
+                  <div v-if="form.http.auth === 'basic'">
+                    <label class="type-label mb-1.5 block" for="ds-username">Username</label>
+                    <input
+                      id="ds-username"
+                      v-model="form.http.basic_username"
+                      class="field-input"
+                      placeholder="svc-signet"
+                      :required="form.http.auth === 'basic'"
+                    />
+                  </div>
+                  <div v-if="form.http.auth !== 'none'">
+                    <label class="type-label mb-1.5 block" for="ds-http-credential">
+                      {{ form.http.auth === "bearer" ? "Token" : "Password" }}
+                      {{ editing ? "(leave blank to keep the stored one)" : "" }}
+                    </label>
+                    <input
+                      id="ds-http-credential"
+                      v-model="form.credential"
+                      type="password"
+                      class="field-input"
+                      :placeholder="editing ? '••••••••' : 'Secret sent with every request'"
+                      autocomplete="new-password"
+                      :required="!editing"
+                    />
+                  </div>
+                </div>
+
+                <div class="mt-3 grid gap-3 sm:grid-cols-4">
+                  <div>
+                    <label class="type-label mb-1.5 block" for="ds-pagination">Pagination</label>
+                    <select id="ds-pagination" v-model="form.http.pagination" class="field-input">
+                      <option value="none">None (single response)</option>
+                      <option value="page">Page number</option>
+                      <option value="cursor">Cursor</option>
+                    </select>
+                  </div>
+                  <template v-if="form.http.pagination === 'page'">
+                    <div>
+                      <label class="type-label mb-1.5 block" for="ds-page-param">Page param</label>
+                      <input id="ds-page-param" v-model="form.http.page_param" class="field-input font-mono text-xs" />
+                    </div>
+                    <div>
+                      <label class="type-label mb-1.5 block" for="ds-size-param">Size param</label>
+                      <input id="ds-size-param" v-model="form.http.page_size_param" class="field-input font-mono text-xs" />
+                    </div>
+                    <div>
+                      <label class="type-label mb-1.5 block" for="ds-page-size-max-pages">Page size / max pages</label>
+                      <div class="flex gap-2">
+                        <input
+                          id="ds-page-size-max-pages"
+                          v-model.number="form.http.page_size"
+                          type="number"
+                          min="1"
+                          max="1000"
+                          class="field-input"
+                        />
+                        <input v-model.number="form.http.max_pages" type="number" min="1" class="field-input" />
+                      </div>
+                    </div>
+                  </template>
+                  <template v-else-if="form.http.pagination === 'cursor'">
+                    <div>
+                      <label class="type-label mb-1.5 block" for="ds-cursor-param">Cursor param</label>
+                      <input id="ds-cursor-param" v-model="form.http.cursor_param" class="field-input font-mono text-xs" />
+                    </div>
+                    <div>
+                      <label class="type-label mb-1.5 block" for="ds-next-cursor-path">Next-cursor path</label>
+                      <input
+                        id="ds-next-cursor-path"
+                        v-model="form.http.cursor_next_path"
+                        class="field-input font-mono text-xs"
+                        placeholder="paging.next"
+                      />
+                    </div>
+                    <div>
+                      <label class="type-label mb-1.5 block" for="ds-max-pages">Max pages</label>
+                      <input id="ds-max-pages" v-model.number="form.http.max_pages" type="number" min="1" class="field-input" />
+                    </div>
+                  </template>
+                </div>
+              </template>
+
+              <template v-if="isOrgKind">
+                <div class="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label class="type-label mb-1.5 block" for="ds-org-app-id">App ID</label>
+                    <input
+                      id="ds-org-app-id"
+                      v-model="form.org.app_id"
+                      class="field-input font-mono text-xs"
+                      :placeholder="{ dingtalk: 'AppKey', wecom: 'CorpID', feishu: 'cli_xxx' }[form.kind]"
+                      required
+                    />
+                    <p class="type-meta mt-1 text-[11px]">
+                      {{
+                        {
+                          dingtalk: "The app's AppKey on the DingTalk open platform",
+                          wecom: "The Corp ID from the WeCom admin console",
+                          feishu: "The app's App ID on the Feishu open platform",
+                        }[form.kind]
+                      }}
+                    </p>
+                  </div>
+                  <div>
+                    <label class="type-label mb-1.5 block" for="ds-org-email-domain">Email domain</label>
+                    <input
+                      id="ds-org-email-domain"
+                      v-model="form.org.email_domain"
+                      class="field-input font-mono text-xs"
+                      placeholder="corp.example.com"
+                      required
+                    />
+                    <p class="type-meta mt-1 text-[11px]">
+                      Members without an address anchor at user-id@this domain; real addresses win.
+                    </p>
+                  </div>
+                </div>
+                <div class="mt-3">
+                  <label class="type-label mb-1.5 block" for="ds-org-credential">
+                    App secret <span v-if="editing" class="font-normal">(leave blank to keep current)</span>
+                  </label>
+                  <input
+                    id="ds-org-credential"
+                    v-model="form.credential"
+                    type="password"
+                    class="field-input"
+                    placeholder="••••••••••"
+                    autocomplete="new-password"
+                    :required="!editing"
+                  />
+                  <p class="type-meta mt-1 text-[11px]">
+                    The platform decides the contact scope: whatever departments the app can see is what syncs.
+                  </p>
+                </div>
+              </template>
+
+              <p
+                v-if="testResult"
+                class="notice mt-3 text-[11px]"
+                :class="testResult.ok ? 'notice-success' : 'notice-danger'"
+                :title="testResult.text"
+              >
+                {{ testResult.text }}
+              </p>
+              <p v-else class="type-meta mt-3 text-[10px] text-muted-foreground">
+                Opens a real connection with the values above; nothing is saved. LDAP tests the bind
+                and the user filter; HTTP JSON and org platforms fetch the first entry.
+              </p>
+            </div>
+
+            <!-- 3 · What a member looks like — mapping for LDAP/HTTP, a fixed
+                 shape for org platforms. -->
+            <div class="relative mt-5 border-t border-border/40 pl-9 pt-4">
+              <span
+                class="absolute left-0 top-5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground"
+                aria-hidden="true">3</span
+              >
+              <span class="absolute bottom-2 left-[8px] top-10 w-0.5 rounded bg-border" aria-hidden="true" />
+              <div class="mb-3 flex items-baseline justify-between gap-3">
+                <h3 class="text-sm font-semibold">What a member looks like</h3>
+                <span class="type-meta text-[11px]">{{
+                  isOrgKind ? "Fixed by the platform" : "Paste a sample to check against real data"
+                }}</span>
+              </div>
+
+              <div v-if="isOrgKind" class="inset mono text-[11px] leading-[1.7]">
+                user_id&ensp;→ external identity (stable)<br />
+                name&ensp;&ensp;→ display name<br />
+                email&ensp;→ address, or user-id@{{
+                  form.org.email_domain.trim() || "the email domain"
+                }}
+                when absent<br />
+                dept_id_list → direct department names (the <b>groups</b> claim)
+              </div>
+              <template v-else>
+                <p class="type-meta mb-3 text-[11px]">
                   Paste a sample on the left, then pick each field's source from the list. Nothing
                   is written until you save.
                 </p>
-              </div>
-              <MappingPanel
-                :kind="form.kind"
-                :model-value="mappingValue"
-                :config="previewInput"
-                :sync-groups="form.sync_groups"
-                :source-code="editing"
-                @update:model-value="applyMapping"
-              />
-            </div>
-
-            <div class="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label class="type-label mb-1.5 block" for="ds-sync-interval-minutes">Sync interval (minutes)</label>
-                id="ds-sync-interval-minutes" <input
-                  v-model="form.interval_minutes"
-                  type="number"
-                  min="1"
-                  class="field-input"
-                  placeholder="Blank = manual only"
+                <MappingPanel
+                  :kind="form.kind"
+                  :model-value="mappingValue"
+                  :config="previewInput"
+                  :sync-groups="form.sync_groups"
+                  :source-code="editing"
+                  @update:model-value="applyMapping"
                 />
-                <p class="type-meta mt-1 text-[11px]">
-                  The background scheduler runs the source this often.
-                </p>
+              </template>
+            </div>
+
+            <!-- 4 · Sync schedule & options. -->
+            <div class="relative mt-5 border-t border-border/40 pl-9 pt-4">
+              <span
+                class="absolute left-0 top-5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground"
+                aria-hidden="true">4</span
+              >
+              <div class="mb-3 flex items-baseline justify-between gap-3">
+                <h3 class="text-sm font-semibold">Sync schedule &amp; options</h3>
               </div>
-              <div class="space-y-2 pt-6">
-                <label class="flex items-center gap-2 text-sm">
-                  <input v-model="form.enabled" type="checkbox" class="rounded" />
-                  Enabled (scheduled and able to authenticate users)
-                </label>
-                <label class="flex items-center gap-2 text-sm">
-                  <input v-model="form.sync_groups" type="checkbox" class="rounded" />
-                  Sync group membership
-                </label>
+              <div class="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-sync-interval-minutes">Interval (minutes)</label>
+                  <input
+                    id="ds-sync-interval-minutes"
+                    v-model="form.interval_minutes"
+                    type="number"
+                    min="1"
+                    class="field-input"
+                    placeholder="Blank = manual only"
+                  />
+                  <p class="type-meta mt-1 text-[11px]">The background scheduler runs the source this often.</p>
+                </div>
+                <div>
+                  <label class="type-label mb-1.5 block" for="ds-priority">Priority</label>
+                  <input id="ds-priority" v-model.number="form.priority" type="number" min="1" class="field-input" />
+                  <p class="type-meta mt-1 text-[11px]">Lower wins when two sources list the same person.</p>
+                </div>
+                <div class="space-y-2 pt-6">
+                  <label class="flex items-center gap-2 text-sm">
+                    <input v-model="form.enabled" type="checkbox" class="rounded" />
+                    Enabled
+                  </label>
+                  <label class="flex items-center gap-2 text-sm">
+                    <input v-model="form.sync_groups" type="checkbox" class="rounded" />
+                    Sync group membership
+                  </label>
+                </div>
               </div>
             </div>
 
-            <p v-if="formErr" class="field-error">{{ formErr }}</p>
+            <p v-if="formErr" class="field-error mt-4">{{ formErr }}</p>
 
-            <div class="flex justify-end gap-2 pt-1">
+            <div class="mt-4 flex justify-end gap-2 border-t border-border/40 pt-4">
               <UiButton type="button" variant="ghost" size="sm" :disabled="saving" @click="showModal = false">
                 Cancel
               </UiButton>

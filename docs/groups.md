@@ -22,9 +22,10 @@ Nodes may nest, and the tree is what the OIDC `groups` claim reads.
 
 Membership is a `users` column, not a join table: `users.groups` holds
 locally-managed membership, and `users.directory_groups` holds membership
-written by directory sync. Both store ids. The two are kept apart so a sync that
-replaces `directory_groups` cannot clobber a group an administrator assigned by
-hand.
+written by directory sync and SCIM pushes — plus an administrator's member
+edits on upstream-owned groups. Both store ids. The two are kept apart so a
+sync that replaces `directory_groups` cannot clobber a group an administrator
+assigned by hand.
 
 Reads resolve ids back to names through `signet_group_names(uuid[])`
 , so renames do not rewrite every member row. Writes go
@@ -36,15 +37,16 @@ dashboard all see names.
 
 | `source` | Name | Membership | Existence |
 |---|---|---|---|
-| `local` | dashboard | dashboard | dashboard |
-| `scim` | SCIM client | SCIM client | SCIM client |
-| `directory` | directory sync | directory sync | directory sync |
+| `local` | dashboard | dashboard (`users.groups`) | dashboard |
+| `scim` | SCIM client | dashboard **and** SCIM client | SCIM client |
+| `directory` | directory sync | dashboard **and** directory sync | directory sync |
 
 Only a `local` node is editable end to end. A `scim` or `directory` node appears
-in the tree and can be moved under another parent, but its name and membership
-stay owned by its source — an edit here would be silently undone by the next
-sync, so the API refuses it instead. Deleting such a node is likewise refused;
-it disappears when the source stops listing it.
+in the tree, can be moved under another parent, and its membership can be
+edited: the edit lands in `users.directory_groups`, the same column the
+group's own writer uses, so the `groups` claim unions it and the next sync
+neither undoes it nor erases it. Rename and deletion stay owned by the source
+and are refused here; such a node disappears when the source stops listing it.
 
 ## 3. OIDC claim semantics
 
@@ -95,6 +97,10 @@ itself. A rejected move returns `400` and leaves the tree untouched.
 - **SCIM** (`/scim/v2/Groups`) creates and owns `source = 'scim'` nodes. A SCIM
   delete tombstones the row rather than dropping it, so the
   membership it removed stays explainable in the audit trail.
+- **Membership edits on upstream-owned groups** (from the tree or a member
+  list) land in `users.directory_groups` — the same column SCIM and directory
+  sync write — so an administrator's addition or removal survives the next
+  sync run; the audit event records which column was cleared.
 - **Directory sync** creates and owns `source = 'directory'` nodes and sweeps
   its own empty, child-less groups after a successful run.
 - Neither source touches a `local` node, and a `local` node never blocks a

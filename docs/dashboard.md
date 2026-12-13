@@ -85,9 +85,6 @@ an OAuth client and becomes its owner, with no administrator approval involved.
 ### Overview
 
 - User / role / client totals (global stat cards)
-- **App filter** (top right): all apps, one connected app, or `Signet (direct)`
-  (sign-ins with no app attribution). The filter applies to the login totals, the
-  trend chart, recent sign-ins and the distribution charts below
 - **Login trend**: 30 days, overlaying daily / 7-day rolling / 30-day rolling
   counts; the 24h · 7d · 30d totals stay in the top right
 - **Logins by app**: per-app sign-ins over 30 days (top 10 horizontal bars;
@@ -110,6 +107,12 @@ an OAuth client and becomes its owner, with no administrator approval involved.
   lost). Required steps cannot be dismissed until they pass; SMTP and the
   second administrator are advisory and do not block. Once dismissed it reopens
   from the header (`Setup guide · n/5`)
+- **Directory sync decisions**: when upstream entries wait for a decision
+  (a claimed email or username), a small event feed at the foot of the page —
+  newest first, three visible, each row naming the person, the conflict and
+  its source, older ones counted in a "+ n more" line. Every row leads to
+  **Directory sync**, which stays the one place decisions are made; with
+  nothing waiting the block is absent
 - Sign-in detail lives in **Audit logs** (Overview does not inline a recent list, to avoid duplicating Audit logs /
   Activity)
 
@@ -143,16 +146,28 @@ The sign-in participants, one page each:
   Clients): create / edit / enable · disable / rotate secret / delete / test
   drive, with the manager boundary and IP allowlists described below
 - **Providers** (`/providers`, admin) — upstream identity providers people sign
-  in with: add, edit, delete and enable/disable via GitHub / Google / Feishu /
-  WeChat Open Platform / generic OIDC; each provider shows its **Callback URL**
-  and the number of bound accounts; an empty secret on edit means "keep
-  unchanged" (secrets are never returned). The dialog follows the operator's
-  work: type & name (name and code are suggested from the type until edited),
-  credentials with one line of per-type console guidance, the **exact callback
-  URL** to paste into the provider's console, and — for generic OIDC — a
-  **Check** button that fetches the discovery document live (same outbound
-  policy as a real sign-in, uncached) and shows the endpoints it names, so a
-  typo'd issuer fails here rather than at first sign-in
+  in with: add, edit, delete and enable/disable GitHub / Google / Feishu /
+  WeChat Open Platform / DingTalk / WeCom / generic OIDC, one table row each —
+  provider (icon, name, code, a `Disabled` chip when off), **Check** (the real
+  state, see below), type (with the OIDC issuer under it), linked-account
+  count, and a **Test** button beside the row menu. Enabled rows sort first.
+  The callback URL is a setup-time artifact: the page shows the shared **URL
+  pattern** once, and each provider's exact URL lives in its edit dialog.
+  **Test** runs the credential leg of a real sign-in through the same adapter
+  the live flow uses — the org/app token fetch for DingTalk / WeCom / Feishu,
+  a token-endpoint probe for GitHub, a refresh-grant probe for
+  Google, a probe code for WeChat, a live discovery fetch for OIDC — and
+  stores the answer on the row, so Check shows the last verdict with its age
+  (green `Verified`, red `Failed`, grey `Not checked`). A failed check expands
+  under its row — the error names the exact call it made (endpoint, credential
+  leg) and carries the upstream's own message verbatim; credentials and query
+  strings are never echoed. The dialog follows the operator's work: type & name (name and code are
+  suggested from the type until edited), credentials with one line of per-type
+  console guidance, the **exact callback URL** to paste into the provider's
+  console, and — for generic OIDC — a **Check** button that fetches the
+  discovery document live (uncached) so a typo'd issuer fails here rather than
+  at first sign-in. The page covers sign-in only; bringing people in from a
+  directory is configured under **Directory sync**
 - **Devices** (`/devices`) — device-authorization ceremonies across the tenant,
   with **Revoke** for pending or approved grants (an approved grant's refresh
   tokens die with it); the human's approval page stays `/device`
@@ -262,13 +277,17 @@ same pane:
 
 Both ways directory users get into Signet, on one page:
 
-- **Sources** (pull): LDAP or HTTP JSON sources, one row each with its
-  endpoint, schedule and enabled state; **New source** opens the create/edit
-  dialog (mapping panel per kind), the row menu offers **Edit**, **Sync now**
-  and **Delete**. Lowest priority wins when two directories list the same
-  person; turning a source off stops its users signing in through it and hands
-  their accounts back to local administration. Sync conflicts appear in their
-  own panel above the list (`directory.conflict.opened` / `.resolved`)
+- **Sources** (pull): LDAP, HTTP JSON or org-platform (钉钉 / 企业微信 / 飞书) sources, one row each with its
+  endpoint, schedule, enabled state and **the last run inline** (status chip,
+  how long ago, and the error on a failure) — the list answers "is this source
+  healthy?" without opening the run history; **New source** opens the create/edit
+  dialog (mapping panel for LDAP/HTTP; a two-field form for org platforms) whose **Test connection** button opens a real
+  connection with the form's values as typed, before anything is saved; the row
+  menu offers **Edit**, **Sync now** and **Delete**. Lowest priority wins when
+  two directories list the same person; turning a source off stops its users
+  signing in through it and hands their accounts back to local administration.
+  Sync conflicts appear in their own panel above the list
+  (`directory.conflict.opened` / `.resolved`)
 - **SCIM v2 (push)**: the provisioning API consumed by Okta / Entra ID / HR
   systems — the push counterpart to the pull sources. Shows the enable state
   and the endpoint, and offers **generate / rotate / revoke** for the bearer
@@ -281,10 +300,14 @@ Both ways directory users get into Signet, on one page:
 The outbound side of the audit trail: every audit event is pushed to each
 enabled subscription, so this page lives next to **Audit logs**.
 
-- List / create / delete subscriptions, type **Feishu** (custom bot with card
+- List / create / edit / delete subscriptions, type **Feishu** (custom bot with card
   rendering and signature verification) or **Generic** (raw JSON plus an
   `x-signet-signature` HMAC header)
-- Per-subscription recent deliveries with the status code and outcome
+- The edit dialog rotates the URL, the kind and the signing secret, toggles
+  delivery on/off, and replaces the event subscription
+- A **Delivery history** dialog per subscription: paged, one row per outbox
+  attempt with the action, the attempt number, status and duration; a failed row
+  expands to the transport error and the receiver's own (truncated) response body
 - The old `/integrations` URL redirects here. SCIM provisioning moved to
   **Directory sync** and the WebAuthn relying-party identity to **Settings →
   Server identity**.

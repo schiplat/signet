@@ -101,6 +101,35 @@
   ::selection {
     background: hsl(214 90% 52% / 0.2);
   }
+
+  /*
+   * One scrollbar everywhere — the sidebar rail, dialogs, tables, the page
+   * itself. Thin and pale with a transparent track: the default 16px bar is
+   * out of scale next to an 8px-radius control, and per-area variants would
+   * only reintroduce it. Firefox gets the two-property shorthand.
+   */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--foreground) / 0.14) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    background: hsl(var(--foreground) / 0.14);
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--foreground) / 0.24);
+  }
 }
 
 @layer components {

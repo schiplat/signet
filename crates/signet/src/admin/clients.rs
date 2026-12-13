@@ -714,8 +714,16 @@ async fn set_enabled(state: &AppState, id: Uuid, enabled: bool) -> AppResult<Adm
 /// The grant types a client may be registered for. `client_credentials` makes
 /// the client a standalone principal with no user behind its tokens, so it is
 /// opt-in per client rather than part of the default pair.
-pub(crate) const ALLOWED_GRANT_TYPES: &[&str] =
-    &["authorization_code", "refresh_token", "client_credentials"];
+pub(crate) const ALLOWED_GRANT_TYPES: &[&str] = &[
+    "authorization_code",
+    "refresh_token",
+    "client_credentials",
+    // RFC 8628: the device grant rides the same registration field — the
+    // authorization endpoint refuses any client whose grant list does not
+    // carry it, so without this entry the device flow had no path to a
+    // registered client at all.
+    "urn:ietf:params:oauth:grant-type:device_code",
+];
 
 fn normalize_grant_types(grants: Option<&Vec<String>>, default: &[&str]) -> AppResult<Vec<String>> {
     let Some(grants) = grants else {

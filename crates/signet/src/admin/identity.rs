@@ -144,7 +144,7 @@ async fn revoke_device(
     };
     if let Some(user_id) = user_id {
         sqlx::query(
-            "UPDATE refresh_tokens SET revoked_at = NOW() \\
+            "UPDATE refresh_tokens SET revoked_at = NOW() \
              WHERE user_id = $1 AND client_id = $2 AND revoked_at IS NULL",
         )
         .bind(user_id)

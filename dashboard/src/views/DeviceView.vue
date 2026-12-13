@@ -85,7 +85,7 @@ const signedIn = computed(() => auth.isAuthenticated);
         <p class="type-meta">Device sign-in request</p>
       </div>
 
-      <!-- 未登录：先去登录，回来再验码 -->
+      <!-- Not signed in: sign in first, then return to verify the code. -->
       <div v-if="!signedIn" class="surface-card space-y-4 p-6 text-center">
         <p class="text-sm">
           Sign in first, then come back to this page to approve the device.
@@ -104,7 +104,7 @@ const signedIn = computed(() => auth.isAuthenticated);
       </div>
 
       <template v-else>
-        <!-- 输入码（未带 code 时） -->
+        <!-- The user-entered code (when the URL carries no code). -->
         <div v-if="!outcome" class="surface-card space-y-4 p-6">
           <div class="space-y-1.5">
             <label class="type-label" for="device-code">Device code</label>
@@ -130,7 +130,7 @@ const signedIn = computed(() => auth.isAuthenticated);
           <p v-if="error" class="field-error">{{ error }}</p>
         </div>
 
-        <!-- 确认：谁要什么 -->
+        <!-- Confirm: who wants access to what. -->
         <div v-else-if="pending" class="surface-card space-y-5 p-6">
           <div class="text-center">
             <p class="text-sm">
@@ -161,7 +161,7 @@ const signedIn = computed(() => auth.isAuthenticated);
           <p v-if="error" class="field-error">{{ error }}</p>
         </div>
 
-        <!-- 结果 -->
+        <!-- Result. -->
         <div v-else class="surface-card space-y-3 p-6 text-center">
           <p class="text-sm font-medium">
             {{

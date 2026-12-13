@@ -23,8 +23,9 @@ These English documents are the source of truth. Chinese translations live in
 |---|---|
 | [Dashboard](./dashboard.md) | Pages, roles and permissions, Settings, My apps, the Identity pages (Applications, Providers, Devices, Consents), Directory, keyboard and accessibility |
 | [MFA](./mfa.md) | TOTP + recovery codes, enforcement policy, session model, API and audit actions |
-| [Directory sync](./directory-sync.md) | LDAP / HTTP JSON pull, bind-through sign-in, scheduling, `signet sync` CLI, SCIM push hardening |
+| [Directory sync](./directory-sync.md) | LDAP / HTTP JSON / org-platform (DingTalk, WeCom, Feishu) pull, bind-through sign-in, scheduling, `signet sync` CLI, SCIM push hardening |
 | [Directory mapping UX](./directory-mapping-ux.md) | The field-mapping interaction spec shared by both pull kinds (English only) |
+| [ECS mapping](./ecs.md) | Audit and access-log fields mapped onto Elastic Common Schema, with an ingest pipeline (English only) |
 
 ## Integrate it
 
@@ -49,13 +50,11 @@ yet and are listed here so no page promises them:
 | Item | Detail |
 |---|---|
 | SMS-verified phone binding | `phone` is unverified contact information; binding needs an SMS gateway plus sending rate limits and replay protection |
-| SCIM groups in `directory_groups`: dashboard tree membership editing | SCIM membership rides `directory_groups` and shows in counts and the claim, but the tree's member editor writes the local column for SCIM-owned groups; removing a SCIM member from the tree clears it from either column |
-| Upstream sample probe: raw-attribute view | The probe returns the normalized entry (what a run reads); the raw upstream attribute document still comes from a paste |
-| Webhook receiver management | Subscription is set at creation and via `PATCH /admin/webhooks/{id}`; a full webhook edit form (URL/kind rotation in place) is not built |
+| RFC 5424 syslog delivery | Webhook delivery already carries every event; a native syslog outlet (filters, severity, transport) is future work |
 
-Deliberately out of scope: SAML, DingTalk/WeCom connectors, horizontal scaling
-with multiple active instances, hierarchical department-prefix matching, and
-WebAuthn attestation pinning (any WebAuthn authenticator is accepted).
+Deliberately out of scope: SAML, horizontal scaling with multiple active
+instances, hierarchical department-prefix matching, and WebAuthn attestation
+pinning (any WebAuthn authenticator is accepted).
 
 ## Conventions in these documents
 

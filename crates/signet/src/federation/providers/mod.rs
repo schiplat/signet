@@ -4,19 +4,40 @@
 //! Endpoint URLs are fixed (GitHub/Google/Feishu/WeChat) or discovered
 //! (generic OIDC via `{issuer}/.well-known/openid-configuration`).
 
+mod dingtalk;
 mod feishu;
 mod github;
 mod google;
 mod oidc;
 mod wechat;
+mod wecom;
 
+pub use dingtalk::DingTalk;
 pub use feishu::Feishu;
 pub use github::GitHub;
 pub use google::Google;
 pub use oidc::{fetch_discovery_doc, GenericOidc};
 pub use wechat::WeChat;
+pub use wecom::WeCom;
 
-use super::provider::{get_json, ProviderConfig, TokenSet};
+/// The adapter for a built-in provider type, shared by the sign-in flow and
+/// the admin credential check so both drive the exact same code.
+pub fn adapter_for(
+    provider_type: &str,
+) -> Option<std::sync::Arc<dyn UpstreamProvider + Send + Sync>> {
+    match provider_type {
+        "github" => Some(std::sync::Arc::new(GitHub)),
+        "google" => Some(std::sync::Arc::new(Google)),
+        "feishu" => Some(std::sync::Arc::new(Feishu)),
+        "wechat" => Some(std::sync::Arc::new(WeChat)),
+        "dingtalk" => Some(std::sync::Arc::new(DingTalk)),
+        "wecom" => Some(std::sync::Arc::new(WeCom)),
+        "oidc" => Some(std::sync::Arc::new(GenericOidc)),
+        _ => None,
+    }
+}
+
+use super::provider::{get_json, ProviderConfig, TokenSet, UpstreamProvider};
 use anyhow::Result;
 use serde_json::{Map, Value};
 

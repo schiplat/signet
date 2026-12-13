@@ -22,6 +22,13 @@ pub struct UpstreamProfile {
     pub email: Option<String>,
     pub email_verified: bool,
     pub display_name: Option<String>,
+    /// The org-platform contact id for the same person, when the sign-in
+    /// adapter can resolve it (Feishu open_id → user_id, DingTalk unionid →
+    /// userid, WeCom userid as-is). The callback tries the directory link on
+    /// this BEFORE any email ceremony: the directory link is the
+    /// platform-verified account mapping. None for providers with no org
+    /// coupling (GitHub, Google, generic OIDC, personal WeChat).
+    pub directory_subject: Option<String>,
     /// Full upstream profile payload, stored on `user_identities.raw`.
     pub raw: serde_json::Value,
 }
@@ -35,6 +42,10 @@ pub struct ProviderConfig {
     pub client_id: String,
     pub client_secret: String,
     pub issuer_url: Option<String>,
+    /// WeCom only: the agent the scan login runs under. The login URL is
+    /// agent-scoped while the contact API is corp-scoped, so the two ids both
+    /// ride on the row.
+    pub agent_id: Option<String>,
     pub scopes: Option<String>,
     /// `inherit` | `on` | `off` — this provider's override of the global JIT
     /// toggle. Resolved with [`effective_jit`].
@@ -127,6 +138,41 @@ pub trait UpstreamProvider {
         cfg: &'a ProviderConfig,
         tokens: &'a TokenSet,
     ) -> BoxFuture<'a, Result<UpstreamProfile>>;
+
+    /// The first, server-side leg of the real sign-in chain: prove the row's
+    /// configured credentials against the provider's own credential/token
+    /// endpoint — the same call the live flow makes. `Ok` carries a human
+    /// detail for the admin UI, `Err` the upstream's rejection. Generic OIDC
+    /// keeps the discovery fetch instead (its endpoints live on the issuer,
+    /// not on this row's secrets).
+    fn verify_credentials<'a>(
+        &'a self,
+        _cfg: &'a ProviderConfig,
+    ) -> BoxFuture<'a, std::result::Result<String, String>> {
+        Box::pin(async move { Err("no credential check for this provider type".to_string()) })
+    }
+}
+
+/// Test seam shared by the fixed-type adapters: a row that carries an
+/// `issuer_url` (normally only generic OIDC rows do) re-points its fixed
+/// endpoints at that origin, which is how the test suite aims the real
+/// request code at a local stub. The vendor's endpoint path is part of the
+/// adapter's contract and is kept; the issuer's path is ignored.
+pub(crate) fn swap_origin(cfg: &ProviderConfig, fixed: &str) -> String {
+    let base = cfg
+        .issuer_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(base) = base else {
+        return fixed.to_string();
+    };
+    let (Ok(mut swapped), Ok(endpoint)) = (url::Url::parse(base), url::Url::parse(fixed)) else {
+        return fixed.to_string();
+    };
+    swapped.set_path(endpoint.path());
+    swapped.set_query(None);
+    swapped.to_string()
 }
 
 /// Normalized token response subset the adapters rely on.
@@ -154,7 +200,7 @@ impl TokenSet {
 /// token endpoint takes `secret=` as a query parameter — and these errors end
 /// up in the log stream via the callback's warn line, so the logged form must
 /// not be able to carry them.
-fn redact_url(url: &str) -> String {
+pub(crate) fn redact_url(url: &str) -> String {
     match url::Url::parse(url) {
         Ok(u) => format!(
             "{}://{}{}",
@@ -164,6 +210,27 @@ fn redact_url(url: &str) -> String {
         ),
         Err(_) => "<unparseable url>".to_string(),
     }
+}
+
+/// First line of an upstream body, capped — it carries an errcode or
+/// error_description into a stored error without turning the stored string
+/// into a blob.
+pub(crate) fn upstream_excerpt(body: &str) -> String {
+    let line = body.lines().next().unwrap_or("").trim();
+    if line.chars().count() <= 200 {
+        return line.to_string();
+    }
+    let mut out: String = line.chars().take(200).collect();
+    out.push('…');
+    out
+}
+
+/// Reads a probe response as capped text; the caller owns the verdict.
+pub(crate) async fn probe_body(resp: reqwest::Response) -> std::result::Result<String, String> {
+    let bytes = crate::outbound::read_body_capped(resp)
+        .await
+        .map_err(|e| format!("response body could not be read: {e}"))?;
+    Ok(String::from_utf8_lossy(&bytes).to_string())
 }
 
 /// POSTs a token request over a client pinned to validated addresses.

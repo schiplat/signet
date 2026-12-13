@@ -57,7 +57,7 @@ GitHub「Developer settings」式自助注册：**任何登录用户**都可申�
 
 - **Get started 引导（admin 首次登录默认展示，醒目卡片）**：5 项**带校验**的检查 —— 管理员账号、Issuer（是否为默认值 / 是否与当前访问 origin 一致 / 非 localhost 是否用了 https）、邮件中继（host 与 From 是否齐全，而不只是"已配置"）、首个应用（至少一个启用且 redirect URI 合法）、以及建议性的**第二管理员**（`/setup` 每个实例只开放一次，第二个管理员是第一个丢失时的恢复路径）。状态分为 **Done / Needs attention / To do**，分段进度条 + 警告计数；支持 **Re-check** 重新读取服务端状态（面板只读，不修改任何配置）。**必填项（Issuer、首个应用；管理员账号隐含完成）未通过前禁止 Dismiss**（X 与按钮均禁用，并提示原因）；SMTP 与第二管理员为建议项，不阻塞关闭。关闭后通过页头 `Setup guide · n/5` 重新打开
 - 用户 / 角色 / 客户端汇总（全局统计卡）
-- **应用筛选器**：右上角可选全部应用 / 某个接入应用 / `Signet (direct)`（无应用归属的直登）；选中后登录合计、趋势图、最近登录与下方分布图均切换为该应用视角
+- **目录同步待决策**：上游条目因 email / 用户名冲突等待决策时，页面底部出现一个小事件流——最新在前、最多展示三条，每行带人名、冲突原因与来源，更早的折进「+ n more」；每行都指向 **Directory sync**（决策只在那一处做），没有待决策时整块不出现
 - **登录趋势**：近 30 日一张图叠加 **当日 / 7 日滚动 / 30 日滚动** 登录次数；右上角仍显示当前 24h·7d·30d 合计
 - **Logins by app**：近 30 天各应用登录次数对比图（Top 10 横向条形；`(direct)` 归并展示）
 - **Browsers / OS**：近 30 天登录事件的浏览器与操作系统分布图
@@ -82,7 +82,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 登录参与方，一页一事：
 
 - **Applications**（`/clients`）——原 Clients 页（OAuth 客户端注册与管理）
-- **Providers**（`/providers`，admin）——用户用于第三方登录的上游身份提供方：新增 / 编辑 / 删除 / 启用停用 GitHub / Google / 飞书 / WeChat 开放平台 / 通用 OIDC；每个 provider 展示 **Callback URL** 与绑定账号数；编辑时 secret 留空表示「保持不变」（secret 永不回显）。弹框按操作顺序组织：类型与名称（名称与 code 由类型自动建议，手改后不再覆盖）、凭据（附各类型控制台指引）、可直接复制回 provider 控制台的**确切回调地址**；通用 OIDC 额外提供 **Check** 按钮实时拉取 discovery 文档（与真实登录同一条出站策略、不走缓存）并展示读到的端点——issuer 写错在这里暴露，而不是第一次登录时
+- **Providers**（`/providers`，admin）——用户用于登录的上游身份提供方：新增 / 编辑 / 删除 / 启用停用 GitHub / Google / 飞书 / WeChat 开放平台 / 钉钉 / 企业微信 / 通用 OIDC，一个 provider 一行——provider（图标、名称、code、关闭时带 `Disabled` chip）、**Check**（真实状态，见下）、类型（OIDC 附 issuer）、绑定账号数，行内 **Test** 按钮加动作菜单，已启用的排前面。Callback URL 属于配置期产物：页面只在顶部展示一次**共享 URL pattern**，每个 provider 的确切地址在其编辑弹框内（编辑时 secret 留空表示「保持不变」，secret 永不回显）。**Test** 跑真实登录链路的第一腿（与登录同一 adapter）：钉钉/企微/飞书换取 org/app/corp token，GitHub 打 token 端点探测（兼容 classic OAuth app 与 GitHub App 的 OAuth 凭据），Google 发 refresh-grant 探测，微信发探测 code，OIDC 实时跑 discovery——结果落库，Check 显示最近一次结论及时间（绿 `Verified`、红 `Failed`、灰 `Not checked`）。失败时该行下方自动展开完整错误——写明测的是哪条链路（端点、凭据来源）并附上游原话；凭据与 query 串永不回显。弹框按操作顺序组织：类型与名称（名称与 code 由类型自动建议，手改后不再覆盖）、凭据（附各类型控制台指引；企业微信额外必填 `agent_id`）、可直接复制回 provider 控制台的**确切回调地址**；通用 OIDC 额外提供 **Check** 按钮实时拉取 discovery 文档（不走缓存）并展示读到的端点——issuer 写错在这里暴露，而不是第一次登录时。本页只管**登录**；把人从目录同步进来在 **Directory sync** 配置
 - **Devices**（`/devices`）——全实例的设备授权流程记录，可对 pending / approved 的授权 **Revoke**（approved 授权对应的 refresh token 一并吊销）；用户侧的批准页仍是 `/device`
 - **Consents**（`/consents`）——全实例的账号→应用授权总表（含 scopes），支持搜索，可逐条 **Withdraw**
 
@@ -126,15 +126,16 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 
 目录用户进入 Signet 的两条路径，同页分卡：
 
-- **Sources（拉取）**：LDAP 或 HTTP JSON 源，每行展示端点、调度与启停；**New source** 打开新建/编辑弹窗（按 kind 提供映射面板），行菜单提供 **Edit**、**Sync now**、**Delete**。两个目录列同一人时优先级低者胜；关闭某源会停止其用户经该源登录，并把账号交还本地管理。同步冲突在列表上方的独立面板中处理（`directory.conflict.opened` / `.resolved`）
+- **Sources（拉取）**：LDAP、HTTP JSON 或组织平台（钉钉 / 企业微信 / 飞书）源，每行展示端点、调度、启停与**内联的最近一次运行**（状态 chip、多久之前、失败时带错误）——不用点开历史就能看出哪个源不健康；**New source** 打开新建/编辑弹窗（LDAP/HTTP 提供映射面板，组织平台为两字段表单），弹窗里的 **Test connection** 用表单当前值发起真实连接，保存之前就能验证；行菜单提供 **Edit**、**Sync now**、**Delete**。两个目录列同一人时优先级低者胜；关闭某源会停止其用户经该源登录，并把账号交还本地管理。同步冲突在列表上方的独立面板中处理（`directory.conflict.opened` / `.resolved`）
 - **SCIM v2（推送）**：Okta / Entra ID / HR 系统调用的供给 API，是拉取源的推送对偶面。展示启用状态与端点，并提供 Bearer token 的 **生成 / 轮换 / 吊销**（明文仅展示一次，库中只存哈希）。它创建的账号保持 `scim_managed`：属性由上游写入，且豁免本地口令规则
 
 ### Webhooks（admin only，`/webhooks`）
 
 审计链的出站面：每条审计事件都会推送到每个启用的订阅，因此这一页与 **Audit logs** 并列。
 
-- 列出 / 新建 / 删除订阅，类型可选 **飞书（Feishu）**（自定义机器人，卡片渲染 + 签名校验）或 **Generic**（原始 JSON + `x-signet-signature` HMAC 头）
-- 每个订阅可查看最近投递及状态码
+- 列出 / 新建 / 编辑 / 删除订阅，类型可选 **飞书（Feishu）**（自定义机器人，卡片渲染 + 签名校验）或 **Generic**（原始 JSON + `x-signet-signature` HMAC 头）
+- 编辑弹框可轮换 URL、类型与签名密钥，启停投递，并替换事件订阅
+- 每个订阅有 **投递历史** 弹框：分页，一行一次 outbox 尝试，显示 action、尝试序号、状态与耗时；失败行可展开查看传输层错误与接收端返回的（已截断）响应体
 - 旧的 `/integrations` 地址会重定向到本页。SCIM 供给已移入 **Directory sync**，WebAuthn relying party 已移入 **Settings → Server identity**。
 
 ### 账户菜单（右上角，全角色）
