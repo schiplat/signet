@@ -103,29 +103,31 @@
   }
 
   /*
-   * The fine scrollbar for inner scroll areas (the sidebar rail). Thin, pale,
-   * with a transparent track — the default 16px bar is out of scale next to
-   * an 8px-radius control. Firefox gets the two-property shorthand.
+   * One scrollbar everywhere — the sidebar rail, dialogs, tables, the page
+   * itself. Thin and pale with a transparent track: the default 16px bar is
+   * out of scale next to an 8px-radius control, and per-area variants would
+   * only reintroduce it. Firefox gets the two-property shorthand.
    */
-  .scrollbar-fine {
+  * {
     scrollbar-width: thin;
     scrollbar-color: hsl(var(--foreground) / 0.14) transparent;
   }
 
-  .scrollbar-fine::-webkit-scrollbar {
+  *::-webkit-scrollbar {
     width: 6px;
+    height: 6px;
   }
 
-  .scrollbar-fine::-webkit-scrollbar-track {
+  *::-webkit-scrollbar-track {
     background: transparent;
   }
 
-  .scrollbar-fine::-webkit-scrollbar-thumb {
+  *::-webkit-scrollbar-thumb {
     border-radius: 9999px;
     background: hsl(var(--foreground) / 0.14);
   }
 
-  .scrollbar-fine::-webkit-scrollbar-thumb:hover {
+  *::-webkit-scrollbar-thumb:hover {
     background: hsl(var(--foreground) / 0.24);
   }
 }
