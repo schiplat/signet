@@ -1044,56 +1044,6 @@ function formatShortTime(iso: string) {
 
     <p v-if="error" class="field-error">{{ error }}</p>
 
-    <!-- Directory sync has entries waiting for a decision: a small event
-         feed — newest first, three visible — while the sync page stays the
-         one place decisions are made. -->
-    <section v-if="syncConflicts > 0" class="surface-card px-5 py-6">
-      <div class="mb-4 flex items-center justify-between gap-3">
-        <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
-          <AlertTriangle class="h-4 w-4 shrink-0 text-amber-600" />
-          Directory sync
-          <span class="chip chip-warning tabular-nums">
-            {{ syncConflicts }} {{ syncConflicts === 1 ? "decision" : "decisions" }} waiting
-          </span>
-        </h2>
-        <RouterLink
-          to="/directory-sync"
-          class="flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-        >
-          Review
-          <ArrowRight class="h-3 w-3" />
-        </RouterLink>
-      </div>
-      <div class="space-y-1">
-        <RouterLink
-          v-for="c in syncConflictItems.slice(0, 3)"
-          :key="c.id"
-          to="/directory-sync"
-          class="block rounded-xl px-2.5 py-2 transition-colors hover:bg-muted/40"
-        >
-          <div class="flex items-baseline justify-between gap-3">
-            <p class="flex min-w-0 items-center gap-2 text-[13px] font-medium">
-              <span class="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
-              <span class="truncate">{{ c.entry_display_name || c.entry_email }}</span>
-            </p>
-            <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-              {{ conflictAge(c.last_seen_at) }}
-            </span>
-          </div>
-          <p class="mt-0.5 truncate pl-4 text-[11px] text-muted-foreground">
-            {{ conflictReason(c) }} · source {{ c.source }}
-          </p>
-        </RouterLink>
-        <RouterLink
-          v-if="syncConflicts > 3"
-          to="/directory-sync"
-          class="block rounded-xl px-2.5 py-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted/40"
-        >
-          + {{ syncConflicts - 3 }} more on the Directory sync page
-        </RouterLink>
-      </div>
-    </section>
-
     <!-- Identity cards: semantic hue + glyph, arrow marks navigable cards. -->
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
       <component
@@ -1379,6 +1329,56 @@ function formatShortTime(iso: string) {
             Open audit logs
           </RouterLink>
         </div>
+      </div>
+    </section>
+
+    <!-- Directory sync has entries waiting for a decision: a small event
+         feed at the foot of the page — newest first, three visible — while
+         the sync page stays the one place decisions are made. -->
+    <section v-if="syncConflicts > 0" class="surface-card px-5 py-6">
+      <div class="mb-4 flex items-center justify-between gap-3">
+        <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
+          <AlertTriangle class="h-4 w-4 shrink-0 text-amber-600" />
+          Directory sync
+          <span class="chip chip-warning tabular-nums">
+            {{ syncConflicts }} {{ syncConflicts === 1 ? "decision" : "decisions" }} waiting
+          </span>
+        </h2>
+        <RouterLink
+          to="/directory-sync"
+          class="flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+        >
+          Review
+          <ArrowRight class="h-3 w-3" />
+        </RouterLink>
+      </div>
+      <div class="space-y-1">
+        <RouterLink
+          v-for="c in syncConflictItems.slice(0, 3)"
+          :key="c.id"
+          to="/directory-sync"
+          class="block rounded-xl px-2.5 py-2 transition-colors hover:bg-muted/40"
+        >
+          <div class="flex items-baseline justify-between gap-3">
+            <p class="flex min-w-0 items-center gap-2 text-[13px] font-medium">
+              <span class="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+              <span class="truncate">{{ c.entry_display_name || c.entry_email }}</span>
+            </p>
+            <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+              {{ conflictAge(c.last_seen_at) }}
+            </span>
+          </div>
+          <p class="mt-0.5 truncate pl-4 text-[11px] text-muted-foreground">
+            {{ conflictReason(c) }} · source {{ c.source }}
+          </p>
+        </RouterLink>
+        <RouterLink
+          v-if="syncConflicts > 3"
+          to="/directory-sync"
+          class="block rounded-xl px-2.5 py-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted/40"
+        >
+          + {{ syncConflicts - 3 }} more on the Directory sync page
+        </RouterLink>
       </div>
     </section>
   </div>

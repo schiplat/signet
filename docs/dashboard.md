@@ -111,7 +111,7 @@ an OAuth client and becomes its owner, with no administrator approval involved.
   second administrator are advisory and do not block. Once dismissed it reopens
   from the header (`Setup guide · n/5`)
 - **Directory sync decisions**: when upstream entries wait for a decision
-  (a claimed email or username), a small event feed below the setup guide —
+  (a claimed email or username), a small event feed at the foot of the page —
   newest first, three visible, each row naming the person, the conflict and
   its source, older ones counted in a "+ n more" line. Every row leads to
   **Directory sync**, which stays the one place decisions are made; with
