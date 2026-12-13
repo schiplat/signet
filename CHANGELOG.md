@@ -1,3 +1,77 @@
+## [0.6.10] - 2026-12-13
+
+Identity federation meets the org platforms: 钉钉, 企业微信 and 飞书 can now pull
+their people into the directory and sign them in through their own scan-code
+pages, bound to the account the directory already knows. The Providers page
+learns what its Test button should have meant all along — the real credential
+leg — and the device flow finally becomes usable end to end. An end-to-end
+sweep of the Identity section and the directory surfaces also fixed three
+defects the existing tests could not see.
+
+### Added
+
+- **Org-platform directory sources** (migrations 057, 058): 钉钉 / 企业微信 /
+  飞书 pull sources alongside LDAP and HTTP JSON — department walk with cycle
+  guards, per-platform member pagination with page budgets, fixed vendor
+  origins behind the same pinned-client outbound policy, and synthesized
+  emails (`{user-id}@{configured domain}`) for members whose platform account
+  has none; upstream emails win when present.
+- **Scan-code sign-in for the org platforms** (`dingtalk` / `wecom` / `feishu`
+  provider types): 钉钉 and 企业微信 sign in through their own unified-auth /
+  agent-scoped pages (WeCom requires the new `agent_id` field), and the
+  callback resolves a new binding step ahead of the email paths — the
+  upstream id is matched against the directory-sync entries of the same
+  platform (DingTalk/WeCom `userid`, Feishu contact `user_id`), so a synced
+  member signs in with no email round-trip (audited `via=directory_link`).
+- **Providers page rebuilt as a table** (migration 056): one row per provider
+  with type, linked-account count, and a derived **Check** state. The **Test**
+  button now runs the credential leg a real sign-in makes first — the
+  org/app/corp token fetch for the org platforms, a token-endpoint probe for
+  GitHub (works for classic OAuth apps and GitHub App credentials alike), a
+  refresh-grant probe for Google, a probe code for WeChat, live discovery for
+  OIDC — and failures expand under the row with the attempted call and the
+  upstream's own words (query strings and credentials never echoed).
+- **Directory source health and pre-save test**: the source list carries the
+  newest run's status inline, and `POST /admin/directory/sources/test`
+  validates an unsaved configuration against the live directory before it is
+  written. The probe gains the raw attribute view (`raw` alongside the
+  normalized `entry`), reporting mapping failures inline instead of as 502s.
+- **Webhook delivery history** (migration 055): per-delivery attempt,
+  duration, and capped response body; a paginated Deliveries dialog joins the
+  audit trail so each delivery shows the action and actor behind it.
+- **Device authorization becomes registrable**: the device grant
+  (`urn:ietf:params:oauth:grant-type:device_code`) is now an accepted client
+  grant type — previously no registration path could set it, leaving the RFC
+  8628 flow unreachable despite the docs advertising it. Covered end to end
+  by a new test (mint → pending → approve → token → admin revoke cascading to
+  the ceremony's refresh tokens).
+- **ECS mapping documentation** (`docs/ecs.md`): field-by-field Elastic
+  Common Schema mapping for the audit stream, with derivation rules for
+  `event.category` / `type` / `outcome` and an ingest pipeline example.
+
+### Fixed
+
+- **Provider updates 500ed on every path** (both secret branches bound the
+  wrong parameter count after the `agent_id` column landed) — found by the
+  end-to-end pass, locked by a both-branches regression test.
+- **Eleven latent `\` SQL corruptions** (literal backslashes breaking
+  statements at runtime across the alert, device-flow, identity-unlink and
+  webhook-log paths) — no test had ever walked them.
+- The Deliveries dialog hardened against stale servers returning the old
+  array shape; audit-chain verification orders its rows deterministically.
+- Dashboard copy is English throughout (14 CJK leftovers removed); the
+  zh-CN dashboard handbook — which a bad file operation had replaced with
+  Vue component source — is restored and re-synced.
+
+### Changed
+
+- **Overview** sheds the app scope filter (the per-app view lives in "Logins
+  by app" and Audit logs; the `/admin/stats?client_id=` parameter remains)
+  and gains a small decision feed for directory-sync conflicts at the foot of
+  the page.
+- The sidebar rail and every scroll area share one thin, pale scrollbar; the
+  sidebar footer leads with `Docs · version` and sinks the credit line.
+
 # Changelog
 
 All notable changes to this project are documented here. The format follows
