@@ -155,7 +155,7 @@ The sign-in participants, one page each:
   pattern** once, and each provider's exact URL lives in its edit dialog.
   **Test** runs the credential leg of a real sign-in through the same adapter
   the live flow uses — the org/app token fetch for DingTalk / WeCom / Feishu,
-  an applications-API basic-auth probe for GitHub, a refresh-grant probe for
+  a token-endpoint probe for GitHub, a refresh-grant probe for
   Google, a probe code for WeChat, a live discovery fetch for OIDC — and
   stores the answer on the row, so Check shows the last verdict with its age
   (green `Verified`, red `Failed`, grey `Not checked`). A failed check expands

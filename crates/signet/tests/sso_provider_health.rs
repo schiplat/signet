@@ -6,7 +6,7 @@
 //! credentials would survive the first leg of a real sign-in. The Test
 //! endpoint therefore runs that exact leg through the same adapter the live
 //! flow uses — the org/app/corp token fetch for the org platforms, the
-//! applications-API basic-auth probe for GitHub, the refresh-grant
+//! token-endpoint probe for GitHub, the refresh-grant
 //! discriminator for Google, the probe-code read for WeChat — and stores the
 //! answer on the row, so the table shows the last real result and its age.
 //! Generic OIDC keeps the discovery fetch (its endpoints live on the issuer).
@@ -576,8 +576,10 @@ async fn wechat_check_reports_a_real_rejection() {
     clear_providers(&state.pool).await;
 }
 
-/// GitHub: the applications API with basic auth is the only credential probe
-/// without a user-generated code — the stub sees the exact Basic header.
+/// GitHub answers its token endpoint with HTTP 200 either way — the JSON
+/// `error` field is the verdict. A probe code rejected as
+/// `bad_verification_code` proves the pair got past validation; the stub
+/// sees the row's id and secret in the form.
 #[tokio::test]
 async fn github_check_validates_the_oauth_app_pair() {
     let _guard = lock().await;
@@ -587,29 +589,37 @@ async fn github_check_validates_the_oauth_app_pair() {
     clear_providers(&state.pool).await;
     let (_admin_id, cookie) = common::admin_cookie(&state).await;
 
-    let (base, captured) = serve_once("200 OK", r#"{"name":"corp app"}"#.into()).await;
+    let (base, captured) = serve_once(
+        "200 OK",
+        r#"{"error":"bad_verification_code","error_description":"The code passed is incorrect or expired."}"#.into(),
+    )
+    .await;
     seed_provider(&state, "gh-1", "github", Some(&base)).await;
 
     let (status, body) = post_test(&state, &cookie, "gh-1").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["ok"], json!(true));
-    let (head, _) = captured.await.expect("stub answers");
-    let expected = data_encoding::BASE64.encode(b"client:dummy-secret");
     assert!(
-        head.to_lowercase().contains("authorization: basic")
-            && head.contains(&format!("Basic {expected}")),
-        "the Basic header carries the row's pair: {head}"
+        body["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("probe code")),
+        "{body}"
     );
+    let (head, form) = captured.await.expect("stub answers");
+    assert!(head.starts_with("POST"), "the probe is a form POST: {head}");
     assert!(
-        head.contains("applications/client"),
-        "the client id names the app: {head}"
+        form.contains("client_id=client")
+            && form.contains("client_secret=dummy-secret")
+            && form.contains("code=signet-credential-probe"),
+        "the form carries the row's pair and the probe code: {form}"
     );
     let (ok, _) = row(&state, "gh-1").await;
     assert_eq!(ok, Some(true));
     clear_providers(&state.pool).await;
 }
 
-/// GitHub: a rejected secret names itself — 401, not a vague failure.
+/// GitHub: `incorrect_client_credentials` names the pair as wrong — and the
+/// message points at the endpoint the verdict came from.
 #[tokio::test]
 async fn github_check_names_a_rejected_secret() {
     let _guard = lock().await;
@@ -620,8 +630,8 @@ async fn github_check_names_a_rejected_secret() {
     let (_admin_id, cookie) = common::admin_cookie(&state).await;
 
     let (base, _) = serve_once(
-        "401 Unauthorized",
-        r#"{"message":"Bad credentials"}"#.into(),
+        "200 OK",
+        r#"{"error":"incorrect_client_credentials","error_description":"The client_id and/or client_secret passed are incorrect."}"#.into(),
     )
     .await;
     seed_provider(&state, "gh-2", "github", Some(&base)).await;
@@ -630,14 +640,20 @@ async fn github_check_names_a_rejected_secret() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["ok"], json!(false));
     assert!(
-        body["error"].as_str().is_some_and(
-            |e| e.contains("rejected the client secret") && e.contains("applications/client")
-        ),
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("rejected the client id or secret")
+                && e.contains("/login/oauth/access_token")),
         "the rejection names the endpoint it hit: {body}"
     );
     let (ok, error) = row(&state, "gh-2").await;
     assert_eq!(ok, Some(false));
-    assert!(error.as_deref().is_some_and(|e| e.contains("401")));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("incorrect_client_credentials")),
+        "the upstream verdict is what gets stored: {error:?}"
+    );
     clear_providers(&state.pool).await;
 }
 
@@ -710,5 +726,116 @@ async fn google_check_names_rejected_client_credentials() {
     assert!(error
         .as_deref()
         .is_some_and(|e| e.contains("invalid_client")));
+    clear_providers(&state.pool).await;
+}
+
+// ---------------------------------------------------------------------------
+// Provider update: both secret branches bind a different column set, and
+// migration 058's agent_id landed between them — one branch bound it without
+// naming it in the SET list, the other named it without binding it. Neither
+// had a test, so both were 500s in production until this pass. A 200 from
+// each branch — plus the row actually changing — locks the bind lists to the
+// SQL.
+// ---------------------------------------------------------------------------
+
+async fn put_provider(
+    state: &signet::state::AppState,
+    cookie: &str,
+    code: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method("PUT")
+        .uri(format!("/admin/sso/providers/{code}"))
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("build request");
+    let response = router(state)
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("router answers");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("read body")
+        .to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn provider_update_executes_on_both_secret_branches() {
+    let _guard = lock().await;
+    let Some(state) = common::state().await else {
+        return;
+    };
+    clear_providers(&state.pool).await;
+    let (_admin_id, cookie) = common::admin_cookie(&state).await;
+
+    async fn put(
+        state: &signet::state::AppState,
+        cookie: &str,
+        code: &str,
+        body: Value,
+    ) -> StatusCode {
+        put_provider(state, cookie, code, body).await.0
+    }
+
+    // The rotate branch: a non-empty secret re-encrypts and binds agent_id.
+    let base = json!({
+        "code": "upd-e2e",
+        "provider_type": "wecom",
+        "display_name": "Update test",
+        "client_id": "corp",
+        "client_secret": "first-secret",
+        "agent_id": "1000002",
+    });
+    let request = Request::builder()
+        .method("POST")
+        .uri("/admin/sso/providers")
+        .header("cookie", &cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(base.to_string()))
+        .expect("build request");
+    let response = router(&state)
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("router answers");
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "seed provider: {:?}",
+        response.status()
+    );
+
+    assert_eq!(
+        put(&state, &cookie, "upd-e2e", base.clone()).await,
+        StatusCode::OK,
+        "rotate branch (non-empty secret) binds agent_id"
+    );
+    // The keep branch: an empty secret keeps the stored one and must not
+    // carry the agent_id bind its SET list does not name.
+    let mut keep = base.clone();
+    keep["client_secret"] = json!("");
+    assert_eq!(
+        put(&state, &cookie, "upd-e2e", keep).await,
+        StatusCode::OK,
+        "keep branch (empty secret) must not bind agent_id"
+    );
+
+    // The row really changed: the agent_id survives the keep-branch update.
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT agent_id FROM upstream_providers WHERE code = 'upd-e2e'")
+            .fetch_optional(&state.pool)
+            .await
+            .expect("read row");
+    assert_eq!(row.map(|(a,)| a), Some("1000002".into()));
     clear_providers(&state.pool).await;
 }

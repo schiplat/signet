@@ -4,6 +4,7 @@ use crate::federation::provider::{
     ProviderConfig, TokenSet, UpstreamProfile, UpstreamProvider,
 };
 use anyhow::{anyhow, Result};
+use serde_json::Value;
 
 pub struct GitHub;
 
@@ -103,46 +104,63 @@ impl UpstreamProvider for GitHub {
         Box<dyn std::future::Future<Output = std::result::Result<String, String>> + Send + 'a>,
     > {
         Box::pin(async move {
-            // GitHub's app API answers a basic-auth request with the client
-            // id as username and the client secret as password: 200 means the
-            // pair is real, 401/404 name which half is wrong. This is the only
-            // credential check GitHub offers without a user-generated code.
-            let url = swap_origin(
-                cfg,
-                &format!("https://api.github.com/applications/{}", cfg.client_id),
-            );
-            let call = format!("GET {}", redact_url(&url));
-            let basic = data_encoding::BASE64
-                .encode(format!("{}:{}", cfg.client_id, cfg.client_secret).as_bytes());
+            // GitHub answers its token endpoint with HTTP 200 either way —
+            // the JSON `error` field is the verdict: a probe code rejected as
+            // `bad_verification_code` proves the pair got past validation,
+            // `incorrect_client_credentials` names the pair as wrong. The
+            // token endpoint knows both classic OAuth apps and the OAuth
+            // credentials of a GitHub App; the applications API only knows
+            // the former.
+            let url = swap_origin(cfg, Self::TOKEN);
+            let call = format!("POST {}", redact_url(&url));
             let resp = crate::outbound::client()
-                .get(&url)
-                .header("Authorization", format!("Basic {basic}"))
-                .header("Accept", "application/vnd.github+json")
+                .post(&url)
+                .header("Accept", "application/json")
+                .form(&[
+                    ("client_id", cfg.client_id.as_str()),
+                    ("client_secret", cfg.client_secret.as_str()),
+                    ("code", "signet-credential-probe"),
+                ])
                 .send()
                 .await
                 .map_err(|e| format!("{call} — request failed: {e}"))?;
-            let status = resp.status().as_u16();
-            if status == 200 {
-                return Ok(
-                    "OAuth app credentials accepted (GET /applications answered 200)".into(),
-                );
-            }
             let body = probe_body(resp)
                 .await
                 .map_err(|e| format!("{call} — {e}"))?;
-            match status {
-                401 => Err(format!(
-                    "{call} (Basic credentials from the row) — GitHub rejected the client secret \
-                     (401)"
-                )),
-                404 => Err(format!(
-                    "{call} (Basic credentials from the row) — GitHub has no such OAuth app under \
-                     this client id (404)"
-                )),
-                _ => Err(format!(
-                    "{call} — GitHub answered {status}: {}",
+            let parsed: Value = serde_json::from_str(&body).map_err(|_| {
+                format!(
+                    "{call} — github answered a non-JSON body: {}",
                     upstream_excerpt(&body)
+                )
+            })?;
+            match parsed.get("error").and_then(Value::as_str) {
+                Some("bad_verification_code") => Ok(
+                    "credentials accepted — the token endpoint rejected only the probe code \
+                     (bad_verification_code)"
+                        .into(),
+                ),
+                Some("incorrect_client_credentials") => Err(format!(
+                    "{call} (client id and secret from the row) — GitHub rejected the client id \
+                     or secret (incorrect_client_credentials)"
                 )),
+                Some(other) => Err(format!(
+                    "{call} — github answered {}: {}",
+                    other,
+                    parsed
+                        .get("error_description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("no description")
+                )),
+                None => match parsed.get("access_token") {
+                    Some(_) => Err(format!(
+                        "{call} — unexpected response: the token endpoint issued a token for a \
+                         probe code"
+                    )),
+                    None => Err(format!(
+                        "{call} — github answered without an error field: {}",
+                        upstream_excerpt(&body)
+                    )),
+                },
             }
         })
     }

@@ -443,7 +443,7 @@ async fn discovery_check(
 ///
 /// Fixed types prove the row's secrets, not the vendor's uptime: each adapter
 /// runs the exact call a live sign-in makes first (the org/app/corp token
-/// fetch, GitHub's applications-API basic-auth probe, Google's refresh-grant
+/// fetch, GitHub's token-endpoint probe, Google's refresh-grant
 /// probe, WeChat's probe code), so a wrong id or secret fails here instead of
 /// at the first real sign-in.
 ///
@@ -738,6 +738,7 @@ async fn admin_update(
         .bind(&jit_mode)
         .bind(&email_trust)
         .bind(body.enabled.unwrap_or(true))
+        .bind(trim_agent_id(&body))
         .execute(&state.pool)
         .await
     } else {
@@ -765,7 +766,6 @@ async fn admin_update(
         .bind(&jit_mode)
         .bind(&email_trust)
         .bind(body.enabled.unwrap_or(true))
-        .bind(trim_agent_id(&body))
         .execute(&state.pool)
         .await
     };
