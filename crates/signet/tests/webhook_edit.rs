@@ -87,7 +87,7 @@ async fn patch_rotates_url_kind_and_subscription_in_place() {
         &state,
         &cookie,
         json!({
-            "url": "https://hooks.example.com/audit",
+            "url": "https://example.com/audit",
             "kind": "generic",
             "secret": "rotate-me",
             "events": ["auth.login", "auth.logout"]
@@ -103,14 +103,14 @@ async fn patch_rotates_url_kind_and_subscription_in_place() {
         "PATCH",
         &format!("/admin/webhooks/{id}"),
         Some(json!({
-            "url": "https://hooks.example.com/audit-v2",
+            "url": "https://example.com/audit-v2",
             "kind": "feishu",
             "events": ["user.disable"]
         })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{patched}");
-    assert_eq!(patched["url"], json!("https://hooks.example.com/audit-v2"));
+    assert_eq!(patched["url"], json!("https://example.com/audit-v2"));
     assert_eq!(patched["kind"], json!("feishu"));
     assert_eq!(patched["events"], json!(["user.disable"]));
     // A patch that does not mention the secret keeps it.
@@ -134,7 +134,7 @@ async fn patch_toggles_enabled_and_clears_the_secret() {
     let (_, created) = create(
         &state,
         &cookie,
-        json!({ "url": "https://hooks.example.com/audit", "secret": "s3cret" }),
+        json!({ "url": "https://example.com/audit", "secret": "s3cret" }),
     )
     .await;
     let id = created["id"].as_str().expect("id").to_string();
@@ -183,7 +183,7 @@ async fn patch_replaces_the_secret_without_touching_anything_else() {
     let (_, created) = create(
         &state,
         &cookie,
-        json!({ "url": "https://hooks.example.com/audit", "secret": "old" }),
+        json!({ "url": "https://example.com/audit", "secret": "old" }),
     )
     .await;
     let id = created["id"].as_str().expect("id").to_string();
@@ -197,7 +197,7 @@ async fn patch_replaces_the_secret_without_touching_anything_else() {
     )
     .await;
     assert_eq!(rotated["secret_set"], json!(true));
-    assert_eq!(rotated["url"], json!("https://hooks.example.com/audit"));
+    assert_eq!(rotated["url"], json!("https://example.com/audit"));
 
     // The stored secret actually changed: the new one decrypts to "new".
     let stored: (Option<String>,) = sqlx::query_as("SELECT secret_enc FROM webhooks WHERE id = $1")
@@ -233,7 +233,7 @@ async fn empty_patch_is_refused_and_unknown_id_is_404() {
     let (_, created) = create(
         &state,
         &cookie,
-        json!({ "url": "https://hooks.example.com/audit" }),
+        json!({ "url": "https://example.com/audit" }),
     )
     .await;
     let id = created["id"].as_str().expect("id").to_string();
@@ -316,7 +316,7 @@ async fn bad_kind_and_bad_action_names_are_refused() {
     let (_, created) = create(
         &state,
         &cookie,
-        json!({ "url": "https://hooks.example.com/audit" }),
+        json!({ "url": "https://example.com/audit" }),
     )
     .await;
     let id = created["id"].as_str().expect("id").to_string();
@@ -354,7 +354,7 @@ async fn patch_records_what_changed_but_never_the_secret() {
     let (_, created) = create(
         &state,
         &cookie,
-        json!({ "url": "https://hooks.example.com/audit", "secret": "before" }),
+        json!({ "url": "https://example.com/audit", "secret": "before" }),
     )
     .await;
     let id = created["id"].as_str().expect("id").to_string();

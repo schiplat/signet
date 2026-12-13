@@ -296,7 +296,7 @@ async fn the_history_pages_and_carries_the_actions_name() {
     };
     clear_webhooks(&state.pool).await;
 
-    let (webhook_id, _) = webhook(&state, "https://hooks.example.invalid/x", "generic").await;
+    let (webhook_id, _) = webhook(&state, "https://example.com/x", "generic").await;
     let (_admin_id, cookie) = common::admin_cookie(&state).await;
 
     // One real audit event, so the join has something to find.
@@ -375,7 +375,7 @@ async fn a_stale_offset_falls_back_to_the_last_page() {
     };
     clear_webhooks(&state.pool).await;
 
-    let (webhook_id, _) = webhook(&state, "https://hooks.example.invalid/x", "generic").await;
+    let (webhook_id, _) = webhook(&state, "https://example.com/x", "generic").await;
     let (_admin_id, cookie) = common::admin_cookie(&state).await;
     plant(&state.pool, webhook_id, 25).await;
 
