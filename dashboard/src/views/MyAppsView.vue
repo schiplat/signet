@@ -213,7 +213,6 @@ async function onDelete(c: SelfClient) {
 <template>
   <div class="space-y-6">
     <PageHeader
-      title="My apps"
       description="Register OAuth applications and manage the ones you created. Users decide at sign-in which of them may access their account."
     >
       <template #actions>

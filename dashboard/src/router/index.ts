@@ -86,7 +86,7 @@ export const router = createRouter({
           path: "activity",
           name: "activity",
           component: ActivityView,
-          meta: { title: "Activity" },
+          meta: { title: "My security" },
         },
         {
           // No staff meta: self-service application registration is available
@@ -120,7 +120,7 @@ export const router = createRouter({
           path: "clients",
           name: "clients",
           component: ClientsView,
-          meta: { title: "Clients", staff: true },
+          meta: { title: "Applications", staff: true },
         },
         {
           path: "providers",

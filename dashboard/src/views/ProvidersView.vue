@@ -494,8 +494,7 @@ async function copyText(text: string): Promise<boolean> {
 <template>
   <div class="space-y-6">
     <PageHeader
-      title="Providers"
-      description="Upstream identity providers people sign in with: GitHub, Google, Feishu, WeChat Open Platform or any OIDC issuer. Admin only."
+      description="Upstream identity sources people sign in with: GitHub, Google, Feishu, WeChat Open Platform or any OIDC issuer. Admin only."
     >
       <template #actions>
         <UiButton size="sm" @click="openSsoCreate">

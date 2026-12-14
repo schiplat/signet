@@ -914,8 +914,7 @@ function relativeTime(iso: string | null): string {
 <template>
   <div class="space-y-6">
     <PageHeader
-      title="Directory sync"
-      description="Bring users in from your directory: a pull source runs on a schedule, or a SCIM client (Okta / Entra / HR) pushes them in. Synced attributes are read-only here, and those users sign in with their directory password."
+      description="Bring users in from upstream: a pull source runs on a schedule, or a SCIM client (Okta / Entra / HR) pushes them in. Synced attributes are read-only here, and those users sign in with their upstream password."
     >
       <template #actions>
         <UiButton size="sm" @click="openCreate">

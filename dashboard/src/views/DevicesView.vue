@@ -103,8 +103,7 @@ function formatDate(iso: string) {
 <template>
   <div class="space-y-6">
     <PageHeader
-      title="Devices"
-      description="Device sign-in grants across the tenant: CLI tools, TVs and other devices people approved through the device flow. Admin only."
+      description="Sign-in grants across the tenant: CLI tools, TVs and other hardware people approved through the device flow. Admin only."
     />
 
     <p v-if="error" class="field-error">{{ error }}</p>

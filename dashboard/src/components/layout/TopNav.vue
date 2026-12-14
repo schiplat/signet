@@ -35,6 +35,7 @@ import {
 } from "@/lib/api";
 import { enrollPasskey } from "@/composables/usePasskeys";
 import { fetchMyNotifications, markNotificationsRead, type AppNotification } from "@/lib/api";
+import { sidebarSectionFor } from "@/components/layout/navEntries";
 import { useAuthStore } from "@/stores/auth";
 import { useUiStore } from "@/stores/ui";
 
@@ -48,7 +49,10 @@ const pageTitle = computed(() => {
   return (matched?.meta?.title as string) || "Signet";
 });
 
-const pageSubtitle = "Unified identity for internal systems";
+// The shell names the location: sidebar group, then the page name — both
+// from the same source the rail renders, so they cannot drift apart. A page
+// outside any group (Overview) or outside the rail shows its name alone.
+const pageGroup = computed(() => sidebarSectionFor(route.name));
 const displayInitial = computed(() => (auth.displayName || "?").slice(0, 1));
 
 const menuOpen = ref(false);
@@ -709,9 +713,12 @@ onUnmounted(() => {
       >
         <PanelLeft class="h-4 w-4" />
       </UiButton>
-      <div class="min-w-0">
-        <p class="truncate text-sm font-medium tracking-tight">{{ pageTitle }}</p>
-        <p class="type-meta truncate">{{ pageSubtitle }}</p>
+      <div class="flex min-w-0 items-baseline gap-1.5">
+        <template v-if="pageGroup && pageGroup !== pageTitle">
+          <span class="truncate text-sm text-muted-foreground">{{ pageGroup }}</span>
+          <span class="shrink-0 text-sm text-muted-foreground/70" aria-hidden="true">›</span>
+        </template>
+        <p class="truncate text-sm font-semibold">{{ pageTitle }}</p>
       </div>
     </div>
 

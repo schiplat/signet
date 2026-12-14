@@ -844,7 +844,6 @@ function formatShortTime(iso: string) {
 <template>
   <div class="space-y-6">
     <PageHeader
-      title="Overview"
       description="Global snapshot of Signet identity and connected applications."
     >
       <template #actions>

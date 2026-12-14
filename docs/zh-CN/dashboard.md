@@ -11,7 +11,7 @@ Vue 3 + Vite + Tailwind CSS v4，构建产物嵌入 Rust（`rust-embed`）。
 
 ## 1. 角色与导航
 
-侧边栏将 staff 区域分组：**Access**（Directory）、**Identity**（Applications / Providers / Devices / Consents）、**Observability**（Audit logs、Webhooks）与 **System**（My apps、My security、Settings、Directory sync）。
+侧边栏将 staff 区域分组：**Access**（Directory）、**Identity**（Applications / Providers / Devices / Consents）、**Observability**（Audit logs、Webhooks）与 **System**（My apps、My security、Settings、Directory sync）。侧边栏结构是顶栏面包屑的同一数据源：分组内页面顶栏显示 `分组 › 页面名`（如 `Identity › Applications`），独立页面只显示页面名。壳负责命名位置，内容页以一行描述与动作开头，不再重复标题。
 
 | 角色 | 可见区域 |
 |------|----------|
@@ -19,7 +19,7 @@ Vue 3 + Vite + Tailwind CSS v4，构建产物嵌入 Rust（`rust-embed`）。
 | `manager` | Overview、Directory、Applications、Devices、Consents、Audit logs（无 admin 专属页；审计不含删除类） |
 | `member` | My apps、My security；账户菜单（资料 / 密码 / 2FA / 会话） |
 
-`Activity` 对所有角色可见（`/activity`）：非 staff 登录后默认落到该页，展示个人安全摘要 + 当前用户自己的登录与账号/安全操作记录。
+**My security**（`/activity`，路由名沿旧）对所有角色可见：非 staff 登录后默认落到该页，展示个人安全摘要 + 当前用户自己的登录与账号/安全操作记录。
 
 路由守卫：`meta.staff` / `meta.admin`。
 
@@ -27,7 +27,7 @@ Vue 3 + Vite + Tailwind CSS v4，构建产物嵌入 Rust（`rust-embed`）。
 
 ## 2. 页面能力
 
-### Activity（通用）
+### My security（通用）
 
 - 顶部**个人安全摘要卡**：上次登录（时间 + 浏览器/系统）、活跃会话数、2FA 状态 + passkey 数量、已授权应用数
 - 下方为当前用户自己的登录与账号/安全操作记录（`GET /api/v1/me/activity`，按 `actor_user_id` 过滤，所有角色可用，响应含 `summary`）

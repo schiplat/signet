@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AppWindow, Blocks, BookUser, History, KeyRound, LayoutDashboard, Link2, MonitorSmartphone, PanelLeft, ScrollText, Send, Settings, UserRound, Waypoints } from "@lucide/vue";
+import { PanelLeft } from "@lucide/vue";
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import BrandLogo from "@/components/ui/BrandLogo.vue";
@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth";
 import { useUiStore } from "@/stores/ui";
 import { useBrandingStore } from "@/stores/branding";
+import { navEntries, type NavEntry } from "@/components/layout/navEntries";
 
 const ui = useUiStore();
 const branding = useBrandingStore();
@@ -16,133 +17,10 @@ const router = useRouter();
 const appVersion = __APP_VERSION__;
 
 
-type NavLink = {
-  kind: "link";
-  name: string;
-  label: string;
-  icon: typeof UserRound;
-  to: string;
-  staffOnly?: boolean;
-  adminOnly?: boolean;
-};
 
-type NavSection = {
-  kind: "section";
-  label: string;
-  staffOnly?: boolean;
-  adminOnly?: boolean;
-};
-
-type NavEntry = NavLink | NavSection;
-
-const allEntries: NavEntry[] = [
-  {
-    kind: "link",
-    name: "overview",
-    label: "Overview",
-    icon: LayoutDashboard,
-    to: "/overview",
-    staffOnly: true,
-  },
-  { kind: "section", label: "Access", staffOnly: true },
-  {
-    kind: "link",
-    name: "directory",
-    label: "Directory",
-    icon: BookUser,
-    to: "/directory",
-    staffOnly: true,
-  },
-  { kind: "section", label: "Identity", staffOnly: true },
-  {
-    kind: "link",
-    name: "clients",
-    label: "Applications",
-    icon: AppWindow,
-    to: "/clients",
-    staffOnly: true,
-  },
-  {
-    kind: "link",
-    name: "providers",
-    label: "Providers",
-    icon: Link2,
-    to: "/providers",
-    adminOnly: true,
-  },
-  {
-    kind: "link",
-    name: "devices",
-    label: "Devices",
-    icon: MonitorSmartphone,
-    to: "/devices",
-    staffOnly: true,
-  },
-  {
-    kind: "link",
-    name: "consents",
-    label: "Consents",
-    icon: KeyRound,
-    to: "/consents",
-    staffOnly: true,
-  },
-  { kind: "section", label: "Observability", staffOnly: true },
-  {
-    kind: "link",
-    name: "audit-logs",
-    label: "Audit logs",
-    icon: ScrollText,
-    to: "/audit-logs",
-    staffOnly: true,
-  },
-  {
-    // The outbound side of the same trail: the delivery fan-out for audit
-    // events. Admin-only because a webhook carries every event, including
-    // the deletion rows a staff reader cannot see.
-    kind: "link",
-    name: "webhooks",
-    label: "Webhooks",
-    icon: Send,
-    to: "/webhooks",
-    adminOnly: true,
-  },
-  { kind: "section", label: "System" },
-  {
-    kind: "link",
-    name: "my-apps",
-    label: "My apps",
-    icon: Blocks,
-    to: "/my-apps",
-  },
-  {
-    kind: "link",
-    name: "activity",
-    label: "My security",
-    icon: History,
-    to: "/activity",
-  },
-  {
-    kind: "link",
-    name: "settings",
-    label: "Settings",
-    icon: Settings,
-    to: "/settings",
-    adminOnly: true,
-  },
-  {
-    kind: "link",
-    // The router name for /directory-sync; it used to repeat "directory",
-    // which made :key collide and lit both entries on /directory.
-    name: "directory-sync",
-    label: "Directory sync",
-    icon: Waypoints,
-    to: "/directory-sync",
-    adminOnly: true,
-  },
-];
 
 const entries = computed(() =>
-  allEntries.filter((e) => {
+  navEntries.filter((e: NavEntry) => {
     if (e.kind === "link" && e.name === "overview" && !auth.isStaff) return false;
     if (e.adminOnly && !auth.isAdmin) return false;
     if (e.staffOnly && !auth.isStaff) return false;

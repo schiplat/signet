@@ -1195,7 +1195,6 @@ function scrollSettingsTop() {
 <template>
   <div class="space-y-6">
     <PageHeader
-      title="Settings"
       description="Global Signet configuration. Admin only."
     />
 

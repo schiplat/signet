@@ -12,7 +12,12 @@ Develop: `pnpm dev` under `dashboard/` (proxies `/api` → `:8443`).
 
 The sidebar groups the staff areas: **Access** (Directory), **Identity**
 (Applications / Providers / Devices / Consents), **Observability** (Audit logs,
-Webhooks) and **System** (My apps, My security, Settings, Directory sync).
+Webhooks) and **System** (My apps, My security, Settings, Directory sync). The
+sidebar's structure is the single source the top bar shares: its breadcrumb
+line reads `Group › Page name` (e.g. `Identity › Applications`) for any page
+inside a group, the page name alone for standalone ones. The shell names the
+location; content pages open with a one-line description and their actions —
+never a repeated title.
 
 | Role | Visible areas |
 |------|----------|
@@ -20,9 +25,10 @@ Webhooks) and **System** (My apps, My security, Settings, Directory sync).
 | `manager` | Overview, Directory, Applications, Devices, Consents, Audit logs (no admin-only pages; the audit view hides deletion events) |
 | `member` | My apps, My security; the account menu (profile / password / 2FA / sessions) |
 
-`Activity` is visible to every role (`/activity`): non-staff land there by default
-after signing in, and it shows the personal security summary plus that user's own
-sign-in and account/security events.
+**My security** (`/activity`, the route name is historical) is visible to every
+role: non-staff land there by default after signing in, and it shows the
+personal security summary plus that user's own sign-in and account/security
+events.
 
 Route guards: `meta.staff` / `meta.admin`.
 
@@ -30,7 +36,7 @@ Route guards: `meta.staff` / `meta.admin`.
 
 ## 2. Page capabilities
 
-### Activity (all roles)
+### My security (all roles)
 
 - **Personal security summary** at the top: last sign-in (time + browser/OS), active
   sessions, 2FA status + passkey count, authorized applications

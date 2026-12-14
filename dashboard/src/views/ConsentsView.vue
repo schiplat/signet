@@ -98,7 +98,6 @@ function formatDate(iso: string) {
 <template>
   <div class="space-y-6">
     <PageHeader
-      title="Consents"
       description="Every account-to-application authorization across the tenant, with the scopes each app was granted. Admin only."
     />
 

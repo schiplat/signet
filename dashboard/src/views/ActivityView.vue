@@ -240,8 +240,7 @@ onMounted(loadNotifications);
 <template>
   <div class="space-y-6">
     <PageHeader
-      title="My security"
-      description="A personal view of your account security and recent activity."
+      description="Alerts, account events and what they mean for you, in one place."
     />
 
     <p v-if="error" class="field-error">{{ error }}</p>

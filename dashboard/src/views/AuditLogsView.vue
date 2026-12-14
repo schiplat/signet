@@ -170,7 +170,6 @@ function deviceLabel(row: AuditLogItem) {
 <template>
   <div class="space-y-6">
     <PageHeader
-      title="Audit logs"
       :description="
         auth.isAdmin
           ? 'Full operational history. Audit records cannot be deleted.'

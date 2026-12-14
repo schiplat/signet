@@ -362,7 +362,6 @@ function sourceLabel(source: AdminGroup["source"]) {
 <template>
   <div class="space-y-6">
     <PageHeader
-      title="Directory"
       description="Users and the organisation tree in one place. Pick a department or group to see its members; manage accounts on the right."
     />
 

@@ -1062,7 +1062,6 @@ async function onBatchDisable() {
   <div class="space-y-6">
     <PageHeader
       v-if="!embedded"
-      title="Users"
       description="Manage Signet accounts. Freeze/edit for staff; delete is admin-only."
     >
       <template #actions>

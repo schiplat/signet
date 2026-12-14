@@ -254,7 +254,6 @@ function eventsLabel(w: Webhook) {
 <template>
   <div class="space-y-6">
     <PageHeader
-      title="Webhooks"
       description="Push every audit event to an external endpoint. Admin only."
     />
 

@@ -390,7 +390,6 @@ async function onTestDrive(c: AdminClient) {
 <template>
   <div class="space-y-6">
     <PageHeader
-      title="Clients"
       description="Register OIDC confidential clients (Authorization Code + PKCE). Secrets are shown only once."
     >
       <template #actions>
