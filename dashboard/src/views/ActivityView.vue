@@ -245,18 +245,19 @@ onMounted(loadNotifications);
 
     <p v-if="error" class="field-error">{{ error }}</p>
 
-    <!-- Underline tabs; the notifications tab carries an unread badge. -->
-    <div class="border-b border-border/60" role="tablist" aria-label="My security sections">
-      <div class="flex gap-6 px-1">
+    <!-- Line tabs, no rail; the notifications tab carries an unread badge. -->
+    <div role="tablist" aria-label="My security sections">
+      <div class="flex items-center gap-4 px-1">
         <button
           id="tab-security-status"
           role="tab"
           type="button"
           :aria-selected="activeTab === 'status'"
           :aria-controls="`panel-security-status`"
-          class="relative -mb-px flex items-center gap-2 border-b-2 pb-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+          class="tab focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+          data-label="Security status"
           :class="activeTab === 'status'
-            ? 'border-foreground text-foreground'
+            ? 'border-foreground font-semibold text-foreground'
             : 'border-transparent text-muted-foreground hover:text-foreground'"
           @click="activeTab = 'status'"
         >
@@ -268,9 +269,10 @@ onMounted(loadNotifications);
           type="button"
           :aria-selected="activeTab === 'feed'"
           :aria-controls="`panel-security-feed`"
-          class="relative -mb-px flex items-center gap-2 border-b-2 pb-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+          class="tab focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+          data-label="Notifications & activity"
           :class="activeTab === 'feed'
-            ? 'border-foreground text-foreground'
+            ? 'border-foreground font-semibold text-foreground'
             : 'border-transparent text-muted-foreground hover:text-foreground'"
           @click="activeTab = 'feed'"
         >

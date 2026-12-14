@@ -241,6 +241,25 @@
     @apply text-xs leading-relaxed text-muted-foreground;
   }
 
+  /*
+   * Line tabs (the one tab chrome): no container rail — selected is a 2px
+   * underline plus semibold, idle is muted text with a hover lift. The
+   * hidden bold placeholder keeps the label from shifting when the weight
+   * changes (data-label mirrors the button text).
+   */
+  .tab {
+    @apply relative flex items-center gap-2 border-b-2 pb-2.5 text-sm font-medium transition-colors;
+  }
+
+  .tab::before {
+    content: attr(data-label);
+    @apply font-semibold;
+    height: 0;
+    visibility: hidden;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
   .type-label {
     @apply text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground;
   }
