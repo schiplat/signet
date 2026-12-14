@@ -209,8 +209,6 @@ function onLogoClick(e: MouseEvent) {
       </button>
     </div>
 
-    <div class="mx-3 mt-3 border-t border-sidebar-border/80" />
-
     <nav class="flex flex-1 flex-col gap-1 overflow-y-auto px-2.5 pb-3 pt-6">
       <template
         v-for="(entry, idx) in entries"

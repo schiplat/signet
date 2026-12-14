@@ -697,7 +697,7 @@ onUnmounted(() => {
 
 <template>
   <header
-    class="shell-inset sticky top-0 z-10 flex h-14 items-center justify-between gap-4 border-b border-border bg-background"
+    class="shell-inset sticky top-0 z-10 flex h-14 items-center justify-between gap-4 bg-background"
   >
     <div class="flex min-w-0 items-center gap-3">
       <UiButton
