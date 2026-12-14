@@ -429,9 +429,9 @@ async function onTestDrive(c: AdminClient) {
         </div>
         <template v-else>
           <div class="overflow-x-auto">
-            <table class="w-full text-sm">
+            <table class="data-table">
               <thead>
-                <tr class="border-b border-border/40">
+                <tr>
                   <SortableTh
                     label="Client ID"
                     column="client_id"
@@ -439,22 +439,22 @@ async function onTestDrive(c: AdminClient) {
                     @toggle="toggleSort"
                   />
                   <th
-                    class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+                   
                   >
                     Name
                   </th>
                   <th
-                    class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+                   
                   >
                     Owner
                   </th>
                   <th
-                    class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+                   
                   >
                     Redirect URIs
                   </th>
                   <th
-                    class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+                   
                   >
                     Scopes
                   </th>
@@ -465,12 +465,12 @@ async function onTestDrive(c: AdminClient) {
                     @toggle="toggleSort"
                   />
                   <th
-                    class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+                   
                   >
                     Source IP
                   </th>
                   <th
-                    class="px-5 py-2.5 text-right text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+                    class="text-right"
                   >
                     Actions
                   </th>
@@ -482,12 +482,12 @@ async function onTestDrive(c: AdminClient) {
                   :key="c.id"
                   :class="
                     c.enabled
-                      ? 'border-b border-border/40 last:border-0 hover:bg-muted/40'
-                      : 'border-b border-border/40 text-muted-foreground last:border-0 hover:bg-destructive/10'
+                      ? ''
+                      : 'text-muted-foreground hover:bg-destructive/10'
                   "
                 >
                   <td
-                    class="px-5 py-3 font-mono text-xs font-semibold"
+                    class="font-mono text-xs font-semibold"
                     :class="!c.enabled && 'line-through decoration-destructive/40'"
                   >
                     {{ c.client_id }}
@@ -498,17 +498,17 @@ async function onTestDrive(c: AdminClient) {
                       Disabled
                     </span>
                   </td>
-                  <td class="px-5 py-3 text-xs">
+                  <td class="text-xs">
                     <span v-if="c.client_name" class="font-medium">{{ c.client_name }}</span>
                     <span v-else class="text-muted-foreground">—</span>
                   </td>
-                  <td class="px-5 py-3 text-xs">
+                  <td class="text-xs">
                     <span v-if="c.owner_email" class="break-all">{{ c.owner_email }}</span>
                     <span v-else class="text-muted-foreground" title="Created by an administrator">
                       —
                     </span>
                   </td>
-                  <td class="max-w-md px-5 py-3 text-xs text-muted-foreground">
+                  <td class="max-w-md text-xs text-muted-foreground">
                     <div class="space-y-0.5">
                       <p v-for="uri in c.redirect_uris" :key="uri" class="truncate font-mono">
                         {{ uri }}
@@ -527,10 +527,10 @@ async function onTestDrive(c: AdminClient) {
                       </template>
                     </div>
                   </td>
-                  <td class="max-w-xs px-5 py-3 text-xs text-muted-foreground">
+                  <td class="max-w-xs text-xs text-muted-foreground">
                     <span class="font-mono text-[11px]">{{ (c.scopes || []).join(", ") }}</span>
                   </td>
-                  <td class="px-5 py-3 text-xs">
+                  <td class="text-xs">
                     <span
                       :class="
                         c.enabled
@@ -541,7 +541,7 @@ async function onTestDrive(c: AdminClient) {
                       {{ c.enabled ? "enabled" : "disabled" }}
                     </span>
                   </td>
-                  <td class="px-5 py-3 text-xs">
+                  <td class="text-xs">
                     <template v-if="c.ip_allowlist_enabled">
                       <span class="font-medium">Allowlist</span>
                       <span class="mt-0.5 block font-mono text-[11px] text-muted-foreground">
@@ -550,7 +550,7 @@ async function onTestDrive(c: AdminClient) {
                     </template>
                     <span v-else class="text-muted-foreground">Unrestricted</span>
                   </td>
-                  <td class="whitespace-nowrap px-5 py-3 text-right align-middle">
+                  <td class="whitespace-nowrap text-right align-middle">
                     <div class="flex items-center justify-end gap-1">
                     <UiButton
                       v-if="c.enabled"

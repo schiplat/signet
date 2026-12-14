@@ -1125,10 +1125,10 @@ async function onBatchDisable() {
       </div>
       <template v-else>
           <div class="overflow-x-auto">
-            <table class="w-full text-sm">
+            <table class="data-table">
               <thead>
-                <tr class="border-b border-border/40">
-                  <th class="w-10 px-5 py-2.5 text-left">
+                <tr>
+                  <th class="w-10">
                     <input
                       type="checkbox"
                       class="rounded"
@@ -1155,16 +1155,16 @@ async function onBatchDisable() {
                     :indicator="sortIndicator('role')"
                     @toggle="toggleSort"
                   />
-                  <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                  <th>
                     MFA
                   </th>
-                  <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                  <th>
                     SSO
                   </th>
-                  <th class="px-5 py-2.5 text-center text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                  <th class="text-center">
                     Apps
                   </th>
-                  <th class="px-5 py-2.5 text-center text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                  <th class="text-center">
                     Sessions
                   </th>
                   <SortableTh
@@ -1173,7 +1173,7 @@ async function onBatchDisable() {
                     :indicator="sortIndicator('status')"
                     @toggle="toggleSort"
                   />
-                  <th class="px-5 py-2.5 text-right text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                  <th class="text-right">
                     Actions
                   </th>
                 </tr>
@@ -1184,11 +1184,11 @@ async function onBatchDisable() {
                   :key="u.id"
                   :class="
                     u.status === 'disabled'
-                      ? 'border-b border-border/40 text-muted-foreground last:border-0 hover:bg-destructive/10'
-                      : 'border-b border-border/40 last:border-0 hover:bg-muted/40'
+                      ? 'text-muted-foreground hover:bg-destructive/10'
+                      : ''
                   "
                 >
-                  <td class="px-5 py-3">
+                  <td>
                     <input
                       type="checkbox"
                       class="rounded"
@@ -1200,7 +1200,7 @@ async function onBatchDisable() {
                     />
                   </td>
                   <td
-                    class="px-5 py-3 font-semibold"
+                    class="font-semibold"
                     :class="u.status === 'disabled' && 'line-through decoration-destructive/40'"
                   >
                     <span class="inline-flex items-center gap-1.5">
@@ -1251,9 +1251,9 @@ async function onBatchDisable() {
                       Frozen
                     </span>
                   </td>
-                  <td class="px-5 py-3 text-xs">{{ u.display_name }}</td>
-                  <td class="px-5 py-3 text-xs">{{ u.role }}</td>
-                  <td class="px-5 py-3 text-xs">
+                  <td class="text-xs">{{ u.display_name }}</td>
+                  <td class="text-xs">{{ u.role }}</td>
+                  <td class="text-xs">
                     <span
                       v-if="u.totp_enabled"
                       class="chip chip-info"
@@ -1270,7 +1270,7 @@ async function onBatchDisable() {
                     </span>
                     <span v-else class="text-muted-foreground">Off</span>
                   </td>
-                  <td class="px-5 py-3 text-xs">
+                  <td class="text-xs">
                     <div
                       v-if="u.provisioned_via === 'sso_jit' || u.sso_identities.length"
                       class="flex flex-wrap items-center gap-1"
@@ -1309,7 +1309,7 @@ async function onBatchDisable() {
                     </div>
                     <span v-else class="text-muted-foreground">—</span>
                   </td>
-                  <td class="px-5 py-3 text-center">
+                  <td class="text-center">
                     <button
                       v-if="u.apps.length"
                       type="button"
@@ -1321,7 +1321,7 @@ async function onBatchDisable() {
                     </button>
                     <span v-else class="text-muted-foreground/70">—</span>
                   </td>
-                  <td class="px-5 py-3 text-center">
+                  <td class="text-center">
                     <button
                       v-if="(u.active_sessions ?? 0) > 0 && canMutate(u)"
                       type="button"
@@ -1340,7 +1340,7 @@ async function onBatchDisable() {
                     </span>
                     <span v-else class="text-muted-foreground/70">—</span>
                   </td>
-                  <td class="px-5 py-3 text-xs">
+                  <td class="text-xs">
                     <div v-if="u.status === 'disabled'" class="flex flex-wrap items-center gap-1">
                       <span
                         v-for="by in u.disabled_by"
@@ -1360,7 +1360,7 @@ async function onBatchDisable() {
                     </div>
                     <span v-else class="text-foreground">{{ u.status }}</span>
                   </td>
-                  <td class="whitespace-nowrap px-5 py-3 text-right align-middle">
+                  <td class="whitespace-nowrap text-right align-middle">
                     <div class="flex items-center justify-end gap-1">
                     <UiButton
                       v-if="canMutate(u)"

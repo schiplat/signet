@@ -135,22 +135,22 @@ function formatDate(iso: string) {
       </div>
       <template v-else>
         <div class="overflow-x-auto">
-          <table class="w-full text-sm">
+          <table class="data-table">
             <thead>
-              <tr class="border-b border-border/40">
-                <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+              <tr>
+                <th>
                   User
                 </th>
-                <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th>
                   Application
                 </th>
-                <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th>
                   Scopes
                 </th>
-                <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th>
                   Granted
                 </th>
-                <th class="px-5 py-2.5 text-right text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th class="text-right">
                   Actions
                 </th>
               </tr>
@@ -159,29 +159,29 @@ function formatDate(iso: string) {
               <tr
                 v-for="c in items"
                 :key="`${c.user_id}:${c.client_id}`"
-                class="border-b border-border/40 last:border-0 hover:bg-muted/40"
+                class="hover:bg-muted/40"
               >
-                <td class="px-5 py-3">
+                <td>
                   <div class="font-medium">{{ c.user_email }}</div>
                   <div class="cursor-pointer truncate font-mono text-[11px] text-muted-foreground/70" :title="c.user_id">
                     {{ c.user_id }}
                   </div>
                 </td>
-                <td class="px-5 py-3">
+                <td>
                   <div class="font-medium">{{ c.client_name }}</div>
                   <div class="truncate font-mono text-[11px] text-muted-foreground/70" :title="c.client_id">
                     {{ c.client_id }}
                   </div>
                 </td>
-                <td class="max-w-[18rem] px-5 py-3">
+                <td class="max-w-[18rem]">
                   <div class="truncate font-mono text-[11px] text-muted-foreground" :title="c.scopes">
                     {{ c.scopes || "—" }}
                   </div>
                 </td>
-                <td class="whitespace-nowrap px-5 py-3 text-xs tabular-nums text-muted-foreground">
+                <td class="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
                   {{ formatDate(c.granted_at) }}
                 </td>
-                <td class="whitespace-nowrap px-5 py-3 text-right">
+                <td class="whitespace-nowrap text-right">
                   <UiButton
                     variant="ghost"
                     size="sm"

@@ -247,22 +247,22 @@ async function onDelete(c: SelfClient) {
       class="surface-card overflow-hidden"
     >
       <div class="overflow-x-auto">
-        <table class="w-full text-sm">
+        <table class="data-table">
           <thead>
-            <tr class="border-b border-border/40">
-              <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+            <tr>
+              <th>
                 Application
               </th>
-              <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+              <th>
                 Redirect URIs
               </th>
-              <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+              <th>
                 Scopes
               </th>
-              <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+              <th>
                 Created
               </th>
-              <th class="px-5 py-2.5 text-right text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+              <th class="text-right">
                 Actions
               </th>
             </tr>
@@ -271,9 +271,9 @@ async function onDelete(c: SelfClient) {
             <tr
               v-for="c in apps"
               :key="c.id"
-              class="border-b border-border/40 transition-colors last:border-0 hover:bg-muted/40"
+              class="transition-colors hover:bg-muted/40"
             >
-              <td class="px-5 py-3">
+              <td>
                 <p class="font-medium">{{ displayName(c) }}</p>
                 <p class="mt-0.5 font-mono text-[11px] text-muted-foreground">
                   {{ c.client_id }}
@@ -285,7 +285,7 @@ async function onDelete(c: SelfClient) {
                   disabled
                 </p>
               </td>
-              <td class="max-w-xs px-5 py-3 text-xs text-muted-foreground">
+              <td class="max-w-xs text-xs text-muted-foreground">
                 <span class="block break-all font-mono text-[11px]">
                   {{ c.redirect_uris[0] }}
                 </span>
@@ -293,13 +293,13 @@ async function onDelete(c: SelfClient) {
                   +{{ c.redirect_uris.length - 1 }} more
                 </span>
               </td>
-              <td class="max-w-xs px-5 py-3 text-xs text-muted-foreground">
+              <td class="max-w-xs text-xs text-muted-foreground">
                 <span class="font-mono text-[11px]">{{ (c.scopes || []).join(", ") }}</span>
               </td>
-              <td class="whitespace-nowrap px-5 py-3 text-xs text-muted-foreground">
+              <td class="whitespace-nowrap text-xs text-muted-foreground">
                 {{ formatDate(c.created_at) }}
               </td>
-              <td class="whitespace-nowrap px-5 py-3 text-right align-middle">
+              <td class="whitespace-nowrap text-right align-middle">
                     <div class="flex items-center justify-end gap-1">
                 <UiButton variant="ghost" size="sm" class="text-sm font-normal" @click="openEdit(c)">
                   Edit

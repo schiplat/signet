@@ -139,28 +139,28 @@ function formatDate(iso: string) {
       </div>
       <template v-else>
         <div class="overflow-x-auto">
-          <table class="w-full text-sm">
+          <table class="data-table">
             <thead>
-              <tr class="border-b border-border/40">
-                <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+              <tr>
+                <th>
                   Application
                 </th>
-                <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th>
                   Approved by
                 </th>
-                <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th>
                   Status
                 </th>
-                <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th>
                   Scopes
                 </th>
-                <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th>
                   Requested
                 </th>
-                <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th>
                   Expires
                 </th>
-                <th class="px-5 py-2.5 text-right text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th class="text-right">
                   Actions
                 </th>
               </tr>
@@ -169,33 +169,33 @@ function formatDate(iso: string) {
               <tr
                 v-for="d in items"
                 :key="d.id"
-                class="border-b border-border/40 last:border-0 hover:bg-muted/40"
+                class="hover:bg-muted/40"
               >
-                <td class="px-5 py-3">
+                <td>
                   <div class="font-medium">{{ d.client_name }}</div>
                   <div class="truncate font-mono text-[11px] text-muted-foreground/70" :title="d.client_id">
                     {{ d.client_id }}
                   </div>
                 </td>
-                <td class="px-5 py-3 text-xs">
+                <td class="text-xs">
                   <span v-if="d.user_email">{{ d.user_email }}</span>
                   <span v-else class="text-muted-foreground">— awaiting decision</span>
                 </td>
-                <td class="px-5 py-3">
+                <td>
                   <span :class="statusChipClass(d.status)">{{ d.status }}</span>
                 </td>
-                <td class="max-w-[16rem] px-5 py-3">
+                <td class="max-w-[16rem]">
                   <div class="truncate font-mono text-[11px] text-muted-foreground" :title="d.scope">
                     {{ d.scope || "—" }}
                   </div>
                 </td>
-                <td class="whitespace-nowrap px-5 py-3 text-xs tabular-nums text-muted-foreground">
+                <td class="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
                   {{ formatDate(d.created_at) }}
                 </td>
-                <td class="whitespace-nowrap px-5 py-3 text-xs tabular-nums text-muted-foreground">
+                <td class="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
                   {{ formatDate(d.expires_at) }}
                 </td>
-                <td class="whitespace-nowrap px-5 py-3 text-right">
+                <td class="whitespace-nowrap text-right">
                   <UiButton
                     v-if="d.status !== 'denied'"
                     variant="ghost"

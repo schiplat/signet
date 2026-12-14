@@ -555,31 +555,31 @@ async function copyText(text: string): Promise<boolean> {
            gutter across toolbar-less header/rows/footer. Check is the column
            the config cannot answer. -->
       <div class="surface-card">
-        <table class="w-full">
+        <table class="data-table">
           <thead>
             <tr>
               <th
-                class="w-[26%] border-b border-border/40 px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+                class="w-[26%]"
               >
                 Provider
               </th>
               <th
-                class="w-[26%] border-b border-border/40 px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+                class="w-[26%]"
               >
                 Check
               </th>
               <th
-                class="w-[22%] border-b border-border/40 px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+                class="w-[22%]"
               >
                 Type
               </th>
               <th
-                class="w-[10%] border-b border-border/40 px-5 py-2.5 text-center text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+                class="w-[10%] text-center"
               >
                 Accounts
               </th>
               <th
-                class="w-[18%] border-b border-border/40 px-5 py-2.5 text-right text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80"
+                class="w-[18%] text-right"
               >
                 <span class="sr-only">Actions</span>
               </th>
@@ -587,8 +587,8 @@ async function copyText(text: string): Promise<boolean> {
           </thead>
           <tbody v-if="pageItems.length">
             <template v-for="p in pageItems" :key="p.code">
-            <tr class="border-b border-border/40 last:border-0 hover:bg-muted/40">
-              <td class="px-5 py-3">
+            <tr class="hover:bg-muted/40">
+              <td>
                 <div class="flex items-center gap-2.5">
                   <SsoProviderIcon :type="p.provider_type" class="h-[30px] w-[30px] shrink-0" />
                   <div class="min-w-0">
@@ -600,7 +600,7 @@ async function copyText(text: string): Promise<boolean> {
                   </div>
                 </div>
               </td>
-              <td class="px-5 py-3">
+              <td>
                 <!-- Testing… occupies the column so a slow check never looks
                      like a "not checked" answer. -->
                 <div v-if="testingCode === p.code" class="flex items-center gap-2.5">
@@ -653,7 +653,7 @@ async function copyText(text: string): Promise<boolean> {
                   </div>
                 </div>
               </td>
-              <td class="px-5 py-3">
+              <td>
                 <p class="text-xs text-muted-foreground">{{ SSO_TYPE_LABELS[p.provider_type] }}</p>
                 <p
                   v-if="p.provider_type === 'oidc' && p.issuer_url"
@@ -663,10 +663,10 @@ async function copyText(text: string): Promise<boolean> {
                   {{ p.issuer_url }}
                 </p>
               </td>
-              <td class="px-5 py-3 text-center tabular-nums text-muted-foreground">
+              <td class="text-center tabular-nums text-muted-foreground">
                 {{ p.bindings }}
               </td>
-              <td class="px-5 py-3">
+              <td>
                 <div class="flex items-center justify-end gap-2">
                   <UiButton
                     variant="ghost"
@@ -693,9 +693,9 @@ async function copyText(text: string): Promise<boolean> {
                  belongs next to the row, not in a page-level banner. -->
             <tr
               v-if="expandedCheck === p.code && p.check_error"
-              class="border-b border-border/40 last:border-0"
+             
             >
-              <td colspan="5" class="px-5 py-3">
+              <td colspan="5">
                 <div class="notice notice-danger break-words text-xs leading-relaxed">
                   {{ p.check_error }}
                 </div>

@@ -246,9 +246,9 @@ function deviceLabel(row: AuditLogItem) {
       </div>
       <template v-else>
         <div class="overflow-x-auto">
-          <table class="w-full text-sm">
+          <table class="data-table">
             <thead>
-              <tr class="border-b border-border/40">
+              <tr>
                 <SortableTh
                   label="Time"
                   column="created_at"
@@ -267,10 +267,10 @@ function deviceLabel(row: AuditLogItem) {
                   :indicator="sortIndicator('ip')"
                   @toggle="toggleSort"
                 />
-                <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th>
                   App
                 </th>
-                <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+                <th>
                   Device
                 </th>
                 <SortableTh
@@ -297,17 +297,17 @@ function deviceLabel(row: AuditLogItem) {
               <tr
                 v-for="row in items"
                 :key="row.id"
-                class="cursor-pointer border-b border-border/40 last:border-0 hover:bg-muted/40"
+                class="clickable"
                 @click="openDetail(row)"
               >
-                <td class="whitespace-nowrap px-5 py-3 text-xs text-muted-foreground">
+                <td class="whitespace-nowrap text-xs text-muted-foreground">
                   {{ formatTime(row.created_at) }}
                 </td>
-                <td class="max-w-xs px-5 py-3 text-xs">
+                <td class="max-w-xs text-xs">
                   <div class="truncate">{{ row.actor_email || "—" }}</div>
                   <div class="truncate text-muted-foreground">{{ row.actor_role || "" }}</div>
                 </td>
-                <td class="px-5 py-3 font-mono text-xs">
+                <td class="font-mono text-xs">
                   <span
                     :class="
                       row.ip
@@ -318,18 +318,18 @@ function deviceLabel(row: AuditLogItem) {
                     {{ row.ip || "—" }}
                   </span>
                 </td>
-                <td class="px-5 py-3 text-xs">
+                <td class="text-xs">
                   <span v-if="row.client_id" class="break-all rounded-lg bg-muted/40 px-1.5 py-0.5 font-mono">
                     {{ row.client_id }}
                   </span>
                   <span v-else class="text-muted-foreground">—</span>
                 </td>
-                <td class="px-5 py-3 text-xs text-muted-foreground">
+                <td class="text-xs text-muted-foreground">
                   {{ deviceLabel(row) }}
                 </td>
-                <td class="px-5 py-3 font-mono text-xs">{{ row.action }}</td>
-                <td class="px-5 py-3 text-xs">{{ row.resource_type }}</td>
-                <td class="max-w-xs truncate px-5 py-3 font-mono text-xs text-muted-foreground">
+                <td class="font-mono text-xs">{{ row.action }}</td>
+                <td class="text-xs">{{ row.resource_type }}</td>
+                <td class="max-w-xs truncate font-mono text-xs text-muted-foreground">
                   {{ row.resource_id || "—" }}
                 </td>
               </tr>

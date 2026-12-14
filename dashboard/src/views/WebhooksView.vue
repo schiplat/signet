@@ -378,35 +378,35 @@ function eventsLabel(w: Webhook) {
                 No deliveries yet.
               </div>
               <template v-else>
-                <table class="w-full text-[11px]">
+                <table class="data-table">
                   <thead class="text-left text-muted-foreground">
-                    <tr class="border-y border-border/40">
-                      <th class="px-6 py-2.5 font-medium">Time</th>
-                      <th class="px-2 py-2.5 font-medium">Action</th>
-                      <th class="px-2 py-2.5 font-medium">Attempt</th>
-                      <th class="px-2 py-2.5 font-medium">Status</th>
-                      <th class="px-2 py-2.5 font-medium text-right">Duration</th>
-                      <th class="w-6 px-2 py-2.5" />
+                    <tr>
+                      <th class="px-6">Time</th>
+                      <th>Action</th>
+                      <th>Attempt</th>
+                      <th>Status</th>
+                      <th class="text-right">Duration</th>
+                      <th class="w-6" />
                     </tr>
                   </thead>
                   <tbody>
                     <template v-for="d in deliveries" :key="d.id">
                       <tr
-                        class="border-b border-border/40 last:border-0 hover:bg-muted/40"
-                        :class="failureDetail(d) ? 'cursor-pointer' : ''"
+                        class="hover:bg-muted/40"
+                        :class="failureDetail(d) ? 'clickable' : ''"
                         @click="failureDetail(d) && (expandedFailure = expandedFailure === d.id ? null : d.id)"
                       >
-                        <td class="whitespace-nowrap px-6 py-3 tabular-nums text-muted-foreground">
+                        <td class="whitespace-nowrap px-6 tabular-nums text-muted-foreground">
                           {{ new Date(d.created_at).toLocaleString() }}
                         </td>
-                        <td class="px-2 py-3">
+                        <td class="px-2">
                           <span class="font-mono text-foreground">{{ d.action ?? "—" }}</span>
                           <span v-if="d.actor_email" class="ml-1.5 text-muted-foreground">
                             · {{ d.actor_email }}
                           </span>
                         </td>
-                        <td class="px-2 py-3 tabular-nums text-muted-foreground">{{ d.attempt }}</td>
-                        <td class="px-2 py-3">
+                        <td class="px-2 tabular-nums text-muted-foreground">{{ d.attempt }}</td>
+                        <td class="px-2">
                           <span
                             class="chip"
                             :class="d.success ? 'chip-success' : 'chip-danger'"
@@ -415,15 +415,15 @@ function eventsLabel(w: Webhook) {
                             {{ d.success ? "ok" : "failed" }}
                           </span>
                         </td>
-                        <td class="px-2 py-3 text-right tabular-nums text-muted-foreground">
+                        <td class="px-2 text-right tabular-nums text-muted-foreground">
                           {{ d.duration_ms == null ? "—" : `${d.duration_ms} ms` }}
                         </td>
-                        <td class="px-2 py-3 text-center text-muted-foreground">
+                        <td class="px-2 text-center text-muted-foreground">
                           {{ failureDetail(d) ? (expandedFailure === d.id ? "▾" : "▸") : "" }}
                         </td>
                       </tr>
-                      <tr v-if="failureDetail(d) && expandedFailure === d.id" class="border-b border-border/40">
-                        <td colspan="6" class="px-6 py-3">
+                      <tr v-if="failureDetail(d) && expandedFailure === d.id">
+                        <td colspan="6" class="px-6">
                           <!-- The receiver's own explanation: transport errors and the
                                (truncated) non-2xx body, kept apart so neither is
                                mistaken for the other. -->

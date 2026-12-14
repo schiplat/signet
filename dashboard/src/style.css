@@ -291,3 +291,32 @@
     padding-right: 2.5rem;
   }
 }
+
+/*
+ * The one list-table chrome: no header rail, no row borders — the flat
+ * look. One 20px gutter runs th/td/footer; clickable rows wash and round.
+ */
+@utility data-table {
+  @apply w-full min-w-[640px] text-left text-sm;
+  & thead {
+    @apply bg-transparent;
+  }
+  & th {
+    @apply px-5 py-2.5 text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80;
+  }
+  & td {
+    @apply px-5 py-3 align-middle text-sm;
+  }
+  & tbody tr {
+    @apply transition-colors;
+  }
+  & tbody tr.clickable {
+    @apply cursor-pointer hover:bg-muted/40;
+  }
+  & tbody tr.clickable td:first-child {
+    @apply rounded-l-xl;
+  }
+  & tbody tr.clickable td:last-child {
+    @apply rounded-r-xl;
+  }
+}
