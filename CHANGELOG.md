@@ -1,3 +1,35 @@
+## [0.6.11] - 2026-12-14
+
+The shell and the content layer stop saying things twice. The top bar names
+the location — `Group › Page name`, fed by the same navigation module the
+sidebar renders — content pages answer with a description instead of a
+repeated title, and type sizes collapse onto one six-step scale that a gate
+test now polices. The buz-batch chrome arrives in full: bare line tabs and
+the flat list-table look.
+
+### Changed
+
+- **The shell names the location**: the top bar reads `Identity ›
+  Applications`-style breadcrumbs from a single navigation source
+  (`navEntries.ts`) shared with the sidebar; the fixed per-page subtitle is
+  gone. Thirteen content pages drop their duplicated titles — each opens
+  with a one-line description and its actions. Page names align across
+  sidebar, route and docs (Clients → Applications, Activity → My security).
+- **One typography scale** (six roles, nothing below 11px): 185 off-scale
+  sizes normalized and uppercase labels pinned to 11px. A new gate test —
+  the dashboard's first vitest suite, now part of `scripts/ci.sh` and CI —
+  fails on any size outside the scale, keeps every reviewed exception pinned,
+  and proves itself on known-bad samples.
+- **Line tabs**: the My security tabs lose their container rail — selection
+  is a 2px underline plus semibold, with a hidden bold placeholder so the
+  label never shifts on selection.
+- **One flat list-table chrome** (`data-table`): the eight list pages drop
+  row borders and the header rail for the flat look; clickable rows wash and
+  round on hover. Dense inset tables (field mapping, conflicts, dialog
+  tables) keep their compact form.
+- The shell loses its two horizontal rules — the line under the sidebar brand
+  row and the one under the top bar.
+
 ## [0.6.10] - 2026-12-13
 
 Identity federation meets the org platforms: 钉钉, 企业微信 and 飞书 can now pull
