@@ -1,5 +1,26 @@
 @import "tailwindcss";
 
+/* The gate test ships known-bad class samples as string literals; Tailwind
+   must never turn them into real CSS. */
+@source not "./__tests__";
+
+/*
+ * Typography scale — one size per role, nothing below 11px.
+ *
+ * | Size               | Role                                                     |
+ * |--------------------|----------------------------------------------------------|
+ * | 20px `text-xl`     | Page title (one per page)                                |
+ * | 18px `text-lg`     | Stat numbers                                             |
+ * | 16px `text-base`   | Section heading (h2), dialog title                       |
+ * | 14px `text-sm`     | Body, controls, table cells, nav; field labels (semibold, normal case) |
+ * | 12px `text-xs`     | Secondary text, hints, mono values, compact controls      |
+ * | 11px `text-[11px]` | Uppercase labels: eyebrows, chips, table headers, summary |
+ *
+ * One spelling per size: the named steps above carry 12-24px and
+ * `text-[11px]` is the only bracket size. Enforced by
+ * src/__tests__/typographyScale.test.ts, not by review.
+ */
+
 :root {
   /*
    * Crisp light console — neutral cool-gray base so saturated chart colors
@@ -86,8 +107,13 @@
     @apply text-base font-semibold tracking-tight text-foreground;
   }
 
+  /* Letter-spacing is zero at 12px and below (tracking-tight starts at 16px). */
+  :where(.text-xs, .text-\[11px\]) {
+    letter-spacing: 0;
+  }
+
   h3 {
-    @apply text-sm font-semibold tracking-tight text-foreground;
+    @apply text-sm font-semibold text-foreground;
   }
 
   code,
@@ -216,11 +242,11 @@
   }
 
   .type-label {
-    @apply text-xs font-semibold uppercase tracking-[0.06em] text-muted-foreground;
+    @apply text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground;
   }
 
   .type-eyebrow {
-    @apply text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground/70;
+    @apply text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/70;
   }
 
   .field-error {

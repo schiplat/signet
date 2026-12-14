@@ -112,7 +112,7 @@ function copyBoth() {
         class="relative z-10 my-auto w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain surface-card p-6 focus:outline-none"
         @keydown="a11y.onKeydown"
       >
-        <h3 class="mb-2 text-[15px] font-semibold">{{ dialog.title }}</h3>
+        <h3 class="mb-2 text-base font-semibold">{{ dialog.title }}</h3>
         <p class="type-meta mb-4">
           Copy the client secret now — it will not be shown again.
         </p>

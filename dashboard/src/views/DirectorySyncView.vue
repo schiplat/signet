@@ -958,7 +958,7 @@ function relativeTime(iso: string | null): string {
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-sm font-medium">{{ s.name }}</span>
-              <span class="type-meta font-mono text-[10px]">{{ s.code }}</span>
+              <span class="type-meta font-mono text-[11px]">{{ s.code }}</span>
               <span
                 class="chip"
                 :class="s.enabled ? 'chip-success' : 'bg-muted/40 text-muted-foreground'"
@@ -999,14 +999,14 @@ function relativeTime(iso: string | null): string {
             <UiButton
               variant="ghost"
               size="sm"
-              class="text-[13px] font-normal"
+              class="text-sm font-normal"
               :disabled="busyCode === s.code || !s.enabled"
               :title="s.enabled ? 'Start a sync now' : 'Enable the source first'"
               @click="onSyncNow(s)"
             >
               Sync now
             </UiButton>
-            <UiButton variant="ghost" size="sm" class="text-[13px] font-normal" @click="openEdit(s)">
+            <UiButton variant="ghost" size="sm" class="text-sm font-normal" @click="openEdit(s)">
               Edit
             </UiButton>
             <RowActionsMenu
@@ -1261,7 +1261,7 @@ function relativeTime(iso: string | null): string {
             <!-- 1 · Source type — the first decision leads the dialog. -->
             <div class="relative pb-1 pl-9">
               <span
-                class="absolute left-0 top-0.5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground"
+                class="absolute left-0 top-0.5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground"
                 aria-hidden="true">1</span
               >
               <span class="absolute bottom-0 left-[8px] top-8 w-0.5 rounded bg-border" aria-hidden="true" />
@@ -1302,7 +1302,7 @@ function relativeTime(iso: string | null): string {
             <!-- 2 · Connection — per-kind reach settings, with the live test beside them. -->
             <div class="relative mt-5 border-t border-border/40 pl-9 pt-4">
               <span
-                class="absolute left-0 top-5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground"
+                class="absolute left-0 top-5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground"
                 aria-hidden="true">2</span
               >
               <span class="absolute bottom-2 left-[8px] top-10 w-0.5 rounded bg-border" aria-hidden="true" />
@@ -1561,7 +1561,7 @@ function relativeTime(iso: string | null): string {
               >
                 {{ testResult.text }}
               </p>
-              <p v-else class="type-meta mt-3 text-[10px] text-muted-foreground">
+              <p v-else class="type-meta mt-3 text-[11px] text-muted-foreground">
                 Opens a real connection with the values above; nothing is saved. LDAP tests the bind
                 and the user filter; HTTP JSON and org platforms fetch the first entry.
               </p>
@@ -1571,7 +1571,7 @@ function relativeTime(iso: string | null): string {
                  shape for org platforms. -->
             <div class="relative mt-5 border-t border-border/40 pl-9 pt-4">
               <span
-                class="absolute left-0 top-5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground"
+                class="absolute left-0 top-5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground"
                 aria-hidden="true">3</span
               >
               <span class="absolute bottom-2 left-[8px] top-10 w-0.5 rounded bg-border" aria-hidden="true" />
@@ -1610,7 +1610,7 @@ function relativeTime(iso: string | null): string {
             <!-- 4 · Sync schedule & options. -->
             <div class="relative mt-5 border-t border-border/40 pl-9 pt-4">
               <span
-                class="absolute left-0 top-5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground"
+                class="absolute left-0 top-5 grid h-[18px] w-[18px] place-items-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground"
                 aria-hidden="true">4</span
               >
               <div class="mb-3 flex items-baseline justify-between gap-3">

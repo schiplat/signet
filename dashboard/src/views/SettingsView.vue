@@ -1214,7 +1214,7 @@ function scrollSettingsTop() {
               v-for="item in g.items"
               :key="item.key"
               type="button"
-              class="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-[13px] transition-colors lg:w-full"
+              class="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-sm transition-colors lg:w-full"
               :class="
                 section === item.key
                   ? 'bg-sidebar-accent font-medium text-foreground'
@@ -1225,7 +1225,7 @@ function scrollSettingsTop() {
               {{ item.label }}
               <span
                 v-if="item.badge"
-                class="ml-auto hidden text-[10px] font-medium text-muted-foreground/70 lg:inline"
+                class="ml-auto hidden text-[11px] font-medium text-muted-foreground/70 lg:inline"
               >
                 {{ item.badge }}
               </span>
@@ -1249,7 +1249,7 @@ function scrollSettingsTop() {
           <input
             id="issuer"
             v-model="serverIssuer"
-            class="field-input font-mono text-[12px]"
+            class="field-input font-mono text-xs"
             :disabled="server.locked"
             :aria-invalid="serverIssuerProblem ? true : undefined"
             :aria-describedby="serverIssuerProblem ? 'issuer-problem' : undefined"
@@ -1308,7 +1308,7 @@ function scrollSettingsTop() {
              edit here — only what the deployment will actually use. -->
         <div class="rounded-xl bg-muted/40 space-y-2 p-4">
           <div>
-            <p class="text-[12px] font-medium">WebAuthn relying party</p>
+            <p class="text-xs font-medium">WebAuthn relying party</p>
             <p class="type-meta mt-1">
               Derived from the issuer and not configurable: passkeys are bound to
               the origin users actually sign in from, so the pair follows the
@@ -1341,7 +1341,7 @@ function scrollSettingsTop() {
             @change="onToggleRequireHttps"
           />
           <span>
-            <span class="block text-[12px] font-medium">Require HTTPS</span>
+            <span class="block text-xs font-medium">Require HTTPS</span>
             <span class="type-meta">
               Off by default. While on, an http issuer cannot be saved and Reset cannot fall back
               to one - save an https issuer first.
@@ -1603,7 +1603,7 @@ function scrollSettingsTop() {
             id="allowlist"
             v-model="allowlistInput"
             rows="3"
-            class="field-input font-mono text-[12px]"
+            class="field-input font-mono text-xs"
             placeholder="corp.example, partner.example"
           />
           <p class="type-meta mt-1 text-[11px]">
@@ -1671,7 +1671,7 @@ function scrollSettingsTop() {
               type="number"
               :min="row.min"
               :max="row.max"
-              class="field-input w-28 text-right font-mono text-[12px]"
+              class="field-input w-28 text-right font-mono text-xs"
             />
           </label>
         </div>
@@ -1721,9 +1721,9 @@ function scrollSettingsTop() {
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                   <div class="flex items-center gap-2">
-                    <span class="text-[13px] font-medium">{{ check.label }}</span>
+                    <span class="text-sm font-medium">{{ check.label }}</span>
                     <span
-                      class="text-[10px] uppercase tracking-wide"
+                      class="text-[11px] uppercase tracking-wide"
                       :class="checkStatusClass(check.status)"
                     >
                       {{ checkStatusLabel(check.status) }}
@@ -1828,7 +1828,7 @@ function scrollSettingsTop() {
           <p class="text-xs text-muted-foreground">
             Copy this token now — it is never shown again.
           </p>
-          <code class="block break-all font-mono text-[12px]">{{ freshToken }}</code>
+          <code class="block break-all font-mono text-xs">{{ freshToken }}</code>
           <div class="flex gap-2">
             <UiButton size="sm" variant="secondary" @click="copyFreshToken">
               Copy
@@ -1855,7 +1855,7 @@ function scrollSettingsTop() {
               type="number"
               min="1"
               max="3650"
-              class="field-input w-36 text-right font-mono text-[12px]"
+              class="field-input w-36 text-right font-mono text-xs"
               placeholder="days (empty = never)"
             />
             <UiButton size="sm" :disabled="tokenWorking || !newTokenName.trim()" @click="onCreateToken">
@@ -1875,11 +1875,11 @@ function scrollSettingsTop() {
                 {{ t.name }}
                 <span
                   v-if="t.revoked_at"
-                  class="ml-1 rounded-lg bg-muted/40 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground"
+                  class="ml-1 rounded-lg bg-muted/40 px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-muted-foreground"
                 >revoked</span>
                 <span
                   v-else-if="t.expires_at && new Date(t.expires_at) < new Date()"
-                  class="ml-1 rounded-lg bg-muted/40 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground"
+                  class="ml-1 rounded-lg bg-muted/40 px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-muted-foreground"
                 >expired</span>
               </span>
               <span class="mt-0.5 block text-xs text-muted-foreground">
@@ -1919,7 +1919,7 @@ function scrollSettingsTop() {
             <input
               v-model="smtp.host"
               type="text"
-              class="field-input font-mono text-[12px]"
+              class="field-input font-mono text-xs"
               placeholder="smtp.example.com"
             />
             <span v-if="smtp.overridden.includes('host')" class="type-meta mt-1 block text-[11px]">
@@ -1935,7 +1935,7 @@ function scrollSettingsTop() {
                 type="number"
                 min="1"
                 max="65535"
-                class="field-input text-right font-mono text-[12px]"
+                class="field-input text-right font-mono text-xs"
               />
             </label>
             <label class="block flex-1">
@@ -1943,7 +1943,7 @@ function scrollSettingsTop() {
               <input
                 v-model="smtp.username"
                 type="text"
-                class="field-input font-mono text-[12px]"
+                class="field-input font-mono text-xs"
                 autocomplete="off"
               />
             </label>
@@ -1952,14 +1952,14 @@ function scrollSettingsTop() {
           <label class="block">
             <span class="type-label mb-1.5 block">
               Password
-              <span v-if="smtp.password_set" class="ml-1 text-[10px] font-normal uppercase tracking-wide text-muted-foreground">
+              <span v-if="smtp.password_set" class="ml-1 text-[11px] font-normal uppercase tracking-wide text-muted-foreground">
                 set
               </span>
             </span>
             <input
               v-model="smtpPassword"
               type="password"
-              class="field-input font-mono text-[12px]"
+              class="field-input font-mono text-xs"
               :placeholder="smtp.password_set ? 'leave blank to keep' : 'not set'"
               autocomplete="new-password"
             />
@@ -1970,7 +1970,7 @@ function scrollSettingsTop() {
             <input
               v-model="smtp.from"
               type="text"
-              class="field-input font-mono text-[12px]"
+              class="field-input font-mono text-xs"
               placeholder="Signet &lt;no-reply@example.com&gt;"
             />
           </label>
@@ -2009,7 +2009,7 @@ function scrollSettingsTop() {
               {{ smtpTesting ? "Sending…" : "Send test" }}
             </UiButton>
           </div>
-          <p v-if="smtpTestResult" :class="smtpTestResult.ok ? 'type-meta text-[11px]' : 'field-error text-[12px]'">
+          <p v-if="smtpTestResult" :class="smtpTestResult.ok ? 'type-meta text-[11px]' : 'field-error text-xs'">
             {{ smtpTestResult.ok ? "Sent — check the inbox." : `Failed: ${smtpTestResult.error}` }}
           </p>
         </div>
@@ -2041,7 +2041,7 @@ function scrollSettingsTop() {
             <input
               v-model="captcha.site_key"
               type="text"
-              class="field-input font-mono text-[12px]"
+              class="field-input font-mono text-xs"
               autocomplete="off"
             />
           </label>
@@ -2049,14 +2049,14 @@ function scrollSettingsTop() {
           <label class="block">
             <span class="type-label mb-1.5 block">
               Secret key
-              <span v-if="captcha.secret_set" class="ml-1 text-[10px] font-normal uppercase tracking-wide text-muted-foreground">
+              <span v-if="captcha.secret_set" class="ml-1 text-[11px] font-normal uppercase tracking-wide text-muted-foreground">
                 set
               </span>
             </span>
             <input
               v-model="captchaSecret"
               type="password"
-              class="field-input font-mono text-[12px]"
+              class="field-input font-mono text-xs"
               :placeholder="captcha.secret_set ? 'leave blank to keep' : 'not set'"
               autocomplete="new-password"
             />

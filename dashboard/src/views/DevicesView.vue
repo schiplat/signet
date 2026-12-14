@@ -139,7 +139,7 @@ function formatDate(iso: string) {
       </div>
       <template v-else>
         <div class="overflow-x-auto">
-          <table class="w-full text-[13px]">
+          <table class="w-full text-sm">
             <thead>
               <tr class="border-b border-border/40">
                 <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
@@ -173,7 +173,7 @@ function formatDate(iso: string) {
               >
                 <td class="px-5 py-3">
                   <div class="font-medium">{{ d.client_name }}</div>
-                  <div class="truncate font-mono text-[10px] text-muted-foreground/70" :title="d.client_id">
+                  <div class="truncate font-mono text-[11px] text-muted-foreground/70" :title="d.client_id">
                     {{ d.client_id }}
                   </div>
                 </td>
@@ -200,7 +200,7 @@ function formatDate(iso: string) {
                     v-if="d.status !== 'denied'"
                     variant="ghost"
                     size="sm"
-                    class="text-[13px] font-normal"
+                    class="text-sm font-normal"
                     :disabled="busyId === d.id"
                     @click="onRevoke(d)"
                   >

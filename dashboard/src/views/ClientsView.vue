@@ -429,7 +429,7 @@ async function onTestDrive(c: AdminClient) {
         </div>
         <template v-else>
           <div class="overflow-x-auto">
-            <table class="w-full text-[13px]">
+            <table class="w-full text-sm">
               <thead>
                 <tr class="border-b border-border/40">
                   <SortableTh
@@ -493,7 +493,7 @@ async function onTestDrive(c: AdminClient) {
                     {{ c.client_id }}
                     <span
                       v-if="!c.enabled"
-                      class="ml-2 align-middle text-[10px] font-semibold uppercase tracking-[0.06em] text-destructive"
+                      class="ml-2 align-middle text-[11px] font-semibold uppercase tracking-[0.06em] text-destructive"
                     >
                       Disabled
                     </span>
@@ -514,7 +514,7 @@ async function onTestDrive(c: AdminClient) {
                         {{ uri }}
                       </p>
                       <template v-if="(c.post_logout_redirect_uris || []).length">
-                        <p class="pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/60">
+                        <p class="pt-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground/60">
                           Logout
                         </p>
                         <p
@@ -556,13 +556,13 @@ async function onTestDrive(c: AdminClient) {
                       v-if="c.enabled"
                       variant="ghost"
                       size="sm"
-                      class="text-[13px] font-normal"
+                      class="text-sm font-normal"
                       :title="'Run a full authorize round trip against this client in a new tab'"
                       @click="onTestDrive(c)"
                     >
                       Test drive
                     </UiButton>
-                    <UiButton variant="ghost" size="sm" class="text-[13px] font-normal" @click="openEdit(c)">
+                    <UiButton variant="ghost" size="sm" class="text-sm font-normal" @click="openEdit(c)">
                       Edit
                     </UiButton>
                     <RowActionsMenu
@@ -603,14 +603,14 @@ async function onTestDrive(c: AdminClient) {
           @keydown="a11yCreate.onKeydown"
           @keydown.esc="showCreate = false"
         >
-          <h3 class="mb-1 text-[15px] font-semibold">Register Client</h3>
+          <h3 class="mb-1 text-base font-semibold">Register Client</h3>
           <p class="type-meta mb-5">
             Fields marked <span class="text-red-500">*</span> are required. Everything else has a
             safe default.
           </p>
           <form class="space-y-4" @submit.prevent="onCreate">
             <div>
-              <label :for="`${cc}-id`" class="mb-1 block text-[12px] font-medium">
+              <label :for="`${cc}-id`" class="mb-1 block text-xs font-medium">
                 Client ID <span class="text-red-500">*</span>
               </label>
               <input
@@ -623,7 +623,7 @@ async function onTestDrive(c: AdminClient) {
               />
             </div>
             <div>
-              <label :for="`${cc}-redirects`" class="mb-1 block text-[12px] font-medium">
+              <label :for="`${cc}-redirects`" class="mb-1 block text-xs font-medium">
                 Redirect URIs <span class="text-red-500">*</span>
               </label>
               <textarea
@@ -638,7 +638,7 @@ async function onTestDrive(c: AdminClient) {
             </div>
             <button
               type="button"
-              class="flex w-full items-center justify-between rounded-xl border border-border px-3 py-2 text-left text-[12px] font-medium text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+              class="flex w-full items-center justify-between rounded-xl border border-border px-3 py-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
               @click="formAdvancedOpen = !formAdvancedOpen"
             >
               <span>
@@ -650,7 +650,7 @@ async function onTestDrive(c: AdminClient) {
 
 <template v-if="formAdvancedOpen">
             <div>
-              <label :for="`${cc}-post-logout`" class="mb-1 block text-[12px] font-medium">
+              <label :for="`${cc}-post-logout`" class="mb-1 block text-xs font-medium">
                 Post-logout Redirect URIs <span class="text-muted-foreground">(optional)</span>
               </label>
               <textarea
@@ -663,7 +663,7 @@ async function onTestDrive(c: AdminClient) {
               <p class="type-meta mt-1">One URI per line (RP-initiated logout)</p>
             </div>
             <div>
-              <label :for="`${cc}-backchannel`" class="mb-1 block text-[12px] font-medium">
+              <label :for="`${cc}-backchannel`" class="mb-1 block text-xs font-medium">
                 Back-channel logout URI <span class="text-muted-foreground">(optional)</span>
               </label>
               <textarea
@@ -676,7 +676,7 @@ async function onTestDrive(c: AdminClient) {
               <p class="type-meta mt-1">Signet POSTs a signed logout token here when the user signs out.</p>
             </div>
             <div>
-              <label :for="`${cc}-scopes`" class="mb-1 block text-[12px] font-medium">Scopes</label>
+              <label :for="`${cc}-scopes`" class="mb-1 block text-xs font-medium">Scopes</label>
               <textarea
                 :id="`${cc}-scopes`"
                 v-model="formScopes"
@@ -689,12 +689,12 @@ async function onTestDrive(c: AdminClient) {
             <label class="flex items-start gap-2 text-sm">
               <input v-model="formIpAllowlist" type="checkbox" class="mt-0.5 rounded" />
               <span>
-                <span class="block text-[12px] font-medium">Restrict by source IP</span>
+                <span class="block text-xs font-medium">Restrict by source IP</span>
                 <span class="type-meta">Off by default. When on, only listed IPs/CIDRs may call authorize/token.</span>
               </span>
             </label>
             <div v-if="formIpAllowlist">
-              <label :for="`${cc}-cidrs`" class="mb-1 block text-[12px] font-medium">
+              <label :for="`${cc}-cidrs`" class="mb-1 block text-xs font-medium">
                 Allowed IPs / CIDRs <span class="text-red-500">*</span>
               </label>
               <textarea
@@ -737,7 +737,7 @@ async function onTestDrive(c: AdminClient) {
           @keydown="a11yEdit.onKeydown"
           @keydown.esc="editing = null"
         >
-          <h3 class="mb-5 text-[15px] font-semibold">Edit {{ editing.client_id }}</h3>
+          <h3 class="mb-5 text-base font-semibold">Edit {{ editing.client_id }}</h3>
           <p
             v-if="editing.owner_email"
             class="type-meta mb-4 surface-inset px-3 py-2"
@@ -749,7 +749,7 @@ async function onTestDrive(c: AdminClient) {
             <!-- Redirect/grant/logout configuration is administrator-only (the
                  backend refuses it for managers); managers see it read-only. -->
             <div>
-              <label :for="`${ce}-redirects`" class="mb-1 block text-[12px] font-medium">Redirect URIs</label>
+              <label :for="`${ce}-redirects`" class="mb-1 block text-xs font-medium">Redirect URIs</label>
               <textarea
                 :id="`${ce}-redirects`"
                 v-model="editRedirects"
@@ -763,7 +763,7 @@ async function onTestDrive(c: AdminClient) {
               </p>
             </div>
             <div>
-              <label :for="`${ce}-post-logout`" class="mb-1 block text-[12px] font-medium">
+              <label :for="`${ce}-post-logout`" class="mb-1 block text-xs font-medium">
                 Post-logout Redirect URIs
               </label>
               <textarea
@@ -777,7 +777,7 @@ async function onTestDrive(c: AdminClient) {
               <p class="type-meta mt-1">One URI per line (RP-initiated logout)</p>
             </div>
             <div>
-              <label :for="`${ce}-backchannel`" class="mb-1 block text-[12px] font-medium">
+              <label :for="`${ce}-backchannel`" class="mb-1 block text-xs font-medium">
                 Back-channel logout URI
               </label>
               <textarea
@@ -791,7 +791,7 @@ async function onTestDrive(c: AdminClient) {
               <p class="type-meta mt-1">Signet POSTs a signed logout token here when the user signs out.</p>
             </div>
             <div>
-              <label :for="`${ce}-scopes`" class="mb-1 block text-[12px] font-medium">Scopes</label>
+              <label :for="`${ce}-scopes`" class="mb-1 block text-xs font-medium">Scopes</label>
               <textarea
                 :id="`${ce}-scopes`"
                 v-model="editScopes"
@@ -808,12 +808,12 @@ async function onTestDrive(c: AdminClient) {
             <label class="flex items-start gap-2 text-sm">
               <input v-model="editIpAllowlist" type="checkbox" class="mt-0.5 rounded" />
               <span>
-                <span class="block text-[12px] font-medium">Restrict by source IP</span>
+                <span class="block text-xs font-medium">Restrict by source IP</span>
                 <span class="type-meta">Turn off to allow any source IP for this client.</span>
               </span>
             </label>
             <div v-if="editIpAllowlist">
-              <label :for="`${ce}-cidrs`" class="mb-1 block text-[12px] font-medium">Allowed IPs / CIDRs</label>
+              <label :for="`${ce}-cidrs`" class="mb-1 block text-xs font-medium">Allowed IPs / CIDRs</label>
               <textarea
                 :id="`${ce}-cidrs`"
                 v-model="editAllowedCidrs"

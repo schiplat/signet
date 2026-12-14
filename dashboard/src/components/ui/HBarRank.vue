@@ -78,7 +78,7 @@ function display(name: string) {
           >
             <span
               v-if="row.loginPct >= 22"
-              class="text-[10px] font-semibold tabular-nums text-white"
+              class="text-[11px] font-semibold tabular-nums text-white"
             >
               {{ row.sharePct }}%
             </span>
@@ -96,7 +96,7 @@ function display(name: string) {
       </div>
     </div>
 
-    <p class="mt-2 flex flex-wrap items-center gap-x-4 border-t border-border/40 pt-2 text-[10px] text-muted-foreground">
+    <p class="mt-2 flex flex-wrap items-center gap-x-4 border-t border-border/40 pt-2 text-[11px] text-muted-foreground">
       <span class="flex items-center gap-1.5">
         <span class="h-2 w-4 rounded-sm bg-[hsl(217_90%_70%)]" />
         bar = 30-day logins

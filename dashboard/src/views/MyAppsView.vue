@@ -247,7 +247,7 @@ async function onDelete(c: SelfClient) {
       class="surface-card overflow-hidden"
     >
       <div class="overflow-x-auto">
-        <table class="w-full text-[13px]">
+        <table class="w-full text-sm">
           <thead>
             <tr class="border-b border-border/40">
               <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
@@ -301,7 +301,7 @@ async function onDelete(c: SelfClient) {
               </td>
               <td class="whitespace-nowrap px-5 py-3 text-right align-middle">
                     <div class="flex items-center justify-end gap-1">
-                <UiButton variant="ghost" size="sm" class="text-[13px] font-normal" @click="openEdit(c)">
+                <UiButton variant="ghost" size="sm" class="text-sm font-normal" @click="openEdit(c)">
                   Edit
                 </UiButton>
                 <RowActionsMenu
@@ -333,10 +333,10 @@ async function onDelete(c: SelfClient) {
           @keydown="a11yCreate.onKeydown"
           @keydown.esc="showCreate = false"
         >
-          <h3 class="mb-5 text-[15px] font-semibold">Register an application</h3>
+          <h3 class="mb-5 text-base font-semibold">Register an application</h3>
           <form class="space-y-4" @submit.prevent="onCreate">
             <div>
-              <label :for="`${ca}-name`" class="mb-1 block text-[12px] font-medium">
+              <label :for="`${ca}-name`" class="mb-1 block text-xs font-medium">
                 Application name <span class="text-red-500">*</span>
               </label>
               <input
@@ -352,7 +352,7 @@ async function onDelete(c: SelfClient) {
               </p>
             </div>
             <div>
-              <label :for="`${ca}-redirects`" class="mb-1 block text-[12px] font-medium">
+              <label :for="`${ca}-redirects`" class="mb-1 block text-xs font-medium">
                 Redirect URIs <span class="text-red-500">*</span>
               </label>
               <textarea
@@ -368,7 +368,7 @@ async function onDelete(c: SelfClient) {
               </p>
             </div>
             <div>
-              <label :for="`${ca}-scopes`" class="mb-1 block text-[12px] font-medium">Scopes</label>
+              <label :for="`${ca}-scopes`" class="mb-1 block text-xs font-medium">Scopes</label>
               <input
                 :id="`${ca}-scopes`"
                 v-model="formScopes"
@@ -407,14 +407,14 @@ async function onDelete(c: SelfClient) {
           @keydown="a11yEdit.onKeydown"
           @keydown.esc="editing = null"
         >
-          <h3 class="mb-5 text-[15px] font-semibold">Edit application</h3>
+          <h3 class="mb-5 text-base font-semibold">Edit application</h3>
           <form class="space-y-4" @submit.prevent="onSaveEdit">
             <div>
-              <label :for="`${ea}-name`" class="mb-1 block text-[12px] font-medium">Application name</label>
+              <label :for="`${ea}-name`" class="mb-1 block text-xs font-medium">Application name</label>
               <input :id="`${ea}-name`" v-model="editName" required maxlength="200" class="field-input" />
             </div>
             <div>
-              <label :for="`${ea}-redirects`" class="mb-1 block text-[12px] font-medium">Redirect URIs</label>
+              <label :for="`${ea}-redirects`" class="mb-1 block text-xs font-medium">Redirect URIs</label>
               <textarea
                 :id="`${ea}-redirects`"
                 v-model="editRedirects"

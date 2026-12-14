@@ -169,7 +169,7 @@ const noun = computed(() => (props.kind === "ldap" ? "attributes" : "fields"));
 
       <div class="mt-2 space-y-1.5">
         <div v-for="field in row.fields" :key="field.key">
-          <label v-if="field.label" class="type-label mb-1 block text-[10px]">
+          <label v-if="field.label" class="type-label mb-1 block text-[11px]">
             {{ field.label }}
           </label>
 

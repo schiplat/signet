@@ -385,7 +385,7 @@ function sourceLabel(source: AdminGroup["source"]) {
 
         <div class="px-2">
           <div
-            class="flex cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-2 pr-2 text-[13px] transition-colors"
+            class="flex cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-2 pr-2 text-sm transition-colors"
             :class="
               selectedKey === 'all'
                 ? 'bg-muted font-medium text-foreground'
@@ -395,10 +395,10 @@ function sourceLabel(source: AdminGroup["source"]) {
           >
             <UsersRound class="h-3.5 w-3.5 shrink-0" />
             <span class="min-w-0 flex-1 truncate">All users</span>
-            <span class="w-7 shrink-0 text-center text-[10px] tabular-nums text-muted-foreground/70">{{ allCount }}</span>
+            <span class="w-7 shrink-0 text-center text-[11px] tabular-nums text-muted-foreground/70">{{ allCount }}</span>
           </div>
           <div
-            class="flex cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-2 pr-2 text-[13px] transition-colors"
+            class="flex cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-2 pr-2 text-sm transition-colors"
             :class="
               selectedKey === 'ungrouped'
                 ? 'bg-muted font-medium text-foreground'
@@ -408,7 +408,7 @@ function sourceLabel(source: AdminGroup["source"]) {
           >
             <UserRoundX class="h-3.5 w-3.5 shrink-0" />
             <span class="min-w-0 flex-1 truncate">Ungrouped</span>
-            <span class="w-7 shrink-0 text-center text-[10px] tabular-nums text-muted-foreground/70">{{
+            <span class="w-7 shrink-0 text-center text-[11px] tabular-nums text-muted-foreground/70">{{
               ungroupedCount
             }}</span>
           </div>
@@ -419,14 +419,14 @@ function sourceLabel(source: AdminGroup["source"]) {
         <div v-if="loading" class="py-8 text-center text-sm text-muted-foreground">Loading…</div>
         <div
           v-else-if="groups.length === 0"
-          class="px-4 py-8 text-center text-[12px] text-muted-foreground"
+          class="px-4 py-8 text-center text-xs text-muted-foreground"
         >
           No groups yet. Create a department to start the tree.
         </div>
         <ul v-else class="space-y-0.5 px-2 pb-3">
           <li v-for="row in treeRows" :key="row.group.id">
             <div
-              class="group flex cursor-pointer items-center gap-1.5 rounded-lg py-1.5 pr-2 text-[13px] transition-colors"
+              class="group flex cursor-pointer items-center gap-1.5 rounded-lg py-1.5 pr-2 text-sm transition-colors"
               :class="
                 selectedKey === row.group.id
                   ? 'bg-muted font-medium text-foreground'
@@ -462,13 +462,13 @@ function sourceLabel(source: AdminGroup["source"]) {
               <span class="min-w-0 flex-1 truncate">{{ row.group.display_name }}</span>
               <span
                 v-if="row.group.source !== 'local'"
-                class="rounded-lg bg-muted/40 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-[0.04em] text-muted-foreground"
+                class="rounded-lg bg-muted/40 px-1 py-0.5 text-[11px] font-semibold uppercase tracking-[0.04em] text-muted-foreground"
               >
                 {{ sourceLabel(row.group.source) }}
               </span>
               <span
                 v-if="row.group.member_count"
-                class="w-7 shrink-0 text-center text-[10px] tabular-nums text-muted-foreground/70"
+                class="w-7 shrink-0 text-center text-[11px] tabular-nums text-muted-foreground/70"
               >
                 {{ row.group.member_count }}
               </span>
@@ -591,23 +591,23 @@ function sourceLabel(source: AdminGroup["source"]) {
           @keydown="a11yEditor.onKeydown"
           @keydown.esc="showEditor = false"
         >
-          <h3 class="mb-4 text-[15px] font-semibold">
+          <h3 class="mb-4 text-base font-semibold">
             {{ editorMode === "create" ? "New group or department" : "Edit group" }}
           </h3>
           <form class="space-y-4" @submit.prevent="saveEditor">
             <div>
-              <label :for="`${dv}-name`" class="mb-1 block text-[12px] font-medium">Name</label>
+              <label :for="`${dv}-name`" class="mb-1 block text-xs font-medium">Name</label>
               <input :id="`${dv}-name`" v-model="editorName" required maxlength="200" class="field-input" />
             </div>
             <div>
-              <label :for="`${dv}-kind`" class="mb-1 block text-[12px] font-medium">Kind</label>
+              <label :for="`${dv}-kind`" class="mb-1 block text-xs font-medium">Kind</label>
               <select :id="`${dv}-kind`" v-model="editorKind" class="field-input">
                 <option value="group">Group</option>
                 <option value="department">Department</option>
               </select>
             </div>
             <div>
-              <label :for="`${dv}-parent`" class="mb-1 block text-[12px] font-medium">Parent</label>
+              <label :for="`${dv}-parent`" class="mb-1 block text-xs font-medium">Parent</label>
               <select :id="`${dv}-parent`" v-model="editorParent" class="field-input">
                 <option value="">No parent (root)</option>
                 <option v-for="opt in parentOptions" :key="opt.id" :value="opt.id">
@@ -651,7 +651,7 @@ function sourceLabel(source: AdminGroup["source"]) {
           @keydown="a11yAddMembers.onKeydown"
           @keydown.esc="showAddMembers = false"
         >
-          <h3 class="mb-4 text-[15px] font-semibold">
+          <h3 class="mb-4 text-base font-semibold">
             Add members to {{ selectedGroup?.display_name }}
           </h3>
           <label class="relative block">
@@ -683,7 +683,7 @@ function sourceLabel(source: AdminGroup["source"]) {
                 class="flex items-center gap-3 px-4 py-2.5"
               >
                 <div class="min-w-0 flex-1">
-                  <p class="truncate text-[13px]">{{ user.display_name }}</p>
+                  <p class="truncate text-sm">{{ user.display_name }}</p>
                   <p class="truncate text-[11px] text-muted-foreground">{{ user.email }}</p>
                 </div>
                 <UiButton size="sm" variant="secondary" @click="addMember(user)">Add</UiButton>

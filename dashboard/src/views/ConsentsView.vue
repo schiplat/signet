@@ -135,7 +135,7 @@ function formatDate(iso: string) {
       </div>
       <template v-else>
         <div class="overflow-x-auto">
-          <table class="w-full text-[13px]">
+          <table class="w-full text-sm">
             <thead>
               <tr class="border-b border-border/40">
                 <th class="px-5 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
@@ -163,13 +163,13 @@ function formatDate(iso: string) {
               >
                 <td class="px-5 py-3">
                   <div class="font-medium">{{ c.user_email }}</div>
-                  <div class="cursor-pointer truncate font-mono text-[10px] text-muted-foreground/70" :title="c.user_id">
+                  <div class="cursor-pointer truncate font-mono text-[11px] text-muted-foreground/70" :title="c.user_id">
                     {{ c.user_id }}
                   </div>
                 </td>
                 <td class="px-5 py-3">
                   <div class="font-medium">{{ c.client_name }}</div>
-                  <div class="truncate font-mono text-[10px] text-muted-foreground/70" :title="c.client_id">
+                  <div class="truncate font-mono text-[11px] text-muted-foreground/70" :title="c.client_id">
                     {{ c.client_id }}
                   </div>
                 </td>
@@ -185,7 +185,7 @@ function formatDate(iso: string) {
                   <UiButton
                     variant="ghost"
                     size="sm"
-                    class="text-[13px] font-normal"
+                    class="text-sm font-normal"
                     :disabled="busyKey === `${c.user_id}:${c.client_id}`"
                     @click="onRevoke(c)"
                   >

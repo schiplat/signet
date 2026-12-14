@@ -246,7 +246,7 @@ function deviceLabel(row: AuditLogItem) {
       </div>
       <template v-else>
         <div class="overflow-x-auto">
-          <table class="w-full text-[13px]">
+          <table class="w-full text-sm">
             <thead>
               <tr class="border-b border-border/40">
                 <SortableTh
@@ -359,7 +359,7 @@ function deviceLabel(row: AuditLogItem) {
           @keydown="detailA11y.onKeydown"
           @keydown.esc="detailRow = null"
         >
-          <h3 class="mb-4 text-[15px] font-semibold">Audit event detail</h3>
+          <h3 class="mb-4 text-base font-semibold">Audit event detail</h3>
 
           <dl class="space-y-3 text-sm">
             <div>

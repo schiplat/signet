@@ -592,11 +592,11 @@ async function copyText(text: string): Promise<boolean> {
                 <div class="flex items-center gap-2.5">
                   <SsoProviderIcon :type="p.provider_type" class="h-[30px] w-[30px] shrink-0" />
                   <div class="min-w-0">
-                    <p class="flex items-center gap-1.5 truncate text-[13px] font-medium">
+                    <p class="flex items-center gap-1.5 truncate text-sm font-medium">
                       {{ p.display_name }}
                       <span v-if="!p.enabled" class="chip chip-danger">Disabled</span>
                     </p>
-                    <p class="truncate font-mono text-[10px] text-muted-foreground">{{ p.code }}</p>
+                    <p class="truncate font-mono text-[11px] text-muted-foreground">{{ p.code }}</p>
                   </div>
                 </div>
               </td>
@@ -606,7 +606,7 @@ async function copyText(text: string): Promise<boolean> {
                 <div v-if="testingCode === p.code" class="flex items-center gap-2.5">
                   <span class="h-2.5 w-2.5 shrink-0 rounded-full bg-muted-foreground/40" />
                   <div class="min-w-0">
-                    <p class="text-[13px] font-medium text-muted-foreground">Testing…</p>
+                    <p class="text-sm font-medium text-muted-foreground">Testing…</p>
                   </div>
                 </div>
                 <div v-else class="flex items-center gap-2.5">
@@ -622,7 +622,7 @@ async function copyText(text: string): Promise<boolean> {
                   <div class="min-w-0">
                     <p
                       v-if="reachability(p).dot === 'r' && p.check_error"
-                      class="w-fit cursor-pointer truncate text-[13px] font-medium text-destructive hover:underline"
+                      class="w-fit cursor-pointer truncate text-sm font-medium text-destructive hover:underline"
                       role="button"
                       tabindex="0"
                       :aria-expanded="expandedCheck === p.code"
@@ -636,7 +636,7 @@ async function copyText(text: string): Promise<boolean> {
                     </p>
                     <p
                       v-else
-                      class="truncate text-[13px]"
+                      class="truncate text-sm"
                       :class="
                         reachability(p).dot === 'g' ? 'font-medium' : 'text-muted-foreground'
                       "
@@ -654,10 +654,10 @@ async function copyText(text: string): Promise<boolean> {
                 </div>
               </td>
               <td class="px-5 py-3">
-                <p class="text-[12px] text-muted-foreground">{{ SSO_TYPE_LABELS[p.provider_type] }}</p>
+                <p class="text-xs text-muted-foreground">{{ SSO_TYPE_LABELS[p.provider_type] }}</p>
                 <p
                   v-if="p.provider_type === 'oidc' && p.issuer_url"
-                  class="mt-0.5 truncate font-mono text-[10px] text-muted-foreground/80"
+                  class="mt-0.5 truncate font-mono text-[11px] text-muted-foreground/80"
                   :title="p.issuer_url"
                 >
                   {{ p.issuer_url }}
@@ -785,7 +785,7 @@ async function copyText(text: string): Promise<boolean> {
                 <input
                   :id="`${iv}-sso-code`"
                   v-model="ssoForm.code"
-                  class="field-input font-mono text-[12px]"
+                  class="field-input font-mono text-xs"
                   placeholder="github"
                   pattern="[a-zA-Z0-9_-]+"
                   :disabled="!!ssoEditing"
@@ -920,7 +920,7 @@ async function copyText(text: string): Promise<boolean> {
                 <input
                   :id="`${iv}-sso-domains`"
                   v-model="ssoForm.allowed_email_domains"
-                  class="field-input font-mono text-[12px]"
+                  class="field-input font-mono text-xs"
                   placeholder="corp.example"
                 />
                 <p class="type-meta mt-1 text-[11px]">

@@ -121,7 +121,7 @@ async function submit(allow: boolean) {
         <p class="text-sm font-medium">{{ clientId || "Application" }}</p>
         <p class="type-meta mt-0.5 break-all text-xs">{{ redirectUri }}</p>
 
-        <p class="mt-5 mb-2 text-[12px] font-medium text-muted-foreground">
+        <p class="mt-5 mb-2 text-xs font-medium text-muted-foreground">
           This application is requesting access to:
         </p>
         <ul class="space-y-1.5">
@@ -133,13 +133,13 @@ async function submit(allow: boolean) {
             <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
             <span>
               {{ s.label }}
-              <span class="ml-1 font-mono text-[10px] text-muted-foreground">{{ s.key }}</span>
+              <span class="ml-1 font-mono text-[11px] text-muted-foreground">{{ s.key }}</span>
             </span>
           </li>
         </ul>
 
         <template v-if="optionalScopes.length">
-          <p class="mt-5 mb-2 text-[12px] font-medium text-muted-foreground">
+          <p class="mt-5 mb-2 text-xs font-medium text-muted-foreground">
             You can also grant:
           </p>
           <ul class="space-y-1.5">
@@ -156,7 +156,7 @@ async function submit(allow: boolean) {
               />
               <span>
                 {{ s.label }}
-                <span class="ml-1 font-mono text-[10px] text-muted-foreground">{{ s.key }}</span>
+                <span class="ml-1 font-mono text-[11px] text-muted-foreground">{{ s.key }}</span>
               </span>
             </li>
           </ul>

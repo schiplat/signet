@@ -86,7 +86,7 @@ function pctOf(item: NameCount): string {
       <span class="flex h-5 w-5 items-center justify-center rounded-lg text-muted-foreground">
         <component :is="icon" class="h-3.5 w-3.5" />
       </span>
-      <h3 class="text-[13px] font-semibold tracking-tight">{{ title }}</h3>
+      <h3 class="text-sm font-semibold tracking-tight">{{ title }}</h3>
     </div>
 
     <div
@@ -133,7 +133,7 @@ function pctOf(item: NameCount): string {
           <span class="text-sm font-semibold tabular-nums tracking-tight">
             {{ hoverIdx != null ? slices[hoverIdx].count : total }}
           </span>
-          <span class="text-[9px] uppercase tracking-[0.08em] text-muted-foreground">
+          <span class="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
             {{ hoverIdx != null ? slices[hoverIdx].pct + "%" : "logins" }}
           </span>
         </div>

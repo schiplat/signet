@@ -30,6 +30,7 @@ step "Dashboard: install (frozen), typecheck, build, prod audit"
   cd dashboard
   pnpm install --frozen-lockfile
   pnpm typecheck
+  pnpm test
   pnpm build
   pnpm audit --prod
 )

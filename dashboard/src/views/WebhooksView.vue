@@ -427,8 +427,8 @@ function eventsLabel(w: Webhook) {
                           <!-- The receiver's own explanation: transport errors and the
                                (truncated) non-2xx body, kept apart so neither is
                                mistaken for the other. -->
-                          <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-muted/40 px-3 py-2 font-mono text-[10px] leading-4 text-muted-foreground">{{ failureDetail(d) }}</pre>
-                          <p class="mt-1 font-mono text-[10px] text-muted-foreground/70">
+                          <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-muted/40 px-3 py-2 font-mono text-[11px] leading-4 text-muted-foreground">{{ failureDetail(d) }}</pre>
+                          <p class="mt-1 font-mono text-[11px] text-muted-foreground/70">
                             event {{ d.event_id }}
                           </p>
                         </td>

@@ -368,8 +368,8 @@ watch(
     <!-- Reference: the source's own data. -->
     <div class="space-y-2 lg:sticky lg:top-0">
       <div class="flex items-baseline justify-between gap-2">
-        <label class="type-label text-[10px]">Sample from the source</label>
-        <span class="text-[10px] text-muted-foreground">read in memory, never saved</span>
+        <label class="type-label text-[11px]">Sample from the source</label>
+        <span class="text-[11px] text-muted-foreground">read in memory, never saved</span>
       </div>
 
       <!-- The saved source can be probed live: one real entry through the same
@@ -385,7 +385,7 @@ watch(
           <div class="flex items-center gap-1 border-b border-border/40 px-2 py-1">
             <button
               type="button"
-              class="rounded-lg px-1.5 py-0.5 text-[10px]"
+              class="rounded-lg px-1.5 py-0.5 text-[11px]"
               :class="
                 probeView === 'raw'
                   ? 'bg-muted font-medium text-foreground'
@@ -398,7 +398,7 @@ watch(
             </button>
             <button
               type="button"
-              class="rounded-lg px-1.5 py-0.5 text-[10px]"
+              class="rounded-lg px-1.5 py-0.5 text-[11px]"
               :class="
                 probeView === 'normalized'
                   ? 'bg-muted font-medium text-foreground'
@@ -412,19 +412,19 @@ watch(
           </div>
           <template v-if="probeView === 'raw'">
             <template v-if="isLdapRaw(probeRaw)">
-              <p class="break-all px-2 pt-1.5 font-mono text-[10px] text-muted-foreground">
+              <p class="break-all px-2 pt-1.5 font-mono text-[11px] text-muted-foreground">
                 {{ probeRaw.dn }}
               </p>
               <ul class="divide-y divide-border/40 border-t border-border/40">
                 <li
                   v-for="attr in probeRaw.attributes"
                   :key="attr.name"
-                  class="flex items-baseline gap-2 px-2 py-1 text-[10px]"
+                  class="flex items-baseline gap-2 px-2 py-1 text-[11px]"
                 >
                   <span class="shrink-0 font-mono text-foreground">{{ attr.name }}</span>
                   <span
                     v-if="attr.binary"
-                    class="shrink-0 rounded-lg bg-muted px-1 text-[9px] text-muted-foreground"
+                    class="shrink-0 rounded-lg bg-muted px-1 text-[11px] text-muted-foreground"
                   >
                     binary
                   </span>
@@ -436,19 +436,19 @@ watch(
             </template>
             <pre
               v-else
-              class="max-h-64 overflow-auto p-2 font-mono text-[10px] leading-4"
+              class="max-h-64 overflow-auto p-2 font-mono text-[11px] leading-4"
             >{{ rawJson }}</pre>
           </template>
           <p
             v-else-if="!probeEntry"
-            class="px-2 py-1.5 text-[10px] text-muted-foreground"
+            class="px-2 py-1.5 text-[11px] text-muted-foreground"
           >
             The entry could not be normalized — the configured external-id attribute had no value.
             The raw view shows what the directory does return.
           </p>
           <pre
             v-else
-            class="max-h-64 overflow-auto p-2 font-mono text-[10px] leading-4"
+            class="max-h-64 overflow-auto p-2 font-mono text-[11px] leading-4"
           >{{ JSON.stringify(probeEntry, null, 2) }}</pre>
         </div>
       </div>
@@ -475,7 +475,7 @@ watch(
       <div v-if="reference.length" class="surface-inset">
         <button
           type="button"
-          class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[10px] text-muted-foreground hover:bg-muted/40"
+          class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11px] text-muted-foreground hover:bg-muted/40"
           :aria-expanded="referenceOpen"
           @click="referenceOpen = !referenceOpen"
         >
@@ -498,7 +498,7 @@ watch(
               <span class="shrink-0 font-mono text-foreground">{{ item.key }}</span>
               <span
                 v-if="item.shape"
-                class="shrink-0 rounded-lg px-1 text-[10px] text-muted-foreground/80"
+                class="shrink-0 rounded-lg px-1 text-[11px] text-muted-foreground/80"
               >
                 {{ SHAPE_LABEL[item.shape] }}
               </span>
@@ -507,7 +507,7 @@ watch(
               </span>
               <span
                 v-if="item.note"
-                class="shrink-0 rounded-lg px-1 text-[10px]"
+                class="shrink-0 rounded-lg px-1 text-[11px]"
                 :class="
                   item.partial ? 'bg-amber-500/10 text-amber-700' : 'text-muted-foreground/70'
                 "
@@ -518,7 +518,7 @@ watch(
           </ul>
           <p
             v-if="kind === 'http_json' && counts.total > 1"
-            class="border-t border-border/40 px-2.5 py-1.5 text-[10px] text-muted-foreground"
+            class="border-t border-border/40 px-2.5 py-1.5 text-[11px] text-muted-foreground"
           >
             Counts are taken across all {{ counts.total }} entries; this list shows the first.
           </p>
@@ -623,7 +623,7 @@ watch(
           <!-- Normalization is not inferable from the form: emails are lowercased,
                display names fall back to the email local part, groups are deduped
                and sorted. -->
-          <p class="mt-1 text-[10px] text-muted-foreground/80">
+          <p class="mt-1 text-[11px] text-muted-foreground/80">
             Values are shown as they would be stored — an email local part under Display name
             means the source had no display name for that entry.
           </p>

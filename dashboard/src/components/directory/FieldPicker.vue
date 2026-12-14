@@ -212,7 +212,7 @@ function onFocusOut(event: FocusEvent) {
 
         <template v-for="bucket in buckets" :key="bucket.label">
           <p
-            class="px-1 pt-1 pb-0.5 text-[10px] font-semibold tracking-[0.06em] text-muted-foreground/70 uppercase"
+            class="px-1 pt-1 pb-0.5 text-[11px] font-semibold tracking-[0.06em] text-muted-foreground/70 uppercase"
           >
             {{ bucket.label }}
           </p>
@@ -237,7 +237,7 @@ function onFocusOut(event: FocusEvent) {
             </span>
             <span
               v-if="candidate.option.shape"
-              class="shrink-0 rounded-lg px-1 text-[10px]"
+              class="shrink-0 rounded-lg px-1 text-[11px]"
               :class="
                 candidate.likely
                   ? 'bg-emerald-500/10 text-emerald-600'
@@ -251,13 +251,13 @@ function onFocusOut(event: FocusEvent) {
             </span>
             <span
               v-if="usedBy[candidate.option.value]"
-              class="shrink-0 text-[10px] text-muted-foreground/80"
+              class="shrink-0 text-[11px] text-muted-foreground/80"
             >
               used for {{ usedBy[candidate.option.value] }}
             </span>
             <span
               v-if="candidate.option.note"
-              class="shrink-0 rounded-lg px-1.5 py-0.5 text-[10px] font-semibold"
+              class="shrink-0 rounded-lg px-1.5 py-0.5 text-[11px] font-semibold"
               :class="
                 candidate.option.partial
                   ? 'bg-amber-500/10 text-amber-700'

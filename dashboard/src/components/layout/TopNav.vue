@@ -737,7 +737,7 @@ onUnmounted(() => {
           <Bell class="h-4 w-4" />
           <span
             v-if="unreadCount > 0"
-            class="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums text-destructive"
+            class="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[11px] font-semibold tabular-nums text-destructive"
           >
             <span class="bg-destructive/10 text-destructive rounded-full px-1 py-px">
               {{ unreadCount > 99 ? "99+" : unreadCount }}
@@ -750,7 +750,7 @@ onUnmounted(() => {
           class="surface-overlay absolute right-0 top-full z-50 mt-1.5 w-80 overflow-hidden"
         >
           <div class="flex items-center justify-between border-b border-border/40 px-4 py-2.5">
-            <span class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
               Notifications
             </span>
             <button
@@ -797,7 +797,7 @@ onUnmounted(() => {
           @click.stop="menuOpen = !menuOpen"
         >
           <span
-            class="flex h-7 w-7 items-center justify-center rounded-full bg-secondary text-xs font-semibold uppercase text-secondary-foreground"
+            class="flex h-7 w-7 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold uppercase text-secondary-foreground"
           >
             {{ displayInitial }}
           </span>

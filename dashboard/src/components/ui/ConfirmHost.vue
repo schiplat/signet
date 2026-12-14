@@ -115,12 +115,12 @@ onUnmounted(() => {
           >
             <X class="h-4 w-4" />
           </button>
-          <h3 class="pr-6 text-[15px] font-semibold">
+          <h3 class="pr-6 text-base font-semibold">
             {{ pendingConfirm.options.title }}
           </h3>
           <p
             v-if="pendingConfirm.options.message"
-            class="mt-2 text-[13px] leading-relaxed text-muted-foreground"
+            class="mt-2 text-sm leading-relaxed text-muted-foreground"
           >
             {{ pendingConfirm.options.message }}
           </p>

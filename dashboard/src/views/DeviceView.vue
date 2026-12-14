@@ -139,7 +139,7 @@ const signedIn = computed(() => auth.isAuthenticated);
             </p>
           </div>
           <div class="surface-inset p-3">
-            <p class="type-label text-[10px]">Requested scopes</p>
+            <p class="type-label text-[11px]">Requested scopes</p>
             <ul class="mt-1.5 space-y-1">
               <li v-for="s in scopeList" :key="s" class="font-mono text-xs">
                 {{ s }}

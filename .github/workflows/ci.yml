@@ -54,6 +54,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm typecheck
+          pnpm test
           pnpm build
 
       # Runtime dependencies only: an advisory in a dev-only tool is noise, a

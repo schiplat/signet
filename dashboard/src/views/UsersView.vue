@@ -1077,7 +1077,7 @@ async function onBatchDisable() {
     </PageHeader>
 
     <p v-if="error" class="field-error">{{ error }}</p>
-    <p v-if="importSummary" class="type-meta text-[12px]">{{ importSummary }}</p>
+    <p v-if="importSummary" class="type-meta text-xs">{{ importSummary }}</p>
 
     <div
       v-if="initialLoading"
@@ -1125,7 +1125,7 @@ async function onBatchDisable() {
       </div>
       <template v-else>
           <div class="overflow-x-auto">
-            <table class="w-full text-[13px]">
+            <table class="w-full text-sm">
               <thead>
                 <tr class="border-b border-border/40">
                   <th class="w-10 px-5 py-2.5 text-left">
@@ -1207,7 +1207,7 @@ async function onBatchDisable() {
                       {{ u.email }}
                       <span
                         v-if="u.email_verified"
-                        class="ml-1 align-middle text-[10px] text-muted-foreground"
+                        class="ml-1 align-middle text-[11px] text-muted-foreground"
                         title="Email verified"
                       >✓</span>
                       <button
@@ -1235,7 +1235,7 @@ async function onBatchDisable() {
                          lookups). monospace + truncated so a full UUID does
                          not stretch the column; full value on hover. -->
                     <div
-                      class="cursor-pointer truncate font-mono text-[10px] text-muted-foreground/70 hover:text-foreground"
+                      class="cursor-pointer truncate font-mono text-[11px] text-muted-foreground/70 hover:text-foreground"
                       :title="`id: ${u.id}${copiedId === u.id ? ' (copied)' : ''} — click to copy`"
                       role="button"
                       tabindex="0"
@@ -1246,7 +1246,7 @@ async function onBatchDisable() {
                     </div>
                     <span
                       v-if="u.status === 'disabled'"
-                      class="ml-2 align-middle text-[10px] font-semibold uppercase tracking-[0.06em] text-destructive"
+                      class="ml-2 align-middle text-[11px] font-semibold uppercase tracking-[0.06em] text-destructive"
                     >
                       Frozen
                     </span>
@@ -1301,7 +1301,7 @@ async function onBatchDisable() {
                       </button>
                       <span
                         v-if="!u.has_password && u.sso_identities.length"
-                        class="text-[10px] text-muted-foreground"
+                        class="text-[11px] text-muted-foreground"
                         title="No local password set"
                       >
                         SSO-only
@@ -1352,7 +1352,7 @@ async function onBatchDisable() {
                       </span>
                       <span
                         v-if="!u.can_enable"
-                        class="text-[10px] text-muted-foreground"
+                        class="text-[11px] text-muted-foreground"
                         title="Only the authority that froze the account can release it"
                       >
                         upstream
@@ -1366,7 +1366,7 @@ async function onBatchDisable() {
                       v-if="canMutate(u)"
                       variant="ghost"
                       size="sm"
-                      class="text-[13px] font-normal"
+                      class="text-sm font-normal"
                       @click="openEdit(u)"
                     >
                       Edit
@@ -1377,7 +1377,7 @@ async function onBatchDisable() {
                          hold stays visible inline — it is state, not an action. -->
                     <span
                       v-if="u.status === 'disabled' && canMutate(u) && !u.can_enable"
-                      class="text-[13px] text-muted-foreground"
+                      class="text-sm text-muted-foreground"
                       :title="`Disabled by ${u.disabled_by.join(', ')} — releasing the local hold would not bring the account back`"
                     >
                       Held upstream
@@ -1420,10 +1420,10 @@ async function onBatchDisable() {
           @keydown="a11yCreate.onKeydown"
           @keydown.esc="showCreate = false"
         >
-          <h3 class="mb-5 text-[15px] font-semibold">New User</h3>
+          <h3 class="mb-5 text-base font-semibold">New User</h3>
           <form class="space-y-4" @submit.prevent="onCreate">
             <div>
-              <label :for="`${nu}-email`" class="mb-1 block text-[12px] font-medium">Email <span class="text-red-500">*</span></label>
+              <label :for="`${nu}-email`" class="mb-1 block text-xs font-medium">Email <span class="text-red-500">*</span></label>
               <input :id="`${nu}-email`" v-model="formEmail" type="email" required class="field-input" />
               <p v-if="emailCheckState === 'exists'" class="mt-1 text-[11px] text-red-500">
                 This email is already registered.
@@ -1433,7 +1433,7 @@ async function onBatchDisable() {
               </p>
             </div>
             <div>
-              <label :for="`${nu}-username`" class="mb-1 block text-[12px] font-medium">Username</label>
+              <label :for="`${nu}-username`" class="mb-1 block text-xs font-medium">Username</label>
               <input :id="`${nu}-username`" v-model="formUsername" class="field-input" placeholder="Optional login name" />
               <p v-if="usernameCheckState === 'exists'" class="mt-1 text-[11px] text-red-500">
                 This username is already taken.
@@ -1443,11 +1443,11 @@ async function onBatchDisable() {
               </p>
             </div>
             <div>
-              <label :for="`${nu}-display-name`" class="mb-1 block text-[12px] font-medium">Display name</label>
+              <label :for="`${nu}-display-name`" class="mb-1 block text-xs font-medium">Display name</label>
               <input :id="`${nu}-display-name`" v-model="formDisplayName" class="field-input" />
             </div>
             <div>
-              <label :for="`${nu}-phone`" class="mb-1 block text-[12px] font-medium">Phone</label>
+              <label :for="`${nu}-phone`" class="mb-1 block text-xs font-medium">Phone</label>
               <input :id="`${nu}-phone`" v-model="formPhone" class="field-input" placeholder="e.g. +86 138 0000 0000" />
               <p v-if="phoneCheckState === 'exists'" class="mt-1 text-[11px] text-red-500">
                 This phone is already registered.
@@ -1457,7 +1457,7 @@ async function onBatchDisable() {
               </p>
             </div>
             <div>
-              <label :for="`${nu}-password`" class="mb-1 block text-[12px] font-medium">Password</label>
+              <label :for="`${nu}-password`" class="mb-1 block text-xs font-medium">Password</label>
               <input
                 :id="`${nu}-password`"
                 v-model="formPassword"
@@ -1478,18 +1478,18 @@ async function onBatchDisable() {
             <label v-if="formPassword" class="flex items-start gap-2 text-sm opacity-70">
               <input v-model="formMustChangePassword" type="checkbox" class="mt-0.5 rounded" disabled />
               <span>
-                <span class="block text-[12px] font-medium">Require password change</span>
+                <span class="block text-xs font-medium">Require password change</span>
                 <span class="type-meta">Always on for a password you set — it is temporary.</span>
               </span>
             </label>
             <div>
-              <label :for="`${nu}-role`" class="mb-1 block text-[12px] font-medium">Role</label>
+              <label :for="`${nu}-role`" class="mb-1 block text-xs font-medium">Role</label>
               <select :id="`${nu}-role`" v-model="formRole" class="field-input">
                 <option v-for="r in roleOptions" :key="r" :value="r">{{ r }}</option>
               </select>
             </div>
             <div>
-              <label :for="`${nu}-groups`" class="mb-1 block text-[12px] font-medium">Groups</label>
+              <label :for="`${nu}-groups`" class="mb-1 block text-xs font-medium">Groups</label>
               <input
                 :id="`${nu}-groups`"
                 v-model="formGroups"
@@ -1528,11 +1528,11 @@ async function onBatchDisable() {
           @keydown="a11yImport.onKeydown"
           @keydown.esc="closeImport"
         >
-          <h3 class="mb-5 text-[15px] font-semibold">Import users from JSON</h3>
+          <h3 class="mb-5 text-base font-semibold">Import users from JSON</h3>
 
           <div class="space-y-3">
             <div>
-              <p class="mb-1 block text-[12px] font-medium">1. Get the template</p>
+              <p class="mb-1 block text-xs font-medium">1. Get the template</p>
               <p class="type-meta mb-2">
                 Only <span class="font-medium text-foreground">email</span> is
                 required; <code class="rounded-lg bg-muted/40 px-1 py-0.5 text-[11px]">username</code>,
@@ -1555,7 +1555,7 @@ async function onBatchDisable() {
             </div>
 
             <div>
-              <p class="mb-1 block text-[12px] font-medium">2. Upload the filled-in file</p>
+              <p class="mb-1 block text-xs font-medium">2. Upload the filled-in file</p>
               <input
                 ref="importInput"
                 type="file"
@@ -1573,7 +1573,7 @@ async function onBatchDisable() {
                 <Upload class="h-4 w-4" />
                 Choose JSON file…
               </UiButton>
-              <span v-if="pendingFileName" class="ml-2 text-[12px] text-muted-foreground">
+              <span v-if="pendingFileName" class="ml-2 text-xs text-muted-foreground">
                 {{ pendingFileName }}
               </span>
             </div>
@@ -1583,7 +1583,7 @@ async function onBatchDisable() {
 
           <div
             v-if="importPreview"
-            class="mt-4 surface-inset p-3 text-[12px]"
+            class="mt-4 surface-inset p-3 text-xs"
           >
             Preview OK — would create
             {{ importPreview.created.length }}<template v-if="importPreview.updated.length">,
@@ -1625,14 +1625,14 @@ async function onBatchDisable() {
           @keydown="a11yEdit.onKeydown"
           @keydown.esc="editing = null"
         >
-          <h3 class="mb-5 text-[15px] font-semibold">Edit User</h3>
+          <h3 class="mb-5 text-base font-semibold">Edit User</h3>
           <form class="space-y-4" @submit.prevent="onSaveEdit">
             <div>
-              <label :for="`${eu}-email`" class="mb-1 block text-[12px] font-medium">Email</label>
+              <label :for="`${eu}-email`" class="mb-1 block text-xs font-medium">Email</label>
               <input :id="`${eu}-email`" v-model="editEmail" type="email" required class="field-input" />
             </div>
             <div>
-              <label :for="`${eu}-username`" class="mb-1 block text-[12px] font-medium">Username</label>
+              <label :for="`${eu}-username`" class="mb-1 block text-xs font-medium">Username</label>
               <input :id="`${eu}-username`" v-model="editUsername" class="field-input" placeholder="Optional login name" />
               <!-- The directory link carries a username exception (a separate
                    account, or "keep current username"): this field is the way
@@ -1652,11 +1652,11 @@ async function onBatchDisable() {
               </p>
             </div>
             <div>
-              <label :for="`${eu}-display-name`" class="mb-1 block text-[12px] font-medium">Display name</label>
+              <label :for="`${eu}-display-name`" class="mb-1 block text-xs font-medium">Display name</label>
               <input :id="`${eu}-display-name`" v-model="editDisplayName" required class="field-input" />
             </div>
             <div>
-              <label :for="`${eu}-phone`" class="mb-1 block text-[12px] font-medium">Phone</label>
+              <label :for="`${eu}-phone`" class="mb-1 block text-xs font-medium">Phone</label>
               <input :id="`${eu}-phone`" v-model="editPhone" class="field-input" placeholder="e.g. +86 138 0000 0000" />
               <p v-if="editPhoneCheckState === 'exists'" class="mt-1 text-[11px] text-red-500">
                 This phone is already registered.
@@ -1666,13 +1666,13 @@ async function onBatchDisable() {
               </p>
             </div>
             <div>
-              <label :for="`${eu}-role`" class="mb-1 block text-[12px] font-medium">Role</label>
+              <label :for="`${eu}-role`" class="mb-1 block text-xs font-medium">Role</label>
               <select :id="`${eu}-role`" v-model="editRole" class="field-input">
                 <option v-for="r in roleOptions" :key="r" :value="r">{{ r }}</option>
               </select>
             </div>
             <div>
-              <label :for="`${eu}-status`" class="mb-1 block text-[12px] font-medium">Status</label>
+              <label :for="`${eu}-status`" class="mb-1 block text-xs font-medium">Status</label>
               <select :id="`${eu}-status`" v-model="editStatus" class="field-input">
                 <option value="active">active</option>
                 <option value="disabled">frozen</option>
@@ -1691,19 +1691,19 @@ async function onBatchDisable() {
             <label class="flex items-start gap-2 text-sm">
               <input v-model="editMfaRequired" type="checkbox" class="mt-0.5 rounded" />
               <span>
-                <span class="block text-[12px] font-medium">Require MFA</span>
+                <span class="block text-xs font-medium">Require MFA</span>
                 <span class="type-meta">Force authenticator setup on next login if not enabled</span>
               </span>
             </label>
             <label class="flex items-start gap-2 text-sm">
               <input v-model="editMustChangePassword" type="checkbox" class="mt-0.5 rounded" />
               <span>
-                <span class="block text-[12px] font-medium">Require password change</span>
+                <span class="block text-xs font-medium">Require password change</span>
                 <span class="type-meta">Force this user to set a new password on next login</span>
               </span>
             </label>
             <div>
-              <label :for="`${eu}-groups`" class="mb-1 block text-[12px] font-medium">Groups</label>
+              <label :for="`${eu}-groups`" class="mb-1 block text-xs font-medium">Groups</label>
               <input
                 :id="`${eu}-groups`"
                 v-model="editGroups"
@@ -1712,7 +1712,7 @@ async function onBatchDisable() {
               />
             </div>
             <div v-if="editing.role !== 'admin'">
-              <label :for="`${eu}-password`" class="mb-1 block text-[12px] font-medium">New password</label>
+              <label :for="`${eu}-password`" class="mb-1 block text-xs font-medium">New password</label>
               <input
                 :id="`${eu}-password`"
                 v-model="editPassword"
@@ -1753,7 +1753,7 @@ async function onBatchDisable() {
           @keydown="a11yApps.onKeydown"
           @keydown.esc="appsUser = null"
         >
-          <h3 class="text-[15px] font-semibold">Connected apps</h3>
+          <h3 class="text-base font-semibold">Connected apps</h3>
           <p class="type-meta mb-4 mt-1">{{ appsUser.email }}</p>
           <p v-if="appsError" class="field-error mb-3">{{ appsError }}</p>
           <p
@@ -1775,7 +1775,7 @@ async function onBatchDisable() {
               class="flex items-center justify-between gap-3 rounded-xl bg-muted/40 px-3 py-2"
             >
               <div class="min-w-0">
-                <p class="truncate text-[13px] font-medium">
+                <p class="truncate text-sm font-medium">
                   {{ app.client_name || app.client_id }}
                   <span
                     v-if="!app.enabled"
@@ -1823,7 +1823,7 @@ async function onBatchDisable() {
           @keydown="a11ySessions.onKeydown"
           @keydown.esc="sessionsUser = null"
         >
-          <h3 class="text-[15px] font-semibold">Sessions</h3>
+          <h3 class="text-base font-semibold">Sessions</h3>
           <p class="type-meta mb-4 mt-1">{{ sessionsUser.email }}</p>
           <p v-if="sessionsError" class="field-error mb-3">{{ sessionsError }}</p>
           <p
@@ -1839,7 +1839,7 @@ async function onBatchDisable() {
             {{ sessionsNote || "No active sessions — the account is signed in nowhere." }}
           </p>
           <div v-else class="overflow-x-auto">
-            <table class="w-full text-[13px]">
+            <table class="w-full text-sm">
               <thead>
                 <tr class="border-b border-border/40">
                   <th class="px-3 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
@@ -1867,7 +1867,7 @@ async function onBatchDisable() {
                 >
                   <td class="max-w-[14rem] px-3 py-3">
                     <div class="truncate font-medium">{{ platformOf(s) }}</div>
-                    <div class="truncate font-mono text-[10px] text-muted-foreground/70" :title="s.user_agent ?? ''">
+                    <div class="truncate font-mono text-[11px] text-muted-foreground/70" :title="s.user_agent ?? ''">
                       {{ s.user_agent || "—" }}
                     </div>
                   </td>
@@ -1931,7 +1931,7 @@ async function onBatchDisable() {
           @keydown="a11yIdentities.onKeydown"
           @keydown.esc="identitiesUser = null"
         >
-          <h3 class="text-[15px] font-semibold">Sign-in identities</h3>
+          <h3 class="text-base font-semibold">Sign-in identities</h3>
           <p class="type-meta mb-4 mt-1">{{ identitiesUser.email }}</p>
           <p v-if="identitiesError" class="field-error mb-3">{{ identitiesError }}</p>
           <p
@@ -1953,7 +1953,7 @@ async function onBatchDisable() {
               class="flex items-center justify-between gap-3 rounded-xl bg-muted/40 px-3 py-2"
             >
               <div class="min-w-0">
-                <p class="truncate text-[13px] font-medium">{{ identity.provider_name }}</p>
+                <p class="truncate text-sm font-medium">{{ identity.provider_name }}</p>
                 <p class="type-meta truncate text-[11px]">
                   Linked {{ new Date(identity.linked_at).toLocaleDateString() }}
                   <template v-if="identity.email"> · {{ identity.email }}</template>
