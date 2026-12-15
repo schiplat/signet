@@ -1,3 +1,35 @@
+## [0.6.12] - 2026-12-15
+
+The page name moves out of the top bar and into every page's own header trail,
+the top bar learns a global search, and hit pages highlight what matched.
+
+### Added
+
+- **Global search** (`GET /api/v1/search`, staff): ⌘K / Ctrl+K in the top bar
+  searches names, IDs and emails across the lists the caller can open, capped
+  at five hits per type. `searched` is permission-filtered — staff search
+  users, groups, apps, devices, consents and audit (deletion events stay
+  hidden from managers); admins additionally providers, webhooks and directory
+  sources; members never see the box. Hits are a jump into the matching list
+  page filtered by the same needle (`?q=`); a group hit selects the group in
+  the Directory tree (`?group=`). Search never matches secrets, tokens or
+  audit payloads, and `_`/`%` match literally.
+- **Search-term highlighting**: list pages wrap every case-insensitive match
+  of the jump's needle in a soft amber mark (users, apps, consents, audit,
+  devices, providers, webhooks, directory sources).
+- **Per-page search boxes** on Devices (server-side `q=`), Providers,
+  Webhooks and Directory sync.
+- **`/api/v1/admin/devices` `q=` filter**: matches app id, client name and
+  user email.
+
+### Changed
+
+- **The page header owns the page name**: each page opens with a
+  `Group › Page name` trail (e.g. `Identity › Applications`) resolved from the
+  same navigation source as the sidebar; Overview shows its name alone. The
+  top bar names nothing — it carries the sidebar toggle, the global search and,
+  on the right, notifications and the account menu.
+
 ## [0.6.11] - 2026-12-14
 
 The shell and the content layer stop saying things twice. The top bar names
