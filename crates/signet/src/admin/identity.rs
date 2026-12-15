@@ -34,6 +34,10 @@ struct DeviceListQuery {
     page_size: Option<i64>,
     /// `pending` / `approved` / `denied`; absent = all live rows.
     status: Option<String>,
+    /// Free-text filter over the app and the approving user — the same three
+    /// columns the global search matches, so a search jump lands on the rows
+    /// it promised.
+    q: Option<String>,
 }
 
 /// Lists live device authorization ceremonies, newest first.
@@ -58,7 +62,14 @@ async fn list_devices(
     };
 
     // NOTE: status is validated against the small allowlist above, so the
-    // format! interpolation is over known-safe values only.
+    // format! interpolation is over known-safe values only. The `q` filter is
+    // the same escaped-`ILIKE` pattern the users list uses, so `_` and `%` in
+    // a needle match literally.
+    let pattern =
+        q.q.as_deref()
+            .map(str::trim)
+            .filter(|needle| !needle.is_empty())
+            .map(super::like_pattern);
     type DeviceListRow = (
         uuid::Uuid,
         String,
@@ -78,18 +89,27 @@ async fn list_devices(
         JOIN client_apps c ON c.client_id = d.client_id
         LEFT JOIN users u ON u.id = d.user_id
         WHERE d.status {status_filter}
+          AND ($1::text IS NULL OR d.client_id ILIKE $1 OR c.client_name ILIKE $1
+               OR COALESCE(u.email, '') ILIKE $1)
         ORDER BY d.created_at DESC
-        LIMIT $1 OFFSET $2
+        LIMIT $2 OFFSET $3
         "#
     ))
+    .bind(&pattern)
     .bind(page_size)
     .bind(offset)
     .fetch_all(&state.pool)
     .await?;
 
     let total: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(*) FROM device_codes WHERE status {status_filter}"
+        "SELECT COUNT(*) FROM device_codes d \
+         JOIN client_apps c ON c.client_id = d.client_id \
+         LEFT JOIN users u ON u.id = d.user_id \
+         WHERE d.status {status_filter} \
+           AND ($1::text IS NULL OR d.client_id ILIKE $1 OR c.client_name ILIKE $1 \
+                OR COALESCE(u.email, '') ILIKE $1)"
     ))
+    .bind(&pattern)
     .fetch_one(&state.pool)
     .await?;
 

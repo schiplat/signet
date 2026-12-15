@@ -11,7 +11,7 @@ Vue 3 + Vite + Tailwind CSS v4，构建产物嵌入 Rust（`rust-embed`）。
 
 ## 1. 角色与导航
 
-侧边栏将 staff 区域分组：**Access**（Directory）、**Identity**（Applications / Providers / Devices / Consents）、**Observability**（Audit logs、Webhooks）与 **System**（My apps、My security、Settings、Directory sync）。侧边栏结构是顶栏面包屑的同一数据源：分组内页面顶栏显示 `分组 › 页面名`（如 `Identity › Applications`），独立页面只显示页面名。壳负责命名位置，内容页以一行描述与动作开头，不再重复标题。
+侧边栏将 staff 区域分组：**Access**（Directory）、**Identity**（Applications / Providers / Devices / Consents）、**Observability**（Audit logs、Webhooks）与 **System**（My apps、My security、Settings、Directory sync）。侧边栏结构是所有页面头部 trail 的同一数据源：每个页面第一行是 `分组 › 页面名`（如 `Identity › Applications`），独立页面（Overview）只有页面名。顶栏不再命名任何页面：左侧是侧栏折叠按钮与全局搜索（仅 staff），右侧是通知铃铛与账户菜单。页面名归页面头部所有；内容页在头部之后以一行描述与动作开头，不再重复标题。
 
 | 角色 | 可见区域 |
 |------|----------|
@@ -20,6 +20,10 @@ Vue 3 + Vite + Tailwind CSS v4，构建产物嵌入 Rust（`rust-embed`）。
 | `member` | My apps、My security；账户菜单（资料 / 密码 / 2FA / 会话） |
 
 **My security**（`/activity`，路由名沿旧）对所有角色可见：非 staff 登录后默认落到该页，展示个人安全摘要 + 当前用户自己的登录与账号/安全操作记录。
+
+### 全局搜索（仅 staff）
+
+staff 在顶栏获得一个搜索框（⌘K / Ctrl+K 聚焦）。它按调用者可打开的列表搜索名称、ID 与邮箱——绝不搜密钥、令牌或审计载荷——范围 chips 由服务端 `searched` 数组渲染，调用者无权访问的类型直接缺席（是权限，不是错误）：manager 可搜用户、组、应用、设备、授权与审计（删除类事件仍隐藏）；admin 另可搜身份源、Webhooks 与目录源。命中项跳到对应列表页并按同一关键词过滤（`?q=`）；组命中则在 Directory 组树中选中该组（`?group=`）。
 
 路由守卫：`meta.staff` / `meta.admin`。
 
@@ -177,6 +181,7 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 - **一次性密钥弹窗是例外**：不绑定 `Esc`，因为密钥只显示一次——**Done** 是唯一出口。
 - **确认框**（删除、冻结、轮换、撤销）打开时焦点落在 **Cancel**，`Enter` 不会条件反射地确认破坏性操作；`Esc` 取消。
 - **表单字段都有真实 label**：点击 label 聚焦对应输入框，读屏会读出字段名。
+- **全局搜索**（staff）：`⌘K` / `Ctrl+K` 聚焦并打开面板；`↑` / `↓` 移动选中，`Enter` 跳转，`Esc` 关闭。
 - **只有浅色主题**：管理台不跟随操作系统的深色设置。
 
 ---

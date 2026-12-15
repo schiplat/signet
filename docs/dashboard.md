@@ -13,10 +13,12 @@ Develop: `pnpm dev` under `dashboard/` (proxies `/api` → `:8443`).
 The sidebar groups the staff areas: **Access** (Directory), **Identity**
 (Applications / Providers / Devices / Consents), **Observability** (Audit logs,
 Webhooks) and **System** (My apps, My security, Settings, Directory sync). The
-sidebar's structure is the single source the top bar shares: its breadcrumb
-line reads `Group › Page name` (e.g. `Identity › Applications`) for any page
-inside a group, the page name alone for standalone ones. The shell names the
-location; content pages open with a one-line description and their actions —
+sidebar's structure is the single source of every page header's trail: each page
+opens with `Group › Page name` (e.g. `Identity › Applications`) as its first
+row, the page name alone for standalone ones (Overview). The top bar names
+nothing: it carries the sidebar toggle, the global search (staff only) and, on
+the right, notifications and the account menu. The page header owns the page
+name; content pages follow it with a one-line description and their actions —
 never a repeated title.
 
 | Role | Visible areas |
@@ -29,6 +31,18 @@ never a repeated title.
 role: non-staff land there by default after signing in, and it shows the
 personal security summary plus that user's own sign-in and account/security
 events.
+
+### Global search (staff only)
+
+Staff get a search box in the top bar (⌘K / Ctrl+K focuses it). It searches
+names, IDs and emails across the lists the caller can open — never secrets,
+tokens or audit payloads — and the scope chips render from the server's
+`searched` list, so a type the caller cannot access is simply absent (a
+permission, not an error): managers search users, groups, apps, devices,
+consents and audit (deletion events stay hidden); admins additionally search
+providers, webhooks and directory sources. A hit is a jump into the matching
+list page filtered by the same needle (`?q=`); a group hit selects the group in
+the Directory tree (`?group=`).
 
 Route guards: `meta.staff` / `meta.admin`.
 
@@ -387,6 +401,8 @@ stable and can be relied on:
   so `Enter` never confirms a destructive action by reflex; `Esc` cancels.
 - **Form fields** carry real labels: clicking a label focuses its field, and screen
   readers announce the field name.
+- **Global search** (staff): `⌘K` / `Ctrl+K` focuses the box and opens the panel;
+  `↑` / `↓` move the selection, `Enter` jumps to the hit, `Esc` closes.
 - **One light theme**: the dashboard does not follow the operating system's dark
   setting.
 

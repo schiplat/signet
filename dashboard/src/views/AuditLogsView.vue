@@ -2,6 +2,7 @@
 import { Download, ScrollText } from "@lucide/vue";
 import { computed, onMounted, ref, watch } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
+import HighlightText from "@/components/ui/HighlightText.vue";
 import SortableTh from "@/components/ui/SortableTh.vue";
 import TablePagination from "@/components/ui/TablePagination.vue";
 import UiButton from "@/components/ui/UiButton.vue";
@@ -15,6 +16,7 @@ import {
   type AuditLogFacets,
 } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth";
+import { useQuerySeed } from "@/composables/useQuerySeed";
 
 const auth = useAuthStore();
 const route = useRoute();
@@ -26,6 +28,9 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = ref(20);
 const searchQuery = ref("");
+// Seeded from `?q=` (the global search jump); the filter watcher below picks
+// up both the initial seed and a later jump's change.
+useQuerySeed(searchQuery);
 const routeAction = typeof route.query.action === "string" ? route.query.action : "";
 const actionFilter = ref(routeAction);
 const clientFilter = ref("");
@@ -304,7 +309,7 @@ function deviceLabel(row: AuditLogItem) {
                   {{ formatTime(row.created_at) }}
                 </td>
                 <td class="max-w-xs text-xs">
-                  <div class="truncate">{{ row.actor_email || "—" }}</div>
+                  <div class="truncate"><HighlightText :text="row.actor_email || '—'" :query="searchQuery" /></div>
                   <div class="truncate text-muted-foreground">{{ row.actor_role || "" }}</div>
                 </td>
                 <td class="font-mono text-xs">
@@ -315,22 +320,22 @@ function deviceLabel(row: AuditLogItem) {
                         : 'text-muted-foreground'
                     "
                   >
-                    {{ row.ip || "—" }}
+                    <HighlightText :text="row.ip || '—'" :query="searchQuery" />
                   </span>
                 </td>
                 <td class="text-xs">
                   <span v-if="row.client_id" class="break-all rounded-lg bg-muted/40 px-1.5 py-0.5 font-mono">
-                    {{ row.client_id }}
+                    <HighlightText :text="row.client_id" :query="searchQuery" />
                   </span>
                   <span v-else class="text-muted-foreground">—</span>
                 </td>
                 <td class="text-xs text-muted-foreground">
                   {{ deviceLabel(row) }}
                 </td>
-                <td class="font-mono text-xs">{{ row.action }}</td>
-                <td class="text-xs">{{ row.resource_type }}</td>
+                <td class="font-mono text-xs"><HighlightText :text="row.action" :query="searchQuery" /></td>
+                <td class="text-xs"><HighlightText :text="row.resource_type" :query="searchQuery" /></td>
                 <td class="max-w-xs truncate font-mono text-xs text-muted-foreground">
-                  {{ row.resource_id || "—" }}
+                  <HighlightText :text="row.resource_id || '—'" :query="searchQuery" />
                 </td>
               </tr>
             </tbody>

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { AppWindow, Bell, ChevronDown, Download, Fingerprint, KeyRound, Laptop, Link2, LogOut, PanelLeft, Shield, User } from "@lucide/vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { useRouter } from "vue-router";
 import UiButton from "@/components/ui/UiButton.vue";
+import GlobalSearch from "@/components/layout/GlobalSearch.vue";
 import SsoProviderIcon from "@/components/ui/SsoProviderIcon.vue";
 import { useDialog } from "@/composables/useDialog";
 import { useQrDataUrl } from "@/composables/useQrDataUrl";
@@ -35,24 +36,15 @@ import {
 } from "@/lib/api";
 import { enrollPasskey } from "@/composables/usePasskeys";
 import { fetchMyNotifications, markNotificationsRead, type AppNotification } from "@/lib/api";
-import { sidebarSectionFor } from "@/components/layout/navEntries";
 import { useAuthStore } from "@/stores/auth";
 import { useUiStore } from "@/stores/ui";
 
 const ui = useUiStore();
 const auth = useAuthStore();
-const route = useRoute();
 const router = useRouter();
 
-const pageTitle = computed(() => {
-  const matched = route.matched[route.matched.length - 1];
-  return (matched?.meta?.title as string) || "Signet";
-});
-
-// The shell names the location: sidebar group, then the page name — both
-// from the same source the rail renders, so they cannot drift apart. A page
-// outside any group (Overview) or outside the rail shows its name alone.
-const pageGroup = computed(() => sidebarSectionFor(route.name));
+// The top bar names nothing: the page header's trail owns the page name, so
+// the bar stays pure chrome — collapse affordance, alerts, account.
 const displayInitial = computed(() => (auth.displayName || "?").slice(0, 1));
 
 const menuOpen = ref(false);
@@ -713,13 +705,9 @@ onUnmounted(() => {
       >
         <PanelLeft class="h-4 w-4" />
       </UiButton>
-      <div class="flex min-w-0 items-baseline gap-1.5">
-        <template v-if="pageGroup && pageGroup !== pageTitle">
-          <span class="truncate text-sm text-muted-foreground">{{ pageGroup }}</span>
-          <span class="shrink-0 text-sm text-muted-foreground/70" aria-hidden="true">›</span>
-        </template>
-        <p class="truncate text-sm font-semibold">{{ pageTitle }}</p>
-      </div>
+      <!-- The global search lives here only for staff: a member's searchable
+           surface is their own two pages, which their sidebars already name. -->
+      <GlobalSearch v-if="auth.isStaff" />
     </div>
 
     <div v-if="auth.isAuthenticated" class="flex items-center gap-2.5">

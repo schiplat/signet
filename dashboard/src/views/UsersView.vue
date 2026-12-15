@@ -2,6 +2,7 @@
 import { AtSign, Check, Copy, Download, KeyRound, Link2Off, LogOut, Power, PowerOff, ShieldCheck, Trash2, Upload, UserRound, UserRoundX } from "@lucide/vue";
 import { computed, onMounted, ref, useId, watch } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
+import HighlightText from "@/components/ui/HighlightText.vue";
 import UsersToolbar from "@/components/directory/UsersToolbar.vue";
 import RowActionsMenu, { type RowActionItem } from "@/components/ui/RowActionsMenu.vue";
 import SortableTh from "@/components/ui/SortableTh.vue";
@@ -61,6 +62,8 @@ const props = withDefaults(
     groupSource?: "local" | "scim" | "directory" | null;
     /** Bumped by the parent after membership writes to force a reload. */
     refreshKey?: number;
+    /** Seeds the search box from a `?q=` deep link (the global search jump). */
+    initialQuery?: string;
   }>(),
   {
     embedded: false,
@@ -69,6 +72,7 @@ const props = withDefaults(
     groupName: null,
     groupSource: null,
     refreshKey: 0,
+    initialQuery: "",
   },
 );
 const emit = defineEmits<{ membershipChanged: [] }>();
@@ -77,7 +81,7 @@ const showCreate = ref(false);
 const editing = ref<AdminUser | null>(null);
 const creating = ref(false);
 const saving = ref(false);
-const searchQuery = ref("");
+const searchQuery = ref(props.initialQuery);
 const selected = ref<Set<string>>(new Set());
 const batching = ref(false);
 const importing = ref(false);
@@ -417,6 +421,15 @@ const selectedCount = computed(() => selected.value.size);
 watch(searchQuery, () => {
   selected.value = new Set();
 });
+
+// A new `?q=` deep link (global search run again while already here) re-seeds
+// the box; typing in the box itself does not write back to the URL.
+watch(
+  () => props.initialQuery,
+  (value) => {
+    searchQuery.value = value;
+  },
+);
 
 const emailCheckState = ref<"idle" | "checking" | "exists" | "ok">("idle");
 let emailCheckTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1204,7 +1217,7 @@ async function onBatchDisable() {
                     :class="u.status === 'disabled' && 'line-through decoration-destructive/40'"
                   >
                     <span class="inline-flex items-center gap-1.5">
-                      {{ u.email }}
+                      <HighlightText :text="u.email" :query="searchQuery" />
                       <span
                         v-if="u.email_verified"
                         class="ml-1 align-middle text-[11px] text-muted-foreground"
@@ -1229,7 +1242,7 @@ async function onBatchDisable() {
                       class="truncate text-[11px] font-normal text-muted-foreground"
                       :title="`username: ${u.username}`"
                     >
-                      username: {{ u.username }}
+                      username: <HighlightText :text="u.username" :query="searchQuery" />
                     </div>
                     <!-- The immutable id (used by SCIM, OIDC `sub`, audit
                          lookups). monospace + truncated so a full UUID does
@@ -1251,7 +1264,7 @@ async function onBatchDisable() {
                       Frozen
                     </span>
                   </td>
-                  <td class="text-xs">{{ u.display_name }}</td>
+                  <td class="text-xs"><HighlightText :text="u.display_name" :query="searchQuery" /></td>
                   <td class="text-xs">{{ u.role }}</td>
                   <td class="text-xs">
                     <span

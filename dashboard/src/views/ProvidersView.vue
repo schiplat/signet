@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { Check, Copy, Pencil, Plus, Power, RefreshCw, Trash2 } from "@lucide/vue";
+import { Check, Copy, Pencil, Plus, Power, RefreshCw, Search, Trash2 } from "@lucide/vue";
 import { computed, onMounted, ref, useId } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
+import HighlightText from "@/components/ui/HighlightText.vue";
 import RowActionsMenu, { type RowActionItem } from "@/components/ui/RowActionsMenu.vue";
 import TablePagination from "@/components/ui/TablePagination.vue";
 import { splitList } from "@/lib/directoryMapping";
@@ -9,6 +10,7 @@ import SsoProviderIcon from "@/components/ui/SsoProviderIcon.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import { useDialog } from "@/composables/useDialog";
 import { useClientPagination } from "@/composables/useClientPagination";
+import { useQuerySeed } from "@/composables/useQuerySeed";
 import {
   checkSsoDiscovery,
   createSsoProvider,
@@ -69,8 +71,22 @@ const sortedProviders = computed(() =>
   ),
 );
 
+const providerFilter = ref("");
+// Seeded from `?q=` (the global search jump); the list is small enough that
+// the filter runs client-side over the whole table.
+useQuerySeed(providerFilter);
+const filteredProviders = computed(() => {
+  const needle = providerFilter.value.trim().toLowerCase();
+  if (!needle) return sortedProviders.value;
+  return sortedProviders.value.filter((p) =>
+    [p.display_name, p.code, p.provider_type].some((v) =>
+      v.toLowerCase().includes(needle),
+    ),
+  );
+});
+
 const { page, pageSize, pageItems, total, pageCount, rangeLabel } = useClientPagination(
-  sortedProviders,
+  filteredProviders,
   { initialPageSize: 10 },
 );
 
@@ -555,6 +571,20 @@ async function copyText(text: string): Promise<boolean> {
            gutter across toolbar-less header/rows/footer. Check is the column
            the config cannot answer. -->
       <div class="surface-card">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 px-5 py-3">
+          <label class="relative block w-full max-w-xs">
+            <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              v-model="providerFilter"
+              type="search"
+              placeholder="Search name, code, type…"
+              class="field-input h-8 w-full pl-9 text-xs"
+            />
+          </label>
+          <UiButton variant="ghost" size="icon" class="h-8 w-8" title="Refresh" @click="refresh">
+            <RefreshCw class="h-3.5 w-3.5" />
+          </UiButton>
+        </div>
         <table class="data-table">
           <thead>
             <tr>
@@ -593,10 +623,12 @@ async function copyText(text: string): Promise<boolean> {
                   <SsoProviderIcon :type="p.provider_type" class="h-[30px] w-[30px] shrink-0" />
                   <div class="min-w-0">
                     <p class="flex items-center gap-1.5 truncate text-sm font-medium">
-                      {{ p.display_name }}
+                      <HighlightText :text="p.display_name" :query="providerFilter" />
                       <span v-if="!p.enabled" class="chip chip-danger">Disabled</span>
                     </p>
-                    <p class="truncate font-mono text-[11px] text-muted-foreground">{{ p.code }}</p>
+                    <p class="truncate font-mono text-[11px] text-muted-foreground">
+                      <HighlightText :text="p.code" :query="providerFilter" />
+                    </p>
                   </div>
                 </div>
               </td>
@@ -705,7 +737,10 @@ async function copyText(text: string): Promise<boolean> {
           </tbody>
         </table>
         <div v-if="total === 0" class="px-5 py-12 text-center text-sm text-muted-foreground">
-          No sign-in providers configured yet.
+          <template v-if="providerFilter.trim()">
+            No providers match “{{ providerFilter.trim() }}”
+          </template>
+          <template v-else>No sign-in providers configured yet.</template>
         </div>
         <TablePagination
           v-model:page="page"

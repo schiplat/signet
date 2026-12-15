@@ -277,7 +277,7 @@ Staff (admin / manager); deletion and some operations are admin-only.
 | `GET` | `/api/v1/admin/users/{id}/identities` | **staff**: the third-party identities linked to this account (`provider_code`, `provider_name`, `email`, `linked_at`), oldest link first. 404 for an unknown user |
 | `DELETE` | `/api/v1/admin/users/{id}/identities/{provider_code}` | **admin** force-unlink a third-party identity. The same lockout guard as the self-service unlink: the account must keep a usable password or another identity afterwards (`400` otherwise). Audited `auth.identity.unlink` (`detail.via = "admin"`); the owner receives the mandatory identity-unlink alert, so the login-surface change cannot happen silently. 404 for an unknown user or a code that is not linked |
 | `GET` | `/api/v1/admin/consents` | **staff**: every account→application grant across the tenant, newest grant first (`user_id`, `user_email`, `client_id`, `client_name`, `scopes`, `granted_at`). Paged; optional `q=` matches user email / client id / client name, `client_id=` narrows to one application. Backs the dashboard **Consents** page (Identity); per-user revoke stays on the user row above |
-| `GET` | `/api/v1/admin/devices` | **staff**: live device-authorization ceremonies, newest first (`client_id`, `client_name`, `user_email`, `status` `pending/approved/denied`, `scope`, `created_at`, `expires_at`). Paged; optional `status=` filter. Backs the dashboard **Devices** page (Identity) |
+| `GET` | `/api/v1/admin/devices` | **staff**: live device-authorization ceremonies, newest first (`client_id`, `client_name`, `user_email`, `status` `pending/approved/denied`, `scope`, `created_at`, `expires_at`). Paged; optional `status=` filter, optional `q=` matches app id / client name / user email. Backs the dashboard **Devices** page (Identity) |
 | `POST` | `/api/v1/admin/devices/{id}` | **staff**: revoke a device grant — the ceremony row is removed and the refresh tokens minted through it (user + client pair) are revoked; audited `oauth.device_revoke` (the account can opt in to a `device_revoke` alert, off by default). 404 when the row is gone (consumed or swept) |
 
 In the API, `groups` remains an **array of group names** (writes resolve them to
@@ -835,3 +835,27 @@ Audit: refused sign-ins record `auth.sign_in_blocked`; refused provisioning
 records `user.provision_blocked` (`detail.via` distinguishes `password` (including
 the MFA challenge) / `passkey` / `sso` / `sso_jit` / `admin` / `scim`); config
 changes record `settings.sign_in_allowlist_update`.
+
+## 15. Global search
+
+| Method | Path | Notes |
+|------|------|------|
+| `GET` | `/api/v1/search` | **staff**: top-bar / ⌘K jump list. Query: `q` (required, ≥ 2 characters, 400 below) and optional `types=` (comma-separated subset). Returns `{ "searched": [...], "results": [{ "type", "id", "label", "sub" }] }`; per type at most 5 hits, ordered by the type's list order. |
+
+`searched` is the permission-filtered set actually queried — the dashboard
+renders its scope chips from it, so a type the caller cannot open is absent
+rather than an error: staff get `user`, `group`, `client`, `device`, `consent`,
+`audit`; admins additionally `provider`, `webhook`, `source`; a member is
+refused (403). `types=` only narrows the caller's allowed set, never extends it
+(unknown/forbidden types are dropped from `searched`).
+
+Search is a shortcut, never a disclosure channel: each type matches only names,
+IDs and emails (users: email / username / display_name; groups: display_name;
+apps: client_id / client_name; devices: app / user email; consents: user email /
+app; audit: actor_email / action / resource type / resource id / ip, still
+restricted to the manager action allowlist; providers: code / display_name /
+type; webhooks: url / kind; directory sources: code / name) — never secrets,
+tokens or audit payloads. `_` and `%` match literally (escaped). Hits carry the
+entity's natural key; signet has no detail routes, so the dashboard maps a hit
+to its list page filtered by the same needle (`?q=`; a group hit selects the
+group in the Directory tree via `?group=`).

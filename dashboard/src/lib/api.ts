@@ -2161,12 +2161,13 @@ export type AdminDeviceGrant = {
 };
 
 export async function fetchAdminDevices(
-  params: { page?: number; page_size?: number; status?: string } = {},
+  params: { page?: number; page_size?: number; status?: string; q?: string } = {},
 ) {
   const qs = new URLSearchParams();
   if (params.page) qs.set("page", String(params.page));
   if (params.page_size) qs.set("page_size", String(params.page_size));
   if (params.status) qs.set("status", params.status);
+  if (params.q) qs.set("q", params.q);
   const query = qs.toString();
   const res = await fetch(`/api/v1/admin/devices${query ? `?${query}` : ""}`, {
     credentials: "include",
@@ -2712,4 +2713,33 @@ export async function previewDirectoryMapping(body: {
     body: JSON.stringify(body),
   });
   return parseJson<MappingPreview>(res);
+}
+
+/** One hit of the top-bar global search. `id` is the entity's natural key
+ *  (uuid, client_id, provider code); the panel maps the hit to a list-page
+ *  deep link — signet has no detail routes. */
+export type SearchResult = {
+  type: string;
+  id: string;
+  label: string;
+  sub: string;
+};
+
+export type GlobalSearchResponse = {
+  /** The types actually searched — permission-filtered. The panel renders
+   *  its scope chips from this, so a missing type reads as "no permission",
+   *  never as an error. */
+  searched: string[];
+  results: SearchResult[];
+};
+
+/** `GET /api/v1/search` — names, IDs and emails only, minimum 2 characters
+ *  enforced server-side (the panel debounces and never sends less). */
+export async function globalSearch(q: string, types?: string[]) {
+  const qs = new URLSearchParams({ q });
+  if (types?.length) qs.set("types", types.join(","));
+  const res = await fetch(`/api/v1/search?${qs.toString()}`, {
+    credentials: "include",
+  });
+  return parseJson<GlobalSearchResponse>(res);
 }

@@ -10,6 +10,7 @@ import {
   UsersRound,
 } from "@lucide/vue";
 import { computed, onMounted, ref, useId, watch } from "vue";
+import { useRoute } from "vue-router";
 import UsersView from "@/views/UsersView.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import UiButton from "@/components/ui/UiButton.vue";
@@ -86,6 +87,49 @@ const userIdFilter = computed(() =>
   selectedKey.value === "all" ? null : selectedKey.value,
 );
 
+// The user pane's search box seeds from `?q=` — the global search jumps here
+// with the needle, and the pane answers with every account matching it. A
+// group hit instead selects the group in the tree via `?group=<uuid>`: the
+// tree is that page's filter, so a name needle in `?q=` would search users
+// rather than land on the group.
+const route = useRoute();
+const searchSeed = computed(() =>
+  typeof route.query.group === "string"
+    ? ""
+    : typeof route.query.q === "string"
+      ? route.query.q
+      : "",
+);
+
+/// Selects a group in the tree, expanding its ancestors so the row is visible.
+/// Returns false before the group list has loaded.
+function selectGroupById(id: string): boolean {
+  const target = groups.value.find((g) => g.id === id);
+  if (!target) return false;
+  const next = new Set(expanded.value);
+  let cur: AdminGroup | undefined = target;
+  while (cur?.parent_id) {
+    next.add(cur.parent_id);
+    cur = groups.value.find((g) => g.id === cur?.parent_id);
+  }
+  expanded.value = next;
+  select(id);
+  return true;
+}
+
+// A jump that arrives before the groups list has loaded remembers the target
+// and applies it once refreshGroups() fills the tree.
+const pendingGroup = ref(
+  typeof route.query.group === "string" ? route.query.group : "",
+);
+watch(
+  () => route.query.group,
+  (group) => {
+    if (typeof group !== "string" || !group) return;
+    if (!selectGroupById(group)) pendingGroup.value = group;
+  },
+);
+
 const selectedHasChildren = computed(
   () => (childrenMap.value.get(selectedKey.value) ?? []).length > 0,
 );
@@ -137,6 +181,10 @@ async function refreshGroups() {
       groups.value.filter((g) => g.parent_id === null).map((g) => g.id),
     );
   }
+  // A `?group=` jump that arrived before the list did takes effect now.
+  if (pendingGroup.value && selectGroupById(pendingGroup.value)) {
+    pendingGroup.value = "";
+  }
 }
 
 /// The two pseudo nodes' counts. Advisory: a failure leaves the table usable.
@@ -156,8 +204,11 @@ async function refreshCounts() {
 onMounted(async () => {
   try {
     await Promise.all([refreshGroups(), refreshCounts()]);
-    const first = treeRows.value[0];
-    if (first) select(first.group.id);
+    // Only pick the first group when nothing (a `?group=` jump) chose one.
+    if (selectedKey.value === "all") {
+      const first = treeRows.value[0];
+      if (first) select(first.group.id);
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : "Failed to load the directory";
   } finally {
@@ -569,6 +620,7 @@ function sourceLabel(source: AdminGroup["source"]) {
           :group-name="selectedGroup?.display_name ?? null"
           :group-source="selectedGroup?.source ?? null"
           :refresh-key="refreshKey"
+          :initial-query="searchSeed"
           @membership-changed="afterMembershipChange"
         />
       </div>

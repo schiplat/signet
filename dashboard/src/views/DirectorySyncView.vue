@@ -13,6 +13,7 @@ import {
   Globe,
   KeyRound,
   RefreshCw,
+  Search,
   ServerCog,
   Trash2,
   X,
@@ -20,9 +21,11 @@ import {
 } from "@lucide/vue";
 import { computed, onMounted, ref } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
+import HighlightText from "@/components/ui/HighlightText.vue";
 import RowActionsMenu, { type RowActionItem } from "@/components/ui/RowActionsMenu.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import ConflictsPanel from "@/components/directory/ConflictsPanel.vue";
+import { useQuerySeed } from "@/composables/useQuerySeed";
 import { useDialog } from "@/composables/useDialog";
 import MappingPanel from "@/components/directory/MappingPanel.vue";
 import { joinList, mappingKeys, splitList, withListValues } from "@/lib/directoryMapping";
@@ -54,6 +57,17 @@ import { confirm } from "@/lib/confirm";
 const loading = ref(true);
 const error = ref("");
 const sources = ref<DirectorySource[]>([]);
+const sourceFilter = ref("");
+// Seeded from `?q=` (the global search jump); the list is small enough that
+// the filter runs client-side.
+useQuerySeed(sourceFilter);
+const filteredSources = computed(() => {
+  const needle = sourceFilter.value.trim().toLowerCase();
+  if (!needle) return sources.value;
+  return sources.value.filter((s) =>
+    [s.name, s.code, s.kind].some((v) => v.toLowerCase().includes(needle)),
+  );
+});
 /** Per-source in-flight action, so one row's button spinner doesn't disable others. */
 const busyCode = ref<string | null>(null);
 
@@ -930,35 +944,49 @@ function relativeTime(iso: string | null): string {
     <div v-if="loading" class="py-12 text-center text-sm text-muted-foreground">Loading…</div>
 
     <section v-else class="surface-card p-6">
-      <div class="mb-4">
-        <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
-          <ServerCog class="h-4 w-4 text-muted-foreground" />
-          Sources
-        </h2>
-        <p class="mt-1 text-xs text-muted-foreground">
-          Lowest priority wins when two directories list the same person. Turning a source off
-          stops its users signing in through it and hands their accounts back to local
-          administration.
-        </p>
+      <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
+            <ServerCog class="h-4 w-4 text-muted-foreground" />
+            Sources
+          </h2>
+          <p class="mt-1 text-xs text-muted-foreground">
+            Lowest priority wins when two directories list the same person. Turning a source off
+            stops its users signing in through it and hands their accounts back to local
+            administration.
+          </p>
+        </div>
+        <label class="relative block w-full max-w-xs shrink-0">
+          <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <input
+            v-model="sourceFilter"
+            type="search"
+            placeholder="Search name, code, kind…"
+            class="field-input h-8 w-full pl-9 text-xs"
+          />
+        </label>
       </div>
 
       <div
-        v-if="sources.length === 0"
+        v-if="filteredSources.length === 0"
         class="py-8 text-center text-sm text-muted-foreground"
       >
-        No directory sources yet.
+        <template v-if="sourceFilter.trim()">
+          No sources match “{{ sourceFilter.trim() }}”
+        </template>
+        <template v-else>No directory sources yet.</template>
       </div>
 
       <ul v-else class="divide-y divide-border/40">
         <li
-          v-for="s in sources"
+          v-for="s in filteredSources"
           :key="s.id"
           class="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between"
         >
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
-              <span class="text-sm font-medium">{{ s.name }}</span>
-              <span class="type-meta font-mono text-[11px]">{{ s.code }}</span>
+              <span class="text-sm font-medium"><HighlightText :text="s.name" :query="sourceFilter" /></span>
+              <span class="type-meta font-mono text-[11px]"><HighlightText :text="s.code" :query="sourceFilter" /></span>
               <span
                 class="chip"
                 :class="s.enabled ? 'chip-success' : 'bg-muted/40 text-muted-foreground'"

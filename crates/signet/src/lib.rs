@@ -29,6 +29,7 @@ pub mod recovery;
 pub mod roles;
 pub mod scim;
 pub mod scim_filter;
+pub mod search;
 pub mod settings;
 pub mod setup;
 pub mod signup;
@@ -154,6 +155,7 @@ pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
         .merge(oidc::device::router())
         .merge(forward_auth::router())
         .merge(admission::router())
+        .merge(search::router())
         .merge(settings::router())
         .merge(signup::router())
         .merge(setup::router());

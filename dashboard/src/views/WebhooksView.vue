@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { Pencil, Plus, Send, Trash2, Webhook as WebhookIcon } from "@lucide/vue";
+import { Pencil, Plus, Search, Send, Trash2, Webhook as WebhookIcon } from "@lucide/vue";
 import { computed, onMounted, ref, useId, watch } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
+import HighlightText from "@/components/ui/HighlightText.vue";
 import TablePagination from "@/components/ui/TablePagination.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import { useDialog } from "@/composables/useDialog";
+import { useQuerySeed } from "@/composables/useQuerySeed";
 import {
   createWebhook,
   deleteWebhook,
@@ -19,6 +21,17 @@ const loading = ref(true);
 const error = ref("");
 
 const webhooks = ref<Webhook[]>([]);
+const webhookFilter = ref("");
+// Seeded from `?q=` (the global search jump); the list is small enough that
+// the filter runs client-side.
+useQuerySeed(webhookFilter);
+const filteredWebhooks = computed(() => {
+  const needle = webhookFilter.value.trim().toLowerCase();
+  if (!needle) return webhooks.value;
+  return webhooks.value.filter((w) =>
+    [w.url, w.kind].some((v) => v.toLowerCase().includes(needle)),
+  );
+});
 const showCreate = ref(false);
 const creating = ref(false);
 const formUrl = ref("");
@@ -263,7 +276,7 @@ function eventsLabel(w: Webhook) {
     <template v-else>
       <!-- Webhooks -->
       <section class="surface-card p-6">
-        <div class="mb-4 flex items-center justify-between gap-3">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 class="flex items-center gap-2 text-sm font-semibold tracking-tight">
               <WebhookIcon class="h-4 w-4 text-muted-foreground" />
@@ -274,19 +287,36 @@ function eventsLabel(w: Webhook) {
               target with card rendering + signature verification.
             </p>
           </div>
-          <UiButton size="sm" @click="openCreate">
-            <Plus class="h-3.5 w-3.5" />
-            New webhook
-          </UiButton>
+          <div class="flex shrink-0 items-center gap-2">
+            <label class="relative block w-full max-w-xs">
+              <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                v-model="webhookFilter"
+                type="search"
+                placeholder="Search URL, kind…"
+                class="field-input h-8 w-full pl-9 text-xs"
+              />
+            </label>
+            <UiButton size="sm" @click="openCreate">
+              <Plus class="h-3.5 w-3.5" />
+              New webhook
+            </UiButton>
+          </div>
         </div>
 
-        <div v-if="webhooks.length === 0" class="py-8 text-center text-sm text-muted-foreground">
-          No webhooks yet.
+        <div
+          v-if="filteredWebhooks.length === 0"
+          class="py-8 text-center text-sm text-muted-foreground"
+        >
+          <template v-if="webhookFilter.trim()">
+            No webhooks match “{{ webhookFilter.trim() }}”
+          </template>
+          <template v-else>No webhooks yet.</template>
         </div>
 
         <ul v-else class="divide-y divide-border/40">
           <li
-            v-for="w in webhooks"
+            v-for="w in filteredWebhooks"
             :key="w.id"
             class="flex items-center justify-between gap-3 py-3"
           >
@@ -306,7 +336,9 @@ function eventsLabel(w: Webhook) {
                 </span>
                 <span class="type-meta text-[11px]">{{ eventsLabel(w) }}</span>
               </div>
-              <p class="mt-1 truncate font-mono text-xs">{{ w.url }}</p>
+              <p class="mt-1 truncate font-mono text-xs">
+                <HighlightText :text="w.url" :query="webhookFilter" />
+              </p>
               <p class="type-meta mt-0.5 text-[11px]">
                 Secret: {{ w.secret_set ? "Configured" : "None" }}
               </p>

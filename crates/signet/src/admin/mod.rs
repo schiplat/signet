@@ -1162,8 +1162,9 @@ fn user_sort_column(key: &str) -> &'static str {
 /// matched those three literal characters. Passing it to `ILIKE` unescaped would
 /// read `_` as "any single character" and return rows the operator did not ask
 /// for — the same query meaning two different things before and after the move
-/// to the server.
-fn like_pattern(needle: &str) -> String {
+/// to the server. Shared with the global search, which must not match less
+/// than the list page it jumps to.
+pub(crate) fn like_pattern(needle: &str) -> String {
     let escaped = needle
         .replace('\\', "\\\\")
         .replace('%', "\\%")

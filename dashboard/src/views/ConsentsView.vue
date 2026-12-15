@@ -2,6 +2,7 @@
 import { KeyRound, RefreshCw, Search, Trash2 } from "@lucide/vue";
 import { computed, onMounted, ref, watch } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
+import HighlightText from "@/components/ui/HighlightText.vue";
 import TablePagination from "@/components/ui/TablePagination.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import {
@@ -10,6 +11,7 @@ import {
   type AdminConsent,
 } from "@/lib/api";
 import { confirm } from "@/lib/confirm";
+import { useQuerySeed } from "@/composables/useQuerySeed";
 
 /**
  * Cross-user access review: every account→application grant in the tenant.
@@ -26,6 +28,12 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = ref(50);
 const searchQuery = ref("");
+// A later jump (the panel run again while already here) must re-run the
+// server filter, which otherwise only reloads from the box's input event.
+useQuerySeed(searchQuery, () => {
+  page.value = 1;
+  void reload();
+});
 const busyKey = ref<string | null>(null);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -162,15 +170,15 @@ function formatDate(iso: string) {
                 class="hover:bg-muted/40"
               >
                 <td>
-                  <div class="font-medium">{{ c.user_email }}</div>
+                  <div class="font-medium"><HighlightText :text="c.user_email" :query="searchQuery" /></div>
                   <div class="cursor-pointer truncate font-mono text-[11px] text-muted-foreground/70" :title="c.user_id">
                     {{ c.user_id }}
                   </div>
                 </td>
                 <td>
-                  <div class="font-medium">{{ c.client_name }}</div>
+                  <div class="font-medium"><HighlightText :text="c.client_name" :query="searchQuery" /></div>
                   <div class="truncate font-mono text-[11px] text-muted-foreground/70" :title="c.client_id">
-                    {{ c.client_id }}
+                    <HighlightText :text="c.client_id" :query="searchQuery" />
                   </div>
                 </td>
                 <td class="max-w-[18rem]">

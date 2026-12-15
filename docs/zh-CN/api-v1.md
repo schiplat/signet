@@ -583,3 +583,13 @@ GitHub / Google / 飞书 / 微信 / OIDC 均使用此路径；平台差异只体
 每个 SSO provider 还可以配一份自己的 `allowed_email_domains`（§12 管理端 API / Dashboard → Providers），它只会**进一步收窄**全局名单，不能放宽：provider 名单为空 = 不额外限制。
 
 审计：拒绝登录记 `auth.sign_in_blocked`，拒绝开户记 `user.provision_blocked`（`detail.via` 区分 `password`（含 MFA 挑战）/ `passkey` / `sso` / `sso_jit` / `admin` / `scim`），改配置记 `settings.sign_in_allowlist_update`。
+
+## 15. 全局搜索
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `GET` | `/api/v1/search` | **staff**：顶栏 / ⌘K 快捷跳转列表。Query：`q`（必填，≥ 2 字符，不足返回 400）与可选 `types=`（逗号分隔的子集）。返回 `{ "searched": [...], "results": [{ "type", "id", "label", "sub" }] }`；每类最多 5 条，按各列表自身的排序。 |
+
+`searched` 是经权限过滤后实际查询的类型集合——管理台的范围 chips 由它渲染，因此调用者无权打开的类型直接缺席而非报错：staff 得到 `user`、`group`、`client`、`device`、`consent`、`audit`；admin 另加 `provider`、`webhook`、`source`；member 被拒（403）。`types=` 只会收窄调用者被允许的集合，绝不扩展（未知/无权类型从 `searched` 中被丢弃）。
+
+搜索是快捷通道，不是信息披露渠道：每类只匹配名称、ID 与邮箱（用户：email / username / display_name；组：display_name；应用：client_id / client_name；设备：应用 / 用户邮箱；授权：用户邮箱 / 应用；审计：actor_email / action / resource type / resource id / ip，且仍受 manager 动作白名单限制；身份源：code / display_name / type；Webhook：url / kind；目录源：code / name）——绝不搜密钥、令牌或审计载荷。`_` 与 `%` 按字面匹配（已转义）。命中携带实体的自然键；signet 没有详情路由，所以管理台把命中映射到对应列表页并用同一关键词过滤（`?q=`；组命中经 `?group=` 在 Directory 组树中选中该组）。

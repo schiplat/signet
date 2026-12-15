@@ -2,6 +2,7 @@
 import { AppWindow, KeyRound, Plus, Power, PowerOff, Trash2 } from "@lucide/vue";
 import { computed, onMounted, ref, useId } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
+import HighlightText from "@/components/ui/HighlightText.vue";
 import ClientSecretDialog from "@/components/ui/ClientSecretDialog.vue";
 import RowActionsMenu, { type RowActionItem } from "@/components/ui/RowActionsMenu.vue";
 import SortableTh from "@/components/ui/SortableTh.vue";
@@ -22,6 +23,7 @@ import {
 } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth";
 import { confirm } from "@/lib/confirm";
+import { useQuerySeed } from "@/composables/useQuerySeed";
 
 const auth = useAuthStore();
 
@@ -29,6 +31,8 @@ const clients = ref<AdminClient[]>([]);
 const loading = ref(true);
 const error = ref("");
 const searchQuery = ref("");
+// Seeded from `?q=` (the global search jump); the filtered list recomputes.
+useQuerySeed(searchQuery);
 const showCreate = ref(false);
 const creating = ref(false);
 const editing = ref<AdminClient | null>(null);
@@ -117,8 +121,10 @@ const issuer = ref("");
 const filtered = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
   if (!q) return clients.value;
+  // Same columns the global search matches (id + name), so a search jump
+  // lands on the row it promised.
   return clients.value.filter((c) =>
-    [c.client_id, c.enabled ? "enabled" : "disabled", ...c.redirect_uris]
+    [c.client_id, c.client_name ?? "", c.enabled ? "enabled" : "disabled", ...c.redirect_uris]
       .join(" ")
       .toLowerCase()
       .includes(q),
@@ -490,7 +496,7 @@ async function onTestDrive(c: AdminClient) {
                     class="font-mono text-xs font-semibold"
                     :class="!c.enabled && 'line-through decoration-destructive/40'"
                   >
-                    {{ c.client_id }}
+                    <HighlightText :text="c.client_id" :query="searchQuery" />
                     <span
                       v-if="!c.enabled"
                       class="ml-2 align-middle text-[11px] font-semibold uppercase tracking-[0.06em] text-destructive"
@@ -499,11 +505,11 @@ async function onTestDrive(c: AdminClient) {
                     </span>
                   </td>
                   <td class="text-xs">
-                    <span v-if="c.client_name" class="font-medium">{{ c.client_name }}</span>
+                    <HighlightText v-if="c.client_name" class="font-medium" :text="c.client_name" :query="searchQuery" />
                     <span v-else class="text-muted-foreground">—</span>
                   </td>
                   <td class="text-xs">
-                    <span v-if="c.owner_email" class="break-all">{{ c.owner_email }}</span>
+                    <HighlightText v-if="c.owner_email" class="break-all" :text="c.owner_email" :query="searchQuery" />
                     <span v-else class="text-muted-foreground" title="Created by an administrator">
                       —
                     </span>

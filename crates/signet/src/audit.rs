@@ -746,7 +746,10 @@ struct ListResponse {
     page_size: i64,
 }
 
-const MANAGER_ACTIONS: &[&str] = &[
+/// The actions a manager may see. `pub(crate)` so the global search applies
+/// the same restriction: a manager searching must not surface rows their
+/// audit view would not list.
+pub(crate) const MANAGER_ACTIONS: &[&str] = &[
     "auth.login",
     "auth.login_failed",
     "auth.password_change",

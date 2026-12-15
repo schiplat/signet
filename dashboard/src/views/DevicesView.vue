@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { MonitorSmartphone, RefreshCw, Trash2 } from "@lucide/vue";
+import { MonitorSmartphone, RefreshCw, Search, Trash2 } from "@lucide/vue";
 import { computed, onMounted, ref, watch } from "vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
+import HighlightText from "@/components/ui/HighlightText.vue";
 import TablePagination from "@/components/ui/TablePagination.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import {
@@ -10,6 +11,7 @@ import {
   type AdminDeviceGrant,
 } from "@/lib/api";
 import { confirm } from "@/lib/confirm";
+import { useQuerySeed } from "@/composables/useQuerySeed";
 
 /**
  * Device authorizations across the tenant: the device-flow ceremonies people
@@ -27,7 +29,15 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = ref(50);
 const statusFilter = ref("");
+const searchQuery = ref("");
+// Seeded from `?q=`; the server filters on the same three columns the global
+// search matched, so the jump lands on the rows it promised.
+useQuerySeed(searchQuery, () => {
+  page.value = 1;
+  void reload();
+});
 const busyId = ref<string | null>(null);
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)));
 const rangeLabel = computed(() => {
@@ -44,6 +54,7 @@ async function reload() {
       page: page.value,
       page_size: pageSize.value,
       status: statusFilter.value || undefined,
+      q: searchQuery.value.trim() || undefined,
     });
     items.value = res.items;
     total.value = res.total;
@@ -61,6 +72,14 @@ onMounted(reload);
 
 function onStatusChange() {
   page.value = 1;
+}
+
+function onSearchInput() {
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    page.value = 1;
+    void reload();
+  }, 250);
 }
 
 async function onRevoke(d: AdminDeviceGrant) {
@@ -113,15 +132,27 @@ function formatDate(iso: string) {
       :class="loading ? 'opacity-60' : ''"
     >
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 px-5 py-3">
-        <label class="flex items-center gap-2 text-xs text-muted-foreground">
-          Status
-          <select v-model="statusFilter" class="field-input h-8 w-auto py-1 pl-2 pr-8 text-xs" @change="onStatusChange">
-            <option value="">All</option>
-            <option value="pending">Pending</option>
-            <option value="approved">Approved</option>
-            <option value="denied">Denied</option>
-          </select>
-        </label>
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          <label class="relative block w-full max-w-xs">
+            <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              v-model="searchQuery"
+              type="search"
+              placeholder="Search app, user…"
+              class="field-input h-8 w-full pl-9 text-xs"
+              @input="onSearchInput"
+            />
+          </label>
+          <label class="flex items-center gap-2 text-xs text-muted-foreground">
+            Status
+            <select v-model="statusFilter" class="field-input h-8 w-auto py-1 pl-2 pr-8 text-xs" @change="onStatusChange">
+              <option value="">All</option>
+              <option value="pending">Pending</option>
+              <option value="approved">Approved</option>
+              <option value="denied">Denied</option>
+            </select>
+          </label>
+        </div>
         <UiButton variant="ghost" size="icon" class="h-8 w-8" title="Refresh" @click="reload">
           <RefreshCw class="h-3.5 w-3.5" />
         </UiButton>
@@ -132,10 +163,15 @@ function formatDate(iso: string) {
         class="flex flex-col items-center justify-center py-16 text-muted-foreground"
       >
         <MonitorSmartphone class="mb-3 h-10 w-10 text-muted-foreground/20" />
-        <p class="text-sm">No device sign-ins</p>
-        <p class="type-meta mt-1 text-[11px]">
-          Devices appear here when someone approves a device-flow sign-in at /device.
+        <p v-if="searchQuery.trim()" class="text-sm">
+          No device sign-ins match “{{ searchQuery.trim() }}”
         </p>
+        <template v-else>
+          <p class="text-sm">No device sign-ins</p>
+          <p class="type-meta mt-1 text-[11px]">
+            Devices appear here when someone approves a device-flow sign-in at /device.
+          </p>
+        </template>
       </div>
       <template v-else>
         <div class="overflow-x-auto">
@@ -172,13 +208,13 @@ function formatDate(iso: string) {
                 class="hover:bg-muted/40"
               >
                 <td>
-                  <div class="font-medium">{{ d.client_name }}</div>
+                  <div class="font-medium"><HighlightText :text="d.client_name" :query="searchQuery" /></div>
                   <div class="truncate font-mono text-[11px] text-muted-foreground/70" :title="d.client_id">
-                    {{ d.client_id }}
+                    <HighlightText :text="d.client_id" :query="searchQuery" />
                   </div>
                 </td>
                 <td class="text-xs">
-                  <span v-if="d.user_email">{{ d.user_email }}</span>
+                  <span v-if="d.user_email"><HighlightText :text="d.user_email" :query="searchQuery" /></span>
                   <span v-else class="text-muted-foreground">— awaiting decision</span>
                 </td>
                 <td>
