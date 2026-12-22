@@ -1,3 +1,50 @@
+## [0.6.13] - 2026-12-22
+
+Token revocation reaches the protocol surface, multi-replica deployments get a
+shared rate-limit window and delta directory pulls, and operational alerts
+learn to push themselves to webhooks — no scraper required.
+
+### Added
+
+- **Session-aware token introspection and userinfo** (#47): access/id tokens
+  carry `sid` (the Signet session id); `/oauth/introspect` and
+  `/oauth/userinfo` check session liveness, so a signed-out session's tokens
+  answer `inactive` / 401 immediately instead of living out their TTL.
+- **Back-channel logout through the outbox** (#47, migration 059): RP
+  notifications are durable and retried with backoff (five attempts) instead
+  of best-effort fire-and-forget, and each attempt mints a fresh `jti`.
+- **Shared rate limiting for multi-replica deployments** (migration 060):
+  `SIGNET_RATE_LIMIT_SHARED=1` moves the admission decision into one
+  `rate_limit_buckets` row per client IP, so N replicas enforce one budget.
+  The window fails open (logged) when the database is unreachable; the
+  per-replica memory limiter stays the default.
+- **Incremental directory sync** (opt-in): LDAP sources set
+  `incremental_attribute` (`modifyTimestamp` / `whenChanged`), HTTP JSON
+  sources set `updated_since_param`. The watermark is the last fully
+  successful run's start rewound by 5 minutes; a delta is upsert-only (the
+  absent-upstream pass never reads one), and a refused filtered fetch falls
+  back to a full pull. Run stats record `mode` / `incremental_fallback` /
+  `watermark`.
+- **Pushed health alerts** (migration 061): an evaluator turns sync
+  staleness, open conflicts and outbox backlog into Alertmanager-webhook
+  shaped payloads delivered through the outbox to receivers that opt in
+  (`webhooks.health_alerts`). Hold/re-notify/resolved semantics match the
+  Prometheus rules' `for:` clauses; audit-event subscribers are untouched.
+
+### Changed
+
+- Rate-limit buckets are swept periodically and at a high-water mark (#47);
+  an empty `SIGNET_TRUSTED_PROXIES` warns at startup, and forwarded headers
+  from an untrusted peer warn once per process (#47).
+- A stale proxy-configuration posture is documented in deploy/security (#47).
+
+### Removed
+
+- `.cursor/rules/` — the always-on rules moved to maintainer-wide agent
+  rules; `test-directory` was retired because pure-function unit tests have
+  lived in `src` since the operations-hardening batch. CONTRIBUTING and the
+  docs keep their guidance inline.
+
 ## [0.6.12] - 2026-12-15
 
 The page name moves out of the top bar and into every page's own header trail,
