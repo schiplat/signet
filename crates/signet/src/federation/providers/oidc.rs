@@ -19,6 +19,11 @@ pub struct GenericOidc;
 /// that produced the authorize URL. A short TTL keeps the endpoints consistent
 /// across the legs while still picking up an upstream change within minutes.
 /// Failures are never cached: a transient outage must not pin an error.
+///
+/// Process-local (single-instance topology, `docs/deploy.md` §4.7): each
+/// replica re-fetches once per TTL, which is only extra upstream traffic —
+/// the cache is a latency optimisation, not shared state, so a missed hit
+/// never affects correctness.
 static DISCOVERY_CACHE: OnceLock<Mutex<HashMap<String, (Instant, Value)>>> = OnceLock::new();
 const DISCOVERY_TTL: Duration = Duration::from_secs(300);
 

@@ -97,11 +97,9 @@ async fn finish(
 
     let jar = if let Some(token) = cookie_value(&headers, SESSION_COOKIE) {
         if let Some(session_user) = &session_user {
-            let state2 = state.clone();
-            let uid = session_user.id;
-            tokio::spawn(async move {
-                crate::oidc::fire_backchannel_logout(&state2, uid).await;
-            });
+            // Enqueue before the row is deleted: the outbox row is durable,
+            // and the logout token is signed at delivery time.
+            crate::oidc::fire_backchannel_logout(&state, session_user.id).await;
         }
         destroy_session(&state.pool, &token).await?;
         jar.add(clear_session_cookie(

@@ -74,7 +74,11 @@ Discovery 返回（节选）：
 - 浏览器只拿 `code`，不持有 `client_secret` / 长期 refresh
 - 业务服务端用 secret 调 `/oauth/token`，校验 `id_token` 后签发**本系统会话**
 
-纯 SPA 公共客户端不受支持：token 端点仍要求 `client_secret`。
+**公共客户端（纯 SPA / 原生 App，RFC 8252）**：
+
+- 注册时 `client_type: public`（管理台、自助 My apps 的 `spa` 类型，或 RFC 7591 动态注册带 `token_endpoint_auth_method: none`）；响应不返回 `client_secret`
+- token 端点不再要求 secret，**强制 PKCE S256** 就是凭证；`client_secret` 行用哨兵值占位，且不允许 Rotate
+- 浏览器直接换票并持有 refresh token，风险高于 BFF；仍需长期会话或敏感数据时，优先选 BFF。
 
 ### 2.4 配方：Buz（流水线平台）
 
@@ -418,9 +422,10 @@ curl -u "$CLIENT_ID:$CLIENT_SECRET" -X POST "$ISSUER/oauth/introspect" \
 #  "token_use":"access","exp":...,"iat":...,"iss":"..."}
 ```
 
-`active=false` 覆盖：签名无效、已过期、**用户已禁用或删除**、客户端已禁用。
-这是本地验签 JWT 给不了的语义——密码被改、账号被冻结后，旧 access token 在
-下一次自省时立即失效。未知令牌返回 `{"active":false}` 而非错误（§2.2）。
+`active=false` 覆盖：签名无效、已过期、**用户已禁用或删除**、客户端已禁用、
+令牌签发后密码被改，以及令牌所绑定的 Signet 会话已被吊销（单设备踢下线 / 登出，
+由 `sid` claim 标识）。这是本地验签 JWT 给不了的语义——下一次自省时立即失效。
+未知令牌返回 `{"active":false}` 而非错误（§2.2）。
 
 ### 层次升级（Step-up）
 
@@ -467,14 +472,15 @@ JWT 声明：`iss` / `aud`（= 该客户端）/ `sub`（用户）/ `iat` / `exp`
 `jti` / `events: {"http://schemas.openid.net/event/backchannel-logout": {}}`。
 
 RP 验签（签名与 `iss`）、核对 `aud` 是自己、按 `sub` 清本地会话即可，不需要浏览器
-回跳。投递是 best-effort（失败不重试），RP 应配合短 access token TTL 或自省兜底。
+回跳。投递走持久队列并带退避重试（5 次，每次现签新 `jti` 的 token），RP 仍应配合短
+access token TTL 或自省兜底。
 
 ---
 
 ## 11. 当前未提供（客户端勿依赖）
 
-- 无 `client_secret` 的公共客户端换票  
-- 企业微信 / 钉钉连接器
+- 手机号短信验证 / 绑定
+- RFC 5424 syslog 日志输出
 
 ## 12. 相关接口
 

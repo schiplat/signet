@@ -1109,11 +1109,9 @@ async fn apply_disables(
         if let Err(e) = crate::oidc::revoke_refresh_tokens_for_user(&state.pool, *user_id).await {
             tracing::error!(error = %e, user_id = %user_id, "failed to revoke refresh tokens on directory disable");
         }
-        let state = state.clone();
+        let state_for_enqueue = &state;
         let user_id = *user_id;
-        tokio::spawn(async move {
-            crate::oidc::fire_backchannel_logout(&state, user_id).await;
-        });
+        crate::oidc::fire_backchannel_logout(state_for_enqueue, user_id).await;
     }
 
     let disabled_ids: Vec<Uuid> = disabled.clone();

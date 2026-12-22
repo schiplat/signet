@@ -15,8 +15,6 @@ use crate::error::AppResult;
 use crate::state::AppState;
 use axum::routing::{get, post};
 use axum::Router;
-use serde_json::json;
-use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -131,6 +129,10 @@ pub(crate) struct IntrospectionClaims {
     pub iat: i64,
     pub scope: String,
     pub token_use: Option<String>,
+    /// The Signet session the token was minted under (see `oidc::token`).
+    /// `None` for client-credentials tokens and tokens minted without a
+    /// browser session.
+    pub sid: Option<String>,
 }
 
 pub(crate) fn decode_access_token(
@@ -162,45 +164,49 @@ pub(crate) fn decode_access_token(
         iat: claims.get("iat").and_then(|v| v.as_i64()).unwrap_or(0),
         scope: string("scope").unwrap_or_default(),
         token_use: string("token_use"),
+        sid: string("sid"),
     })
 }
 
 /// Fires OIDC Back-Channel Logout (1.0) to every client that registered a
 /// `backchannel_logout_uri` and holds a grant for this user.
 ///
-/// Fired best-effort by design: the user's Signet session is already gone by
-/// the time this runs, so a failed notification cannot be rolled back — it is
-/// logged, and RPs that need certainty should also reconcile via introspection
-/// or short access-token TTLs. The logout token is a signed JWT with the
-/// `events` member the draft specifies and **no** `sid` (Signet's consents are
-/// user-scoped, so the RP is told to clear the whole subject).
+/// Durable delivery: each target is enqueued into the outbox
+/// ([`crate::outbox::enqueue_backchannel_logout`]) and the worker delivers it
+/// with backoff (five attempts), so a receiver blip or a process restart no
+/// longer loses the notification. Enqueueing is an INSERT on the caller's pool
+/// — a failure is logged and does not fail the revocation the caller already
+/// performed.
+///
+/// The logout token is a signed JWT with the `events` member the spec
+/// specifies. Signet's consents are user-scoped, so the token carries `sub`
+/// and not a `sid` (every RP session of the subject is told to clear).
 pub async fn fire_backchannel_logout(state: &AppState, user_id: Uuid) {
-    fire_backchannel_logout_core(
-        &state.pool,
-        &state.keys.load(),
-        &state.issuer(),
-        state.config.outbound_allow_private,
-        user_id,
-    )
-    .await;
+    let Ok(user) = crate::models::user_by_id(&state.pool, user_id).await else {
+        return;
+    };
+    let targets = backchannel_targets(&state.pool, user_id).await;
+    if targets.is_empty() {
+        return;
+    }
+    if let Err(e) =
+        crate::outbox::enqueue_backchannel_logout(state, &user.sub, None, &targets).await
+    {
+        tracing::error!(error = %e, user_id = %user_id, "failed to enqueue back-channel logout");
+    }
 }
 
-/// Fires the back-channel logout for a subject whose user row is already gone
-/// (account deletion cascades consents, so the targets must be collected
+/// Same as [`fire_backchannel_logout`] for a subject whose user row is already
+/// gone (account deletion cascades consents, so the targets must be collected
 /// BEFORE the delete and handed in).
 pub async fn fire_backchannel_logout_for_targets(
     state: &AppState,
     sub: &str,
     targets: Vec<(String, String)>,
 ) {
-    fire_backchannel_logout_targets(
-        &state.keys.load(),
-        &state.issuer(),
-        state.config.outbound_allow_private,
-        sub,
-        targets,
-    )
-    .await;
+    if let Err(e) = crate::outbox::enqueue_backchannel_logout(state, sub, None, &targets).await {
+        tracing::error!(error = %e, "failed to enqueue back-channel logout for deleted user");
+    }
 }
 
 /// Collects `(client_id, backchannel_logout_uri)` for every client holding a
@@ -221,75 +227,6 @@ pub async fn backchannel_targets(pool: &sqlx::PgPool, user_id: Uuid) -> Vec<(Str
     .fetch_all(pool)
     .await
     .unwrap_or_default()
-}
-
-async fn fire_backchannel_logout_core(
-    pool: &PgPool,
-    keys: &crate::crypto::keys::JwtKeys,
-    issuer: &str,
-    allow_private: bool,
-    user_id: Uuid,
-) {
-    let Ok(user) = crate::models::user_by_id(pool, user_id).await else {
-        return;
-    };
-    let targets = backchannel_targets(pool, user_id).await;
-    if targets.is_empty() {
-        return;
-    }
-    fire_backchannel_logout_targets(keys, issuer, allow_private, &user.sub, targets).await;
-}
-
-async fn fire_backchannel_logout_targets(
-    keys: &crate::crypto::keys::JwtKeys,
-    issuer: &str,
-    allow_private: bool,
-    sub: &str,
-    targets: Vec<(String, String)>,
-) {
-    let now = chrono::Utc::now().timestamp();
-    for (client_id, uri) in targets {
-        let claims = json!({
-            "iss": issuer,
-            "aud": client_id,
-            "sub": sub,
-            "iat": now,
-            "exp": now + 120,
-            "jti": Uuid::new_v4().to_string(),
-            "events": {
-                "http://schemas.openid.net/event/backchannel-logout": {}
-            },
-        });
-        let Ok(token) = keys.encode(&claims) else {
-            tracing::error!(%client_id, "failed to sign back-channel logout token");
-            continue;
-        };
-        let Ok(target) = url::Url::parse(&uri) else {
-            tracing::warn!(%client_id, uri, "backchannel_logout_uri is not a valid URL");
-            continue;
-        };
-        let Ok(client) = crate::outbound::pinned_client(&uri, allow_private)
-            .await
-            .map(|(c, _)| c)
-        else {
-            tracing::warn!(%client_id, uri, "backchannel_logout_uri rejected by outbound policy");
-            continue;
-        };
-        // form-encoded `logout_token=...` per the draft; 200 expected, body ignored.
-        let result = client
-            .post(target)
-            .form(&[("logout_token", token.as_str())])
-            .timeout(std::time::Duration::from_secs(5))
-            .send()
-            .await;
-        match result {
-            Ok(resp) if resp.status().is_success() => {}
-            Ok(resp) => {
-                tracing::warn!(%client_id, status = %resp.status(), "back-channel logout rejected")
-            }
-            Err(e) => tracing::warn!(error = %e, %client_id, "back-channel logout failed"),
-        }
-    }
 }
 
 pub fn router() -> Router<AppState> {

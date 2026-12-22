@@ -193,6 +193,18 @@ pub async fn build_state(cfg: Config) -> anyhow::Result<AppState> {
         // Security-relevant downshift: make it loud in the logs.
         tracing::warn!("outbound private-address blocking is disabled");
     }
+    if cfg.trusted_proxies.is_empty() {
+        // Not fatal: a direct-exposure deployment is legitimate, and an empty
+        // list is the safe default. Say what it means so a proxy deployment
+        // notices it before the rate limiter does — the per-request variant of
+        // this warning fires on the first forwarded request
+        // (`http::extract::warn_if_proxy_headers_ignored`).
+        tracing::warn!(
+            "SIGNET_TRUSTED_PROXIES is empty: X-Forwarded-For / X-Real-IP are ignored and the \
+             peer address is used as the client IP. Behind a reverse proxy, set it to the \
+             proxy's address or CIDR"
+        );
+    }
     let pool = db::connect(&cfg.database_url, cfg.db_max_connections).await?;
     db::migrate(&pool).await?;
 

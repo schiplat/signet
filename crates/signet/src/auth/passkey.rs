@@ -27,6 +27,11 @@ const CHALLENGE_TTL_SECS: u64 = 5 * 60;
 
 /// Transient in-memory challenge state. Single-instance deployment; a restart
 /// invalidates any in-flight ceremonies, which is safe (they are single-use).
+///
+/// Process-local on purpose: `webauthn-rs` keeps ceremony state behind its
+/// `danger-allow-state-serialisation` feature, so there is no fail-closed way
+/// to persist it. A multi-replica deployment needs sticky sessions for the
+/// passkey routes (see `docs/deploy.md` §4.7).
 pub(crate) enum ChallengeState {
     Register {
         state: PasskeyRegistration,

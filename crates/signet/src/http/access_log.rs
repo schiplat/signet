@@ -18,6 +18,10 @@ use crate::http::request_id::RequestId;
 /// sees, carrying method, route, client ip, status and latency. The
 /// `x-request-id` doubles as the span attribute of the same name, joining
 /// traces and logs on one field.
+/// The `http.request` span and access line both report the client IP resolved
+/// through the trusted-proxy rules, so a misconfigured proxy is also announced
+/// here (once per process) instead of silently collapsing every client to the
+/// proxy's address.
 pub async fn track(req: Request, next: Next) -> Response {
     let request_id = req
         .extensions()
@@ -33,6 +37,12 @@ pub async fn track(req: Request, next: Next) -> Response {
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
+
+    // One-time boot-time signal: a reverse proxy is in front of this process
+    // but was never listed in SIGNET_TRUSTED_PROXIES, so every client IP
+    // resolves to the proxy. Warn once per process rather than per request.
+    crate::http::extract::warn_if_proxy_headers_ignored(req.headers(), peer);
+
     let ip = client_ip(req.headers(), peer).unwrap_or_else(|| "-".to_string());
 
     // Share the resolved IP with the handlers: audit events read it from here
