@@ -49,6 +49,42 @@ fn anything_but_the_oidc_endpoints_is_refused() {
     assert!(safe_return_to(Some("/overview")).is_none());
     assert!(safe_return_to(Some("/oauth/authorize/../settings")).is_none());
     assert!(safe_return_to(Some("/login")).is_none());
+    assert!(safe_return_to(Some("/oauth/authorize/")).is_none());
+    assert!(safe_return_to(Some("/oauth/authorizer?client_id=demo-app")).is_none());
+    assert!(safe_return_to(Some("/oauth/authorize/settings")).is_none());
+}
+
+#[test]
+fn percent_encoded_dot_segments_cannot_escape_the_oidc_endpoints() {
+    // WHATWG URL (used by browsers for Location and window.location.href)
+    // folds %2e%2e, .%2e and %2e. — case-insensitively — exactly like `..`.
+    // A literal `..` scan misses every one of these.
+    let refused = [
+        "/oauth/authorize/%2e%2e/settings",
+        "/oauth/authorize/%2e%2e/%2e%2e/settings",
+        "/oauth/authorize/%2E%2E/%2e%2e/settings",
+        "/oauth/authorize/%2e./%2e%2e/settings",
+        "/oauth/authorize/.%2e/%2E./settings",
+        "/oauth/end_session/%2e%2e/%2e%2e/settings",
+        // Double encoding: safe_return_to runs after one query decode, and
+        // login_url encodes the value again before the SPA decodes it once.
+        "/oauth/authorize/%252e%252e/%252e%252e/settings",
+        // Encoded separators must not manufacture new path segments.
+        "/oauth/authorize%2f..%2fsettings",
+        "/oauth/authorize/%2f..%2fsettings",
+        // Backslashes are path separators for special schemes (http/https).
+        "/oauth/authorize\\..\\..\\settings",
+        "/oauth/authorize/%5c..%5csettings",
+        // Control characters are stripped by the WHATWG URL parser.
+        "/oauth/authorize\t/../settings",
+        "/oauth/authorize\n/../settings",
+    ];
+    for v in refused {
+        assert!(
+            safe_return_to(Some(v)).is_none(),
+            "a normalized target outside /oauth/authorize or /oauth/end_session must be refused: {v}"
+        );
+    }
 }
 
 #[test]
