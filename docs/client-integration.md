@@ -102,8 +102,17 @@ initial access token**; see [integrations.md](./integrations.md) §1.
 - The business backend exchanges the code with the secret, validates the
   `id_token`, and issues **its own session**
 
-Pure-SPA public clients are not supported: the token endpoint requires a
-`client_secret`.
+**Public client (pure SPA / native app, RFC 8252)**:
+
+- Register with `client_type: public` (admin console, the self-service `spa`
+  type under My apps, or RFC 7591 dynamic registration with
+  `token_endpoint_auth_method: none`); the response omits `client_secret`
+- The token endpoint does not require a secret: mandatory PKCE S256 is the
+  credential; the `client_secret_hash` column carries a sentinel value and
+  rotation is refused
+- The browser exchanges the code directly and holds the refresh token, which is
+  riskier than BFF; prefer BFF when the app needs long-lived sessions or
+  handles sensitive data.
 
 ### 2.4 Recipe: Buz (CI/CD platform)
 
@@ -520,10 +529,11 @@ curl -u "$CLIENT_ID:$CLIENT_SECRET" -X POST "$ISSUER/oauth/introspect" \
 ```
 
 `active=false` covers: invalid signature, expired, **user disabled or deleted**,
-client disabled. That is the semantics local JWT verification cannot provide — a
-password change or a frozen account invalidates old access tokens on the next
-introspection. An unknown token returns `{"active":false}` rather than an error
-(§2.2).
+client disabled, a password changed after the token was issued, and the Signet
+session the token was minted under having been revoked (per-device kick /
+sign-out, identified by the `sid` claim). That is the semantics local JWT
+verification cannot provide — the next introspection sees it immediately. An
+unknown token returns `{"active":false}` rather than an error (§2.2).
 
 ### Step-up authentication
 
@@ -579,16 +589,17 @@ JWT claims: `iss` / `aud` (= that client) / `sub` (the user) / `iat` / `exp`
 (120 seconds) / `jti` / `events: {"http://schemas.openid.net/event/backchannel-logout": {}}`.
 
 The RP verifies the signature and `iss`, checks that `aud` is itself, and clears
-its local session by `sub`; no browser redirect is needed. Delivery is
-best-effort (no retry), so RPs should pair it with a short access-token TTL or
+its local session by `sub`; no browser redirect is needed. Delivery goes through
+the durable outbox with backoff retries (five attempts, each signed with a fresh
+`jti`), and RPs should still pair it with a short access-token TTL or
 introspection.
 
 ---
 
 ## 11. Not provided today (clients must not depend on it)
 
-- Token exchange for public clients without a `client_secret`
-- WeCom / DingTalk connectors
+- SMS phone verification / binding
+- RFC 5424 syslog log output
 
 ## 12. Related endpoints
 

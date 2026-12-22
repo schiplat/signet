@@ -12,7 +12,24 @@ use axum::Json;
 
 use crate::state::AppState;
 
+/// Below this many buckets the limiter sweeps expired entries every
+/// `SWEEP_INTERVAL`; above it, every admission sweeps first (the high-water
+/// path that stops an attacker cycling source addresses from growing the map
+/// without bound). The old 100_000 threshold let the map grow to six figures
+/// before any cleanup ran at all.
+const SWEEP_HIGH_WATER: usize = 10_000;
+/// Lower-frequency sweep cadence on the normal path: a bucket that has not
+/// been touched for `window` (60s) is dead weight; sweeping every 30s keeps
+/// the live set close to the number of distinct active clients.
+const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+
 /// In-memory sliding-window rate limiter keyed by client IP.
+///
+/// Single-process state: with several replicas each enforces the limit
+/// independently (an attacker spreading requests across N replicas gets N
+/// times the nominal budget). For multi-replica deployments the budget should
+/// be set per-replica, or the ingress must rate-limit. The limiter's job is to
+/// blunt credential stuffing and scraping, not to be an exact global quota.
 pub struct RateLimiter {
     window: Duration,
     /// Requests per window. Atomic because the limit is a runtime setting: an
@@ -20,7 +37,12 @@ pub struct RateLimiter {
     /// honour the new value without a restart. Existing buckets are kept — the
     /// new limit applies to them at the next admission decision.
     limit: AtomicUsize,
-    state: Mutex<HashMap<String, VecDeque<Instant>>>,
+    state: Mutex<LimiterState>,
+}
+
+struct LimiterState {
+    buckets: HashMap<String, VecDeque<Instant>>,
+    last_sweep: Instant,
 }
 
 impl RateLimiter {
@@ -28,7 +50,10 @@ impl RateLimiter {
         Self {
             window: Duration::from_secs(60),
             limit: AtomicUsize::new(per_minute),
-            state: Mutex::new(HashMap::new()),
+            state: Mutex::new(LimiterState {
+                buckets: HashMap::new(),
+                last_sweep: Instant::now(),
+            }),
         }
     }
 
@@ -38,22 +63,24 @@ impl RateLimiter {
 
     fn allow(&self, key: &str) -> bool {
         let now = Instant::now();
-        let mut map = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
-        // Opportunistic cleanup to bound memory under many distinct IPs.
-        if map.len() > 100_000 {
-            map.retain(|_, q| {
-                while q
-                    .front()
-                    .is_some_and(|t| now.duration_since(*t) > self.window)
-                {
+        // Bound memory under many distinct IPs: sweep on a timer, or before
+        // every admission once the map crosses the high-water mark.
+        if state.buckets.len() > SWEEP_HIGH_WATER
+            || now.duration_since(state.last_sweep) >= SWEEP_INTERVAL
+        {
+            let window = self.window;
+            state.buckets.retain(|_, q| {
+                while q.front().is_some_and(|t| now.duration_since(*t) > window) {
                     q.pop_front();
                 }
                 !q.is_empty()
             });
+            state.last_sweep = now;
         }
 
-        let q = map.entry(key.to_string()).or_default();
+        let q = state.buckets.entry(key.to_string()).or_default();
         while q
             .front()
             .is_some_and(|t| now.duration_since(*t) > self.window)

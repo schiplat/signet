@@ -3,6 +3,7 @@ use axum::extract::Extension;
 use axum::http::HeaderMap;
 use ipnet::IpNet;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 /// The resolved client IP of the current request, as a request extension.
@@ -37,8 +38,62 @@ pub fn init_trusted_proxies(proxies: Vec<IpNet>) {
     let _ = TRUSTED_PROXIES.set(proxies);
 }
 
+/// True once the proxy-degradation warning has been emitted for this process.
+static PROXY_WARNING_EMITTED: AtomicBool = AtomicBool::new(false);
+
 fn trusted_proxies() -> &'static [IpNet] {
     TRUSTED_PROXIES.get_or_init(Vec::new)
+}
+
+/// Whether any `X-Forwarded-For` / `X-Real-IP` header is present on a request.
+///
+/// Used only by [`warn_if_proxy_headers_ignored`]; a forwarding hop appends
+/// `X-Forwarded-For` on every request, which is the signal that a reverse proxy
+/// sits in front of this process.
+fn has_forwarding_header(headers: &HeaderMap) -> bool {
+    headers.contains_key("x-forwarded-for") || headers.contains_key("x-real-ip")
+}
+
+/// Emits a one-time warning when a request carries a forwarding header but the
+/// direct peer is not in `SIGNET_TRUSTED_PROXIES`.
+///
+/// Behind a reverse proxy, every request arrives with `X-Forwarded-For` — and
+/// without the proxy listed in `SIGNET_TRUSTED_PROXIES`, every `client_ip`
+/// answer is the proxy's own address. That quietly collapses per-client IP
+/// allowlists and the per-IP rate limit into one shared bucket, and writes the
+/// proxy address into every audit row. It is a misconfiguration with no
+/// visible error, so callers that already hold the headers and the peer use
+/// this as the signal. Once per process is enough: one line in the log, never
+/// a flood.
+pub fn warn_if_proxy_headers_ignored(headers: &HeaderMap, peer: Option<SocketAddr>) {
+    warn_if_proxy_headers_ignored_with(headers, peer, trusted_proxies(), &PROXY_WARNING_EMITTED);
+}
+
+/// [`warn_if_proxy_headers_ignored`] against explicit inputs, for tests that
+/// cannot mutate the process-wide list.
+fn warn_if_proxy_headers_ignored_with(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    trusted: &[IpNet],
+    emitted: &AtomicBool,
+) {
+    if !has_forwarding_header(headers) {
+        return;
+    }
+    let peer_ip = peer.map(|p| p.ip());
+    if let Some(ip) = peer_ip {
+        if trusted.iter().any(|net| net.contains(&ip)) {
+            return;
+        }
+    }
+    if !emitted.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            peer = ?peer_ip,
+            "forwarding headers arrived from an untrusted peer; client IPs fall back to the \
+             peer address (audit IPs, IP allowlists and rate limits see the proxy, not the \
+             client). Add the proxy to SIGNET_TRUSTED_PROXIES"
+        );
+    }
 }
 
 /// Best-effort client IP, in strict order of trust:
@@ -133,4 +188,55 @@ pub fn user_agent(headers: &HeaderMap) -> Option<String> {
         .get(axum::http::header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    fn peer(ip: &str) -> Option<SocketAddr> {
+        Some(SocketAddr::new(ip.parse::<IpAddr>().unwrap(), 44444))
+    }
+
+    fn trusted(entries: &[&str]) -> Vec<IpNet> {
+        entries
+            .iter()
+            .map(|e| {
+                IpNet::from_str(e).unwrap_or_else(|_| IpNet::from(e.parse::<IpAddr>().unwrap()))
+            })
+            .collect()
+    }
+
+    fn xff(value: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", value.parse().unwrap());
+        h
+    }
+
+    #[test]
+    fn forwarding_header_from_an_untrusted_peer_tripped_the_warning() {
+        let emitted = AtomicBool::new(false);
+        warn_if_proxy_headers_ignored_with(&xff("203.0.113.7"), peer("10.0.0.9"), &[], &emitted);
+        assert!(emitted.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_trusted_peer_never_warns() {
+        let emitted = AtomicBool::new(false);
+        warn_if_proxy_headers_ignored_with(
+            &xff("203.0.113.7"),
+            peer("10.0.0.9"),
+            &trusted(&["10.0.0.9"]),
+            &emitted,
+        );
+        assert!(!emitted.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_request_without_forwarding_headers_never_warns() {
+        let emitted = AtomicBool::new(false);
+        warn_if_proxy_headers_ignored_with(&HeaderMap::new(), peer("10.0.0.9"), &[], &emitted);
+        assert!(!emitted.load(Ordering::Relaxed));
+    }
 }

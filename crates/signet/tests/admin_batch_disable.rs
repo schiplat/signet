@@ -356,6 +356,24 @@ async fn a_batch_disable_notifies_the_relying_party_of_what_it_revoked() {
             assert_eq!(status, StatusCode::OK, "body: {body}");
             assert_eq!(body, r#"{"disabled":2}"#);
 
+            // The notification is durable in the outbox; deliver this test's
+            // own row instead of a shared batch pass, so concurrent tests'
+            // email/webhook backlog cannot push it past the 200-row limit.
+            let row_id: Uuid = sqlx::query_scalar(
+                "SELECT id FROM outbox WHERE kind = 'backchannel' \
+                 AND payload->>'client_id' = $1",
+            )
+            .bind(&client_id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("the notification is queued");
+            assert!(
+                signet::outbox::deliver_row_by_id(&state, row_id)
+                    .await
+                    .expect("deliver the notification"),
+                "the queued row is claimed and delivered"
+            );
+
             let tokens = received.lock().expect("the stub lock").clone();
             assert_eq!(
                 tokens.len(),

@@ -232,12 +232,16 @@ else — sessions, SCIM, audit, sync mutual exclusion, and the outbox (its
 worker claims rows with `FOR UPDATE SKIP LOCKED`, so replicas split the queue
 rather than double-deliver) — lives in the database and is replica-safe.
 
+The federated-OIDC discovery cache is also process-local (see below); unlike
+the three above, a miss there is only an extra upstream fetch and never changes
+a protocol decision.
+
 Runtime settings and the signing-key ring both re-read every 30 seconds, so that
 interval bounds cross-replica propagation (`signet keys rotate` also hot-loads
 per replica, no restart). Before scaling horizontally, design a shared store for
 challenges and rate limits — do not just attach a load balancer.
 
-The two in-process caches are deliberate trade-offs, not oversights:
+The three in-process caches are deliberate trade-offs, not oversights:
 
 - **Passkey ceremony state** stays in memory. Upstream `webauthn-rs` puts
   serialisation of that state behind the `danger-allow-state-serialisation`
@@ -246,7 +250,33 @@ The two in-process caches are deliberate trade-offs, not oversights:
   passkey sign-in needs sticky sessions or an upstream-supported state export.
 - **Rate-limit buckets** stay in memory. Shared storage (DB counters, Redis) is
   possible but adds a dependency or per-request write amplification, with no
-  benefit for a single instance.
+  benefit for a single instance. Each replica counts independently: N replicas
+  grant an attacker N times the budget, so scale the budget per replica or
+  rate-limit at the ingress.
+- **The federated OIDC discovery cache** (5-minute TTL) stays in memory. It is
+  a latency optimisation, not correctness state: a cache miss only costs that
+  replica one extra upstream request and never affects any protocol check.
+
+### Reverse proxy and client IP
+
+`X-Forwarded-For` / `X-Real-IP` are honoured only when the direct peer is in
+`SIGNET_TRUSTED_PROXIES`; when the list is empty (the default) forwarding
+headers are ignored and the peer address is used. That safe default also means a
+**reverse-proxy deployment must configure the list explicitly** — otherwise
+every client IP collapses to the proxy address and audit rows, IP allowlists
+and per-IP rate limits all see one shared "client".
+
+So the omission is visible in the logs instead of silent:
+
+- At startup, an empty `SIGNET_TRUSTED_PROXIES` logs one `warn` saying the peer
+  address is in use and how to configure a proxy deployment;
+- At runtime, a request that carries `X-Forwarded-For` / `X-Real-IP` from a
+  peer that is not in the list logs **one** `warn` per process (with the peer
+  address), never one per request.
+
+`SIGNET_TRUSTED_PROXIES` takes comma-separated IPs or CIDRs (for example
+`10.0.0.0/8,172.17.0.5`), is parsed once at process start, and malformed input
+fails startup.
 
 
 ## 4.8 Alerting (Alertmanager)

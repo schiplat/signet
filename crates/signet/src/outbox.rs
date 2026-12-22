@@ -1,4 +1,5 @@
-//! Durable outbound delivery: webhooks and email, with backoff.
+//! Durable outbound delivery: webhooks, email and OIDC back-channel logout,
+//! with backoff.
 //!
 //! Both sides of this module used to be best-effort in the worst way. Webhook
 //! dispatch was a spawned task with a single attempt — a restart lost in-flight
@@ -96,6 +97,42 @@ pub async fn enqueue_email(
     Ok(())
 }
 
+/// One OIDC Back-Channel Logout notification per relying party, enqueued
+/// durably.
+///
+/// The row stores the subject and the already-resolved target (client id and
+/// its `backchannel_logout_uri`) rather than a signed logout token: the
+/// token's `exp` is short (120 s), so a retry minutes later needs a fresh
+/// signature, and the worker mints one per attempt. The `sid` rides along so
+/// the logout token can name the RP session that was ended.
+pub async fn enqueue_backchannel_logout(
+    state: &AppState,
+    sub: &str,
+    sid: Option<Uuid>,
+    targets: &[(String, String)],
+) -> Result<()> {
+    for (client_id, uri) in targets {
+        let payload = serde_json::json!({
+            "sub": sub,
+            "client_id": client_id,
+            "uri": uri,
+            "sid": sid.map(|s| s.to_string()),
+        });
+        sqlx::query(
+            r#"
+            INSERT INTO outbox (id, kind, payload)
+            VALUES ($1, 'backchannel', $2)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(&payload)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| anyhow!("enqueue back-channel logout: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Starts the delivery worker. Called once from `build_app`.
 pub fn spawn(state: AppState) {
     tokio::spawn(async move {
@@ -110,11 +147,9 @@ pub fn spawn(state: AppState) {
     });
 }
 
-/// Delivers every row whose backoff has elapsed. Bounded per pass by the
-/// due-index select; a large backlog drains over ticks.
-///
-/// One struct instead of a ten-tuple: `sqlx::FromRow` keeps the SELECT honest
-/// about column names, and the match below reads like the domain.
+/// One row claimed for delivery. A struct instead of a ten-tuple:
+/// `sqlx::FromRow` keeps the SELECT honest about column names, and the match
+/// below reads like the domain.
 #[derive(sqlx::FromRow)]
 struct OutboxRow {
     id: Uuid,
@@ -129,7 +164,12 @@ struct OutboxRow {
     attempts: i32,
 }
 
-async fn drain_due(state: &AppState) -> Result<()> {
+/// Delivers every row whose backoff has elapsed. Bounded per pass by the
+/// due-index select; a large backlog drains over ticks.
+///
+/// Public so DB-backed tests can drive one pass without waiting for the poll
+/// interval (the worker loop is the only production caller).
+pub async fn drain_due(state: &AppState) -> Result<()> {
     // Queue depth for the alerting gauge, read at the top of every pass.
     // Computed before the claim so a wedged worker (one that stops draining)
     // leaves the number high instead of hiding behind its own successful
@@ -142,14 +182,42 @@ async fn drain_due(state: &AppState) -> Result<()> {
     .unwrap_or(0);
     crate::metrics::set_outbox_pending(pending);
 
-    // Claim, then deliver. The claim is one atomic UPDATE whose row selector
-    // takes `FOR UPDATE SKIP LOCKED`, so two replicas polling together each
-    // get disjoint rows - the plain SELECT this used to be would let both
-    // workers take the same batch and deliver every webhook and email twice.
-    // The claim itself counts the attempt and pushes `next_attempt_at` two
-    // minutes out: a worker that dies mid-delivery leaves the row to be
-    // retried, and a row poisoned enough to crash the worker every pass still
-    // runs out of attempts and drops like any other failure.
+    let rows = claim_due(state).await?;
+    for row in rows {
+        deliver_row(state, row).await?;
+    }
+    Ok(())
+}
+
+/// Delivers just the outbox row with `id`, regardless of how much unrelated
+/// traffic is queued ahead of it.
+///
+/// Tests use this to drive their own notification deterministically: the
+/// production pass is bounded at 200 rows and shared across every test in the
+/// binary, so a concurrent test's email or webhook backlog can (and does)
+/// push a fresh row out of one batch. The production worker never calls this.
+/// Returns `Ok(false)` when the row is gone (already delivered, dropped, or
+/// claimed by another pass).
+pub async fn deliver_row_by_id(state: &AppState, id: Uuid) -> Result<bool> {
+    let Some(row) = claim_row(state, id).await? else {
+        return Ok(false);
+    };
+    deliver_row(state, row).await?;
+    Ok(true)
+}
+
+/// Claims every due row (one atomic `UPDATE ... FOR UPDATE SKIP LOCKED`) and
+/// counts the attempts.
+///
+/// The claim is one atomic UPDATE whose row selector takes `FOR UPDATE SKIP
+/// LOCKED`, so two replicas polling together each get disjoint rows - the
+/// plain SELECT this used to be would let both workers take the same batch and
+/// deliver every webhook and email twice. The claim itself counts the attempt
+/// and pushes `next_attempt_at` two minutes out: a worker that dies
+/// mid-delivery leaves the row to be retried, and a row poisoned enough to
+/// crash the worker every pass still runs out of attempts and drops like any
+/// other failure.
+async fn claim_due(state: &AppState) -> Result<Vec<OutboxRow>> {
     let rows: Vec<OutboxRow> = sqlx::query_as(
         r#"
             WITH due AS (
@@ -170,64 +238,92 @@ async fn drain_due(state: &AppState) -> Result<()> {
     )
     .fetch_all(&state.pool)
     .await?;
+    Ok(rows)
+}
 
-    for row in rows {
-        let result = match row.kind.as_str() {
-            "webhook" => match (row.webhook_id, row.event_id, row.payload) {
-                (Some(webhook_id), Some(event_id), Some(payload)) => {
-                    deliver_webhook(state, webhook_id, event_id, row.attempts, &payload).await
-                }
-                _ => Err(anyhow!("outbox row {} is missing webhook fields", row.id)),
-            },
-            "email" => match (&row.email_to, &row.email_subject, &row.email_body_enc) {
-                (Some(to), Some(subject), Some(sealed)) => {
-                    let body = state
-                        .encryptor
-                        .decrypt(sealed)
-                        .ok_or_else(|| anyhow!("outbox row {} body cannot be decrypted", row.id))?;
-                    crate::email::send(
-                        state,
-                        to,
-                        subject,
-                        &body,
-                        row.email_log_body.unwrap_or(false),
-                    )
-                    .await
-                }
-                _ => Err(anyhow!("outbox row {} is missing email fields", row.id)),
-            },
-            other => Err(anyhow!("outbox row {} has unknown kind {other}", row.id)),
-        };
+/// Claims one specific row with the same bookkeeping as [`claim_due`].
+async fn claim_row(state: &AppState, id: Uuid) -> Result<Option<OutboxRow>> {
+    let row: Option<OutboxRow> = sqlx::query_as(
+        r#"
+            UPDATE outbox o
+            SET attempts = o.attempts + 1, next_attempt_at = NOW() + INTERVAL '2 minutes'
+            WHERE o.id = $1 AND o.attempts < 5 AND o.next_attempt_at <= NOW()
+            RETURNING o.id, o.kind, o.webhook_id, o.event_id, o.payload,
+                      o.email_to, o.email_subject, o.email_body_enc,
+                      o.email_log_body, o.attempts
+            "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(row)
+}
 
-        match result {
-            Ok(()) => {
+/// Delivers one claimed row and settles it: deleted on success, rescheduled
+/// with backoff on failure, dropped after the final attempt.
+async fn deliver_row(state: &AppState, row: OutboxRow) -> Result<()> {
+    let result = match row.kind.as_str() {
+        "webhook" => match (row.webhook_id, row.event_id, row.payload) {
+            (Some(webhook_id), Some(event_id), Some(payload)) => {
+                deliver_webhook(state, webhook_id, event_id, row.attempts, &payload).await
+            }
+            _ => Err(anyhow!("outbox row {} is missing webhook fields", row.id)),
+        },
+        "email" => match (&row.email_to, &row.email_subject, &row.email_body_enc) {
+            (Some(to), Some(subject), Some(sealed)) => {
+                let body = state
+                    .encryptor
+                    .decrypt(sealed)
+                    .ok_or_else(|| anyhow!("outbox row {} body cannot be decrypted", row.id))?;
+                crate::email::send(
+                    state,
+                    to,
+                    subject,
+                    &body,
+                    row.email_log_body.unwrap_or(false),
+                )
+                .await
+            }
+            _ => Err(anyhow!("outbox row {} is missing email fields", row.id)),
+        },
+        "backchannel" => match &row.payload {
+            Some(payload) => deliver_backchannel_logout(state, payload).await,
+            None => Err(anyhow!(
+                "outbox row {} is missing backchannel payload",
+                row.id
+            )),
+        },
+        other => Err(anyhow!("outbox row {} has unknown kind {other}", row.id)),
+    };
+
+    match result {
+        Ok(()) => {
+            sqlx::query("DELETE FROM outbox WHERE id = $1")
+                .bind(row.id)
+                .execute(&state.pool)
+                .await?;
+        }
+        Err(e) => {
+            // `attempts` was already counted at claim time, so this is the
+            // attempt number that just failed: schedule the retry after the
+            // matching backoff, or drop when the last one failed.
+            if let Some(backoff) = BACKOFF.get((row.attempts - 1) as usize) {
+                sqlx::query(
+                    "UPDATE outbox SET next_attempt_at = NOW() + $2::interval, \
+                     last_error = $3 WHERE id = $1",
+                )
+                .bind(row.id)
+                .bind(backoff.as_secs().to_string() + " seconds")
+                .bind(e.to_string())
+                .execute(&state.pool)
+                .await?;
+            } else {
+                tracing::warn!(error = %e, row = %row.id, attempts = row.attempts, "outbox row dropped after final attempt");
+                crate::metrics::inc_outbox_dropped();
                 sqlx::query("DELETE FROM outbox WHERE id = $1")
                     .bind(row.id)
                     .execute(&state.pool)
                     .await?;
-            }
-            Err(e) => {
-                // `attempts` was already counted at claim time, so this is the
-                // attempt number that just failed: schedule the retry after the
-                // matching backoff, or drop when the last one failed.
-                if let Some(backoff) = BACKOFF.get((row.attempts - 1) as usize) {
-                    sqlx::query(
-                        "UPDATE outbox SET next_attempt_at = NOW() + $2::interval, \
-                         last_error = $3 WHERE id = $1",
-                    )
-                    .bind(row.id)
-                    .bind(backoff.as_secs().to_string() + " seconds")
-                    .bind(e.to_string())
-                    .execute(&state.pool)
-                    .await?;
-                } else {
-                    tracing::warn!(error = %e, row = %row.id, attempts = row.attempts, "outbox row dropped after final attempt");
-                    crate::metrics::inc_outbox_dropped();
-                    sqlx::query("DELETE FROM outbox WHERE id = $1")
-                        .bind(row.id)
-                        .execute(&state.pool)
-                        .await?;
-                }
             }
         }
     }
@@ -260,4 +356,71 @@ async fn deliver_webhook(
         kind,
     };
     crate::webhooks::attempt_delivery(state, &wh, event_id, attempt, payload).await
+}
+
+/// Delivers one OIDC Back-Channel Logout notification.
+///
+/// Each attempt mints a fresh logout token (the previous attempt's token may
+/// have expired while the row waited in backoff): `iss`/`aud`/`sub`/`iat`/
+/// `exp`/`jti`/`events` per the spec, plus `sid` when the enqueue carried one.
+/// `sub` is the OIDC subject. A non-2xx answer is an error so the outbox
+/// retries it; the token is short-lived and single-use (`jti`), so an RP that
+/// rejects a retry has not seen the first one.
+async fn deliver_backchannel_logout(state: &AppState, payload: &Value) -> Result<()> {
+    let sub = payload
+        .get("sub")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("backchannel payload has no sub"))?;
+    let client_id = payload
+        .get("client_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("backchannel payload has no client_id"))?;
+    let uri = payload
+        .get("uri")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("backchannel payload has no uri"))?;
+    let sid = payload
+        .get("sid")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let now = chrono::Utc::now().timestamp();
+    let mut claims = serde_json::json!({
+        "iss": state.issuer(),
+        "aud": client_id,
+        "sub": sub,
+        "iat": now,
+        "exp": now + 120,
+        "jti": Uuid::new_v4().to_string(),
+        "events": {
+            "http://schemas.openid.net/event/backchannel-logout": {}
+        },
+    });
+    if let Some(sid) = &sid {
+        claims["sid"] = serde_json::json!(sid);
+    }
+    let token = state
+        .keys
+        .load()
+        .encode(&claims)
+        .map_err(|e| anyhow!("sign back-channel logout token: {e}"))?;
+    let target = url::Url::parse(uri).map_err(|e| anyhow!("backchannel_logout_uri: {e}"))?;
+    let (client, pinned) =
+        crate::outbound::pinned_client(uri, state.config.outbound_allow_private).await?;
+    // form-encoded `logout_token=...` per the spec; 200 expected, body ignored.
+    let resp = client
+        .post(pinned)
+        .form(&[("logout_token", token.as_str())])
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| anyhow!("back-channel logout request to {target}: {e}"))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "back-channel logout to {target} rejected with status {}",
+            resp.status()
+        ))
+    }
 }

@@ -28,6 +28,11 @@ pub struct TokenForm {
     pub refresh_token: Option<String>,
     /// Device Authorization Grant (RFC 8628): the device's polling handle.
     pub device_code: Option<String>,
+    /// Not a form field: the browser's `signet_session` cookie, filled in by
+    /// the handler from the request headers so `issue_from_code` can stamp
+    /// the Signet session id into the minted tokens as `sid`.
+    #[serde(skip)]
+    pub cookie_header: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -48,6 +53,11 @@ struct IdTokenClaims {
     /// OIDC Core §5.4: separate standard claim, not nested in `email`.
     #[serde(skip_serializing_if = "Option::is_none")]
     email_verified: Option<bool>,
+    /// OIDC Back-Channel Logout §2.4 / §3.1.3.1: the RP session id (the Signet
+    /// session the authorization was granted under). Lets a logout token name
+    /// one RP session instead of every session of the subject.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sid: Option<String>,
     /// When the user authenticated (the session's creation), carried from the
     /// auth code for RPs implementing max_age/step-up on their side.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,6 +85,13 @@ struct AccessTokenClaims {
     /// client-credentials tokens, whose `sub` is the client itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     email_verified: Option<bool>,
+    /// The Signet session this access token was minted under (absent for
+    /// client-credentials tokens and tokens minted without a browser session).
+    /// `/oauth/introspect` and `/userinfo` treat the token as inactive once
+    /// that session row is gone — that is how a per-device revocation reaches
+    /// an access token before its TTL lapses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sid: Option<String>,
     #[serde(flatten)]
     extra: Option<serde_json::Map<String, serde_json::Value>>,
 }
@@ -85,6 +102,11 @@ pub async fn token(
     headers: HeaderMap,
     Form(form): Form<TokenForm>,
 ) -> AppResult<axum::response::Response> {
+    let mut form = form;
+    form.cookie_header = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     let (client_id, client_secret) = resolve_client_credentials(&headers, &form)?;
     let client = load_client(&state, &client_id).await?;
     // A public client (RFC 8252: SPA, native app) authenticates as "none" -
@@ -274,6 +296,11 @@ async fn issue_from_code(
     }
 
     let user = active_user_for_grant(state, row.user_id).await?;
+    // Stamp the RP session (`sid`) into the tokens: it is the session id the
+    // consent was granted under, and it is what lets a later per-device
+    // revocation (admin kick) or a back-channel logout name the exact RP
+    // session instead of the whole subject.
+    let sid = session_id_for_cookie(state, &form.cookie_header).await;
     // A code exchange starts a fresh family; rotation keeps the parent's.
     build_token_response(
         &state.pool,
@@ -284,8 +311,31 @@ async fn issue_from_code(
         row.nonce,
         None,
         row.auth_time.map(|t| t.timestamp()),
+        sid,
     )
     .await
+}
+
+/// Resolves the `sid` claim from a raw `Cookie` header value: the id of the
+/// Signet session the browser that authorized this flow is holding, if any.
+///
+/// A token minted without a cookie (device flow, tests) simply carries no
+/// `sid`, and the checks keyed on `sid` degrade to "nothing to reconcile"
+/// instead of false-revoking anything.
+pub(crate) async fn session_id_for_cookie(
+    state: &AppState,
+    cookie_header: &Option<String>,
+) -> Option<Uuid> {
+    let raw = cookie_header.as_deref()?;
+    let token = raw
+        .split(';')
+        .filter_map(|part| part.trim().split_once('='))
+        .find(|(name, _)| name.trim() == crate::auth::session::SESSION_COOKIE)
+        .map(|(_, value)| value.trim().to_string())?;
+    crate::auth::session::session_id_for_token(&state.pool, &token)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// The client-credentials grant (RFC 6749 §4.4): machine-to-machine tokens
@@ -479,6 +529,7 @@ async fn issue_from_refresh(
         None,
         row.family_id,
         None,
+        None,
     )
     .await?;
     tx.commit().await?;
@@ -592,6 +643,7 @@ pub(crate) async fn build_token_response<'c, E>(
     nonce: Option<String>,
     family: Option<Uuid>,
     auth_time: Option<i64>,
+    sid: Option<Uuid>,
 ) -> AppResult<axum::response::Response>
 where
     E: sqlx::PgExecutor<'c>,
@@ -599,6 +651,7 @@ where
     let now = Utc::now();
     let access_exp = now + Duration::seconds(state.rt().access_token_ttl_secs);
     let id_exp = now + Duration::seconds(state.rt().id_token_ttl_secs);
+    let sid = sid.map(|id| id.to_string());
 
     let mut access_claims = serde_json::to_value(AccessTokenClaims {
         iss: state.issuer(),
@@ -609,6 +662,7 @@ where
         scope: scope.to_string(),
         token_use: "access".into(),
         email_verified: Some(user.email_verified),
+        sid: sid.clone(),
         extra: None,
     })
     .expect("access claims serialize")
@@ -634,6 +688,7 @@ where
         nonce,
         email: crate::oidc::scope_contains(scope, "email").then(|| user.email.clone()),
         email_verified: crate::oidc::scope_contains(scope, "email").then_some(user.email_verified),
+        sid,
         auth_time: None,
         name: crate::oidc::scope_contains(scope, "profile").then(|| user.display_name.clone()),
         // Only the account's username — never a fallback to the email: the

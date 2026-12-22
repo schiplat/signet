@@ -349,7 +349,7 @@ manager 仅见允许的 action 白名单；`user.delete` / `client.delete` / `mf
 - `GET/POST /oauth/end_session`：统一登出。GET 必须携带 `id_token_hint`（验签、`sub` 与会话一致）；POST 不需要（Lax cookie 不随跨站表单发送）。`post_logout_redirect_uri` 须在该客户端的白名单内才回跳，`client_id` 与 hint 的 `aud` 同时出现时须一致。
 - `POST /oauth/revoke`：RFC 7009 吊销端点。表单字段 `token`、可选 `token_type_hint`；客户端须以 Basic 或 `client_id`+`client_secret` 认证。仅吊销 refresh token（access token 为无状态 JWT，无法服务端吊销）。无论 token 是否存在均返回 200。
 - `POST /oauth/register`：RFC 7591 动态客户端注册。需 `Authorization: Bearer <token>` 或表单 `initial_access_token`（单次使用，由管理员签发）。返回 `client_id`/`client_secret`。
-- `POST /oauth/introspect`：RFC 7662 令牌自省。客户端以 Basic 或 `client_id`+`client_secret` 认证；body `{ token }`。返回 `{ active: bool, ... }`：`active=false` 覆盖签名无效、已过期、**用户已禁用/删除**、客户端已禁用——这是本地验签 JWT 给不了的能力。未知 token 不报错（§2.2）。
+- `POST /oauth/introspect`：RFC 7662 令牌自省。客户端以 Basic 或 `client_id`+`client_secret` 认证；body `{ token }`。返回 `{ active: bool, ... }`：`active=false` 覆盖签名无效、已过期、**用户已禁用/删除**、客户端已禁用、令牌签发后密码被改、以及令牌所绑定的 Signet 会话已被吊销（`sid`：单设备踢下线或登出）——这是本地验签 JWT 给不了的能力（userinfo 在同一组条件下答 401）。未知 token 不报错（§2.2）。
 - `POST /oauth/token` 的 `grant_type=client_credentials`：机器对机器（M2M）令牌。客户端须在注册时被授予该 grant；无刷新令牌、无用户 claim，`sub` = `client_id`，scope 收敛到客户端登记列表（body `scope` 只能子集）。完整示例见 `docs/integrations.md` §4。
 - `POST /oauth/device/code` + `urn:ietf:params:oauth:grant-type:device_code` grant（RFC 8628）：设备铸造 `device_code` + 人类可读的 `user_code`（`XXXX-XXXX`，去混淆字母表）；人侧在 `/device` 页确认（需登录，显式 Approve/Deny）；设备轮询 token 端点，应答 `authorization_pending` / `slow_down`（过早轮询每次 +5s，上限 60s）/ `expired_token`（15 分钟）/ `access_denied`，随后获得令牌集。码存于 `device_codes`，由保留任务清扫。要求客户端携带 device grant：管理员在
   Applications 页把 `urn:ietf:params:oauth:grant-type:device_code` 加进该客户端
@@ -367,7 +367,7 @@ manager 仅见允许的 action 白名单；`user.delete` / `client.delete` / `mf
 
 **每客户端额外 claim**（`client_apps.extra_claims`，Dashboard → Clients 编辑）：JSON 对象，值可为字面量（字符串/数字/布尔）或占位符 `$sub` / `$email` / `$username` / `$display_name` / `$phone`；合并进该客户端的 `id_token`、`access_token` 与 `/oauth/userinfo` 响应。占位符无法解析时**中止签发**（不发出缺 claim 的令牌）；M2M（无用户）令牌只保留字面量。
 
-**Back-Channel Logout**（`client_apps.backchannel_logout_uri`）：用户会话被终结（登出 / `end_session` / 管理员强制下线 / 改密或换邮箱）时，向持有该用户授权的每个登记客户端 POST 表单 `logout_token=<签名 JWT>`（含 `events` 成员与 `sub`，`exp` 120 秒）。best-effort：失败只记日志，RP 可另经自省或短 access token TTL 兜底。
+**Back-Channel Logout**（`client_apps.backchannel_logout_uri`）：用户会话被终结（登出 / `end_session` / 管理员强制下线 / 改密或换邮箱）时，向持有该用户授权的每个登记客户端 POST 表单 `logout_token=<签名 JWT>`（含 `events` 成员与 `sub`，`exp` 120 秒）。投递走持久队列（outbox）并带退避重试：每次重试现签一个带新 `jti` 的 logout token，5 次仍失败才丢弃并记 `last_error`；RP 仍可另经自省或短 access token TTL 兜底。
 
 > **scope 裁剪**：`id_token` 与 `/oauth/userinfo` 均按已授权 scope 下发 claim——`email` 需 `email` scope、`name` 需 `profile` scope、`phone_number` 需 `phone` scope、`groups` 需 `groups` scope，`sub` 恒有。
 

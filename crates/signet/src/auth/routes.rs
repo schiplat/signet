@@ -382,15 +382,13 @@ async fn logout(
     jar: CookieJar,
 ) -> AppResult<impl IntoResponse> {
     if let Some(token) = cookie_value(&headers, SESSION_COOKIE) {
-        // Notify RPs before the row is gone: they key off the subject.
+        // Notify RPs before the row is gone: they key off the subject. The
+        // outbox insert is durable, so awaiting it before the delete means a
+        // crash cannot leave the notification unsaved.
         if let Some(user) =
             crate::auth::session::user_from_session_token(&state.pool, &token).await?
         {
-            let state2 = state.clone();
-            let uid = user.id;
-            tokio::spawn(async move {
-                crate::oidc::fire_backchannel_logout(&state2, uid).await;
-            });
+            crate::oidc::fire_backchannel_logout(&state, user.id).await;
         }
         destroy_session(&state.pool, &token).await?;
     }

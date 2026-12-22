@@ -120,6 +120,9 @@ application layer** rather than stored in plaintext:
   the list, and the value taken is the **first untrusted hop from the right** —
   the leftmost entry is client-controlled. Without the setting the peer address
   is used, so a forged header cannot affect IP allowlists, rate limits or audit.
+  The omission is made visible: startup logs one `warn` when the list is empty,
+  and the first forwarding header from an untrusted peer logs one `warn` per
+  process (see deploy.md §4.7).
 
 ### 2.5 Password reset
 - `POST /api/v1/password-reset/request` mints a 30-minute, single-use reset
@@ -286,9 +289,11 @@ application layer** rather than stored in plaintext:
   owns that credential (`scim_managed`), so it is neither owner-set nor
   temporary — no change is forced.
 - **Introspection and userinfo are revocation-aware**: `active` flips to
-  false (and userinfo answers 401) when the issuing client is disabled, or
-  when the owning user's password was changed after the token was issued —
-  an RP that verifies locally now sees what an RP that introspects sees.
+  false (and userinfo answers 401) when the issuing client is disabled, when
+  the owning user's password was changed after the token was issued, or when
+  the Signet session the token was minted under was revoked (the `sid` claim
+  names that session) — an RP that verifies locally now sees what an RP that
+  introspects sees.
 - **TOTP verification carries an account-level budget**: wrong codes
   accumulate across challenges; ten lock TOTP verification for 15 minutes
   (a successful verification resets it). Re-login no longer buys a fresh
@@ -496,7 +501,7 @@ refresh tokens are SHA-256 hashed.
 | `SIGNET_ENCRYPTION_KEY_PATH` | `./data/encryption.key` | AES-256-GCM key, generated on first start |
 | `SIGNET_SESSION_COOKIE_DOMAIN` | *(unset = host-only)* | The **default** for the session cookie's `Domain` attribute; Settings → Server identity overrides it (audited). Set to the deployment's parent domain (e.g. `corp.example`) to enable **forward-auth**: the browser carries the session cookie to protected sibling hosts. Trade-off: any compromised subdomain can read the session cookie — enable only when you control every subdomain |
 | `SIGNET_COOKIE_SECURE` | `false` | Automatic when the issuer is https; set explicitly only to force |
-| `SIGNET_TRUSTED_PROXIES` | — | Trusted reverse-proxy IP/CIDR list; unset ignores forwarding headers and uses the peer address |
+| `SIGNET_TRUSTED_PROXIES` | — | Trusted reverse-proxy IP/CIDR list; unset ignores forwarding headers and uses the peer address (startup and first untrusted forwarded request log a warning) |
 | `SIGNET_MAX_LOGIN_ATTEMPTS` | `5` | Lockout threshold |
 | `SIGNET_LOCKOUT_MINUTES` | `15` | Lockout duration |
 | `SIGNET_PASSWORD_MIN_LENGTH` | `10` | Minimum password length |

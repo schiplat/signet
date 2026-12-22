@@ -69,7 +69,7 @@
 
 ### 2.4 登录审计
 - 成功/失败登录均写审计，记录客户端 IP 与浏览器/OS（由 `User-Agent` 解析，见 §6）。
-- **客户端 IP 只信可信代理**（`SIGNET_TRUSTED_PROXIES`）：仅当直连 peer 命中该列表时才采信 `X-Forwarded-For` / `X-Real-IP`，且取**从右往左第一个不可信跳**（而非最左侧——那是客户端可伪造的）。未配置时一律用 peer 地址，伪造的转发头无法影响 IP 白名单、限流与审计。
+- **客户端 IP 只信可信代理**（`SIGNET_TRUSTED_PROXIES`）：仅当直连 peer 命中该列表时才采信 `X-Forwarded-For` / `X-Real-IP`，且取**从右往左第一个不可信跳**（而非最左侧——那是客户端可伪造的）。未配置时一律用 peer 地址，伪造的转发头无法影响 IP 白名单、限流与审计。漏配会在日志里可见：列表为空时启动记一条 `warn`，运行中首次收到来自不可信对端的转发头时每进程记一条 `warn`（详见 deploy.md §4.7）。
 
 ### 2.5 密码重置
 - `POST /api/v1/password-reset/request` 生成 30 分钟有效、单次使用的重置 token（SHA-256 哈希落库）。
@@ -237,7 +237,7 @@
 | `SIGNET_ENCRYPTION_KEY_PATH` | `./data/encryption.key` | AES-256-GCM 密钥，首启生成 |
 | `SIGNET_SESSION_COOKIE_DOMAIN` | *（未设置 = 仅限本机域）* | 会话 Cookie 的 `Domain` 属性。设为部署的父域（如 `corp.example`）以启用 **forward-auth**：浏览器会把会话 Cookie 带到受保护的兄弟主机。权衡：任何被攻破的子域都能读到该会话 Cookie —— 仅在你掌控全部子域时启用 |
 | `SIGNET_COOKIE_SECURE` | `false` | issuer 为 https 时自动生效；显式配置仅用于覆盖 |
-| `SIGNET_TRUSTED_PROXIES` | — | 可信反向代理 IP/CIDR 列表；未配置时忽略转发头，取 peer 地址 |
+| `SIGNET_TRUSTED_PROXIES` | — | 可信反向代理 IP/CIDR 列表；未配置时忽略转发头，取 peer 地址（启动时与首次收到不可信转发头时各记一条警告） |
 | `SIGNET_MAX_LOGIN_ATTEMPTS` | `5` | 登录锁定阈值 |
 | `SIGNET_LOCKOUT_MINUTES` | `15` | 锁定时长 |
 | `SIGNET_PASSWORD_MIN_LENGTH` | `10` | 密码最小长度 |

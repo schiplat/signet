@@ -15,6 +15,10 @@ struct AccessClaims {
     iat: i64,
     token_use: Option<String>,
     scope: Option<String>,
+    /// The Signet session the token was minted under; a revoked session
+    /// invalidates the token before its TTL lapses (mirrors introspection).
+    #[serde(default)]
+    sid: Option<String>,
 }
 
 pub async fn userinfo(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Json<Value>> {
@@ -63,6 +67,21 @@ pub async fn userinfo(State(state): State<AppState>, headers: HeaderMap) -> AppR
             .await?;
     if let Some(changed_at) = password_changed_at {
         if data.claims.iat < changed_at.timestamp() {
+            return Err(AppError::unauthorized("invalid access_token"));
+        }
+    }
+    if let Some(sid) = data.claims.sid.as_deref() {
+        // Same rule as introspection: a per-device revocation deletes the
+        // `sessions` row, and the token minted under that session is dead
+        // immediately even though its JWT signature still verifies.
+        let live: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1::uuid AND user_id = (SELECT id FROM users WHERE sub = $2) AND expires_at > NOW())",
+        )
+        .bind(sid)
+        .bind(&data.claims.sub)
+        .fetch_one(&state.pool)
+        .await?;
+        if !live {
             return Err(AppError::unauthorized("invalid access_token"));
         }
     }

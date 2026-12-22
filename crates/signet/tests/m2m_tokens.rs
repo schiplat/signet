@@ -348,3 +348,133 @@ async fn a_disabled_user_token_introspects_as_inactive() {
 
     common::delete_user(&state.pool, user).await;
 }
+
+/// A token minted under a Signet session carries that session's id as `sid`,
+/// and deleting the session (a per-device revocation) makes the access token
+/// inactive at introspection and at userinfo before its TTL lapses — without
+/// touching the user, the client, or the refresh tokens.
+#[tokio::test]
+async fn a_token_minted_under_a_revoked_session_introspects_as_inactive() {
+    let Some(state) = common::state().await else {
+        return;
+    };
+    let (client_id, secret) = create_client(&state, &["authorization_code"], json!({})).await;
+    let user = common::create_user(&state.pool, "").await;
+    let cookie = common::member_cookie(&state, user).await;
+    let sid: Uuid = sqlx::query_scalar(
+        "SELECT s.id FROM sessions s WHERE s.user_id = $1 ORDER BY s.created_at DESC LIMIT 1",
+    )
+    .bind(user)
+    .fetch_one(&state.pool)
+    .await
+    .expect("read the session id");
+
+    // Exchange an auth code while presenting the session cookie: the minted
+    // tokens must carry `sid` = the Signet session id.
+    let verifier = "h".repeat(43);
+    let code = signet::crypto::util::random_token(32);
+    sqlx::query(
+        r#"
+        INSERT INTO auth_codes (id, code_hash, client_id, user_id, redirect_uri, scope,
+                                code_challenge, nonce, expires_at)
+        VALUES ($1, $2, $3, $4, $5, 'openid', $6, '', NOW() + INTERVAL '5 minutes')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(signet::crypto::util::sha256_hex(&code))
+    .bind(&client_id)
+    .bind(user)
+    .bind(REDIRECT_URI)
+    .bind(signet::crypto::util::sha256_b64url(&verifier))
+    .execute(&state.pool)
+    .await
+    .expect("insert the auth code");
+
+    let response = signet::oidc::router()
+        .with_state(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .header("cookie", &cookie)
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    12345,
+                ))))
+                .body(Body::from(format!(
+                    "grant_type=authorization_code&code={code}&redirect_uri={}&client_id={client_id}&client_secret={secret}&code_verifier={verifier}",
+                    urlencoding::encode(REDIRECT_URI),
+                )))
+                .expect("build request"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("read body")
+        .to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).expect("json body");
+    let access_token = body["access_token"].as_str().expect("access token");
+
+    // Both halves of the token response carry the session id.
+    let mut validation = Validation::new(Algorithm::RS256);
+    let issuer = state.issuer();
+    validation.set_issuer(&[issuer.as_str()]);
+    validation.validate_aud = false;
+    let access_claims = decode::<Value>(access_token, state.keys.load().decoding(), &validation)
+        .expect("decode access token");
+    assert_eq!(
+        access_claims.claims["sid"],
+        json!(sid.to_string()),
+        "access token should carry the Signet session id as sid"
+    );
+    let id_token = body["id_token"].as_str().expect("id token");
+    let id_claims = decode::<Value>(id_token, state.keys.load().decoding(), &validation)
+        .expect("decode id token");
+    assert_eq!(id_claims.claims["sid"], json!(sid.to_string()));
+
+    let auth = format!("client_id={client_id}&client_secret={secret}");
+    let result = introspect(&state, format!("{auth}&token={access_token}")).await;
+    assert_eq!(result["active"], json!(true), "{result}");
+    assert_eq!(result["sid"], json!(sid.to_string()), "{result}");
+
+    // Userinfo works while the session lives.
+    let userinfo = signet::oidc::router()
+        .with_state(state.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/oauth/userinfo")
+                .header("authorization", format!("Bearer {access_token}"))
+                .body(Body::empty())
+                .expect("build request"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(userinfo.status(), StatusCode::OK);
+
+    // Revoke the session (the admin per-device kick path deletes the row).
+    signet::auth::session::revoke_session_by_id(&state.pool, user, sid)
+        .await
+        .expect("revoke the session");
+    let result = introspect(&state, format!("{auth}&token={access_token}")).await;
+    assert_eq!(result["active"], json!(false), "{result}");
+
+    let userinfo = signet::oidc::router()
+        .with_state(state.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/oauth/userinfo")
+                .header("authorization", format!("Bearer {access_token}"))
+                .body(Body::empty())
+                .expect("build request"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(userinfo.status(), StatusCode::UNAUTHORIZED);
+
+    common::delete_user(&state.pool, user).await;
+}

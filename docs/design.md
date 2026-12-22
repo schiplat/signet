@@ -29,7 +29,8 @@
 
 - Not a replacement for each system's **fine-grained business permissions**
   (dataset ACLs, operation policies stay in the business system)
-- No WeCom / DingTalk connectors or SAML; every client speaks OIDC
+- No SAML; every relying party speaks OIDC (WeCom / DingTalk / Feishu are
+  supported as federation providers and directory-sync sources)
 - No general API gateway, billing or app store
 - No shared naming or config prefix with Alibaba Cloud OSS (object storage)
 

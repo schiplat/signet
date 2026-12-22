@@ -459,14 +459,16 @@ unaffected.
   `Authorization: Bearer <token>` or the form field `initial_access_token`
   (single-use, issued by an administrator). Returns `client_id`/`client_secret`.
 - `POST /oauth/introspect`: RFC 7662 token introspection. The client
-  `active` is additionally `false` when the issuing client is disabled, or when
-  the owning user's password changed after the token was issued (so an RP
-  verifying locally sees what an introspecting RP sees — userinfo answers 401
-  under the same conditions).
   authenticates with Basic or `client_id`+`client_secret`; body `{ token }`.
   Returns `{ active: bool, ... }`: `active=false` covers an invalid signature,
-  expiry, **a disabled/deleted user** and a disabled client — semantics local JWT
-  verification cannot provide. An unknown token is not an error (§2.2).
+  expiry, **a disabled/deleted user**, a disabled client, a password changed
+  after the token was issued, or the Signet session the token was minted
+  under having been revoked (`sid` — a per-device kick or sign-out) — semantics
+  local JWT verification cannot provide. An unknown token is not an error
+  (§2.2). `active` is additionally `false` when the issuing client is disabled,
+  or when the owning user's password changed after the token was issued (so an
+  RP verifying locally sees what an introspecting RP sees — userinfo answers
+  401 under the same conditions).
 - `POST /oauth/token` with `grant_type=client_credentials`: machine-to-machine
   (M2M) tokens. The client must have been granted `client_credentials` at
   registration; there is no refresh token and no user claim, `sub` is the
@@ -508,8 +510,10 @@ with a missing claim); M2M (user-less) tokens keep literals only.
 session is terminated (logout / `end_session` / admin force sign-out / password
 or email change), Signet POSTs the form field `logout_token=<signed JWT>` to every
 registered client holding that user's authorization (with an `events` member and
-`sub`, `exp` 120 seconds). Best-effort: failures are only logged, and RPs may
-fall back to introspection or a short access-token TTL.
+`sub`, `exp` 120 seconds). Delivery goes through the durable outbox with backoff
+retries: each retry signs a fresh token with a new `jti`, and the row is only
+dropped after five failed attempts (with `last_error` recorded). RPs may still
+pair it with introspection or a short access-token TTL.
 
 > **Scope trimming**: `id_token` and `/oauth/userinfo` both emit claims by granted
 > scope — `email` needs the `email` scope, `name` needs `profile`,

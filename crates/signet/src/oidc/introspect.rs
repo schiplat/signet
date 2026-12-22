@@ -3,9 +3,9 @@
 //! A resource server that does not parse JWTs locally asks this endpoint
 //! "is this token still good?" and gets the canonical answer: `active` is
 //! false the moment the signature fails, the token expires, the owning user is
-//! disabled or deleted, or the client was disabled. That last part is what a
-//! locally-verified JWT cannot tell you — revocation-awareness without
-//! waiting for expiry.
+//! disabled or deleted, the client was disabled, or the session the token was
+//! minted under was revoked. That last part is what a locally-verified JWT
+//! cannot tell you — revocation-awareness without waiting for expiry.
 //!
 //! Authenticated like `/oauth/token` (client secret, Basic or form); any
 //! enabled registered client may introspect.
@@ -123,9 +123,30 @@ pub async fn introspect(
         if claims.iat < password_changed_at.timestamp() {
             return Ok(inactive());
         }
+
+        // A per-device revocation (admin kick, "sign out this device") deletes
+        // the `sessions` row without touching refresh tokens or the account.
+        // A token minted under that session says so through its `sid`; once
+        // the row is gone the token is no longer active, so the answer is
+        // revocation-aware before the short TTL would otherwise mask it.
+        // Tokens without `sid` (older tokens, devices) skip this check and
+        // keep the previous behaviour.
+        if let Some(sid) = claims.sid.as_deref() {
+            let live: Option<bool> = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1::uuid AND user_id = (SELECT id FROM users WHERE sub = $2) AND expires_at > NOW())",
+            )
+            .bind(sid)
+            .bind(&claims.sub)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+            if live != Some(true) {
+                return Ok(inactive());
+            }
+        }
     }
 
-    Ok(axum::Json(json!({
+    let mut body = json!({
         "active": true,
         "scope": claims.scope,
         "client_id": claims.aud,
@@ -134,6 +155,12 @@ pub async fn introspect(
         "exp": claims.exp,
         "iat": claims.iat,
         "iss": claims.iss,
-    }))
-    .into_response())
+    });
+    // Only present when the token was minted under a browser session; a
+    // client-credentials or device token carries no `sid` and the key is
+    // omitted rather than null.
+    if let Some(sid) = claims.sid {
+        body["sid"] = json!(sid);
+    }
+    Ok(axum::Json(body).into_response())
 }

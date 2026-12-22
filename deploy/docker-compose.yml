@@ -38,12 +38,11 @@ services:
       SIGNET_DATABASE_URL: ${SIGNET_DATABASE_URL:?SIGNET_DATABASE_URL must be set}
       # Startup-only settings that cannot be changed from the dashboard. They
       # default to the application's own defaults; production deployments
-      # should set the real issuer, proxy range and WebAuthn origin.
+      # should set the real issuer and proxy range. WebAuthn RP ID / origin
+      # are derived from the issuer (no separate variables).
       SIGNET_ISSUER: ${SIGNET_ISSUER:-http://localhost:8443}
       SIGNET_COOKIE_SECURE: ${SIGNET_COOKIE_SECURE:-false}
       SIGNET_TRUSTED_PROXIES: ${SIGNET_TRUSTED_PROXIES:-}
-      SIGNET_WEBAUTHN_RP_ID: ${SIGNET_WEBAUTHN_RP_ID:-localhost}
-      SIGNET_WEBAUTHN_RP_ORIGIN: ${SIGNET_WEBAUTHN_RP_ORIGIN:-http://localhost:8443}
     ports:
       # Host firewall / reverse proxy restricts access — do NOT expose to the
       # public internet without TLS termination in front (SSO issuer requires
