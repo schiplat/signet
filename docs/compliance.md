@@ -124,14 +124,13 @@ of the requirement.
 These are scope statements, not omissions: the existing capability covers the
 requirement differently, or the control belongs to another layer.
 
-- **SMS-verified phone binding** — `phone` is unverified contact information;
-  a full SMS factor needs a gateway plus sending limits and replay protection.
-- **Attestation pinning** — any WebAuthn authenticator is accepted (§8).
-- **RFC 5424 syslog delivery** — not implemented; webhook delivery already
-  carries every event, and the ECS field mapping ([ecs.md](./ecs.md)) covers
-  Elastic-side ingestion. A syslog outlet is future work.
+- **Attestation pinning** — any WebAuthn authenticator is accepted (§8). This
+  is a deliberate product choice, **not** a pending item — it is not on the
+  "not implemented yet" list.
 
 ## Not implemented yet
 
-The canonical list lives in the [documentation index](./README.md#not-implemented-yet).
-At the time of writing this page adds: WebAuthn attestation pinning.
+The canonical list lives in the [documentation index](./README.md#not-implemented-yet):
+SMS-verified phone binding and RFC 5424 syslog delivery. Webhook delivery
+already carries every event, and the ECS field mapping ([ecs.md](./ecs.md))
+covers Elastic-side ingestion in place of a native syslog outlet.

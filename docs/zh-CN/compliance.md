@@ -114,13 +114,11 @@ Signet 的第二因子基于 WebAuthn/passkey：**硬件认证器**（YubiKey、
 以下是 scope 说明而非遗漏：现有能力以别的方式覆盖了要求，或控制项属于
 另一层。
 
-- **短信验证的手机绑定** — `phone` 是未验证的联系信息；完整短信因子需要
-  网关、发送限流与重放保护。
-- **Attestation 绑定** — 接受任何 WebAuthn 认证器（见 §8）。
-- **RFC 5424 syslog 输出** — 未实现；webhook 已携带全部事件，Elastic 侧
-  摄取由 [ECS 映射](../ecs.md) 覆盖。syslog 出口属于后续工作。
+- **Attestation 绑定** — 接受任何 WebAuthn 认证器（见 §8）。这是明确的
+  产品取舍，**不是**待办项——它不在"尚未实现"清单里。
 
 ## 尚未实现
 
-权威清单在[文档目录](./README.md#尚未实现)。截至本页撰写时新增：
-WebAuthn attestation 绑定。
+权威清单在[文档目录](./README.md#尚未实现)：手机号短信验证绑定与
+RFC 5424 syslog 输出。webhook 已携带全部事件，Elastic 侧摄取由
+[ECS 映射](../ecs.md) 覆盖，无需原生 syslog 出口。
