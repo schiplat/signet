@@ -18,6 +18,7 @@ import {
   type SsoProviderType,
 } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth";
+import { safeOAuthReturn } from "@/lib/returnTo";
 import { loginWithPasskey } from "@/composables/usePasskeys";
 import { useCaptcha } from "@/composables/useCaptcha";
 import { useBrandingStore } from "@/stores/branding";
@@ -77,15 +78,6 @@ watch(step, async (next) => {
   await nextTick();
   stepInputs[next]?.()?.focus();
 });
-
-// Only allow return_to to bounce back to the OIDC endpoints; reject absolute
-// (https://) and protocol-relative (//) URLs. Final redirect targets are still
-// validated server-side against each client's allow-list.
-function safeOAuthReturn(returnTo: string): string {
-  if (!returnTo || returnTo.includes("://") || returnTo.startsWith("//")) return "";
-  if (!returnTo.startsWith("/oauth/authorize") && !returnTo.startsWith("/oauth/end_session")) return "";
-  return returnTo;
-}
 
 /// Sanitized return_to used for OAuth app attribution of login audit events.
 function oauthReturnTo(): string | undefined {

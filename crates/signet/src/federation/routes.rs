@@ -48,6 +48,7 @@ use axum_extra::extract::cookie::{Cookie as AxumCookie, SameSite};
 use axum_extra::extract::CookieJar;
 use serde::Deserialize;
 use serde_json::json;
+use url::Url;
 
 use super::provider::{ProviderConfig, UpstreamProfile, UpstreamProvider};
 
@@ -388,26 +389,29 @@ fn hash_state(state: &str) -> String {
 }
 
 /// The same rule the login page applies to `return_to`: only same-origin
-/// authorize / end-session paths may become a redirect target. Absolute and
-/// protocol-relative URLs are refused, and so is any `..` segment — a path
-/// like `/oauth/authorize/../settings` passes the prefix check but the browser
-/// would normalize it elsewhere, which is exactly the kind of drift a
-/// redirect validator must not let through.
+/// authorize / end-session paths may become a redirect target.
+///
+/// Validation uses WHATWG URL resolution against a dummy origin — the same
+/// algorithm browsers apply to `Location` and `window.location.href` — and
+/// checks the *normalized* path, not the raw prefix. That is essential because
+/// `%2e%2e`, `.%2e`, `%2e.`, backslashes and stripped control characters all
+/// fold like literal `..`: a prefix check plus a literal `..` scan lets
+/// `/oauth/authorize/%2e%2e/%2e%2e/settings` escape to `/settings`.
 pub fn safe_return_to(raw: Option<&str>) -> Option<String> {
     let raw = raw?.trim();
     if raw.is_empty() || raw.contains("://") || raw.starts_with("//") {
         return None;
     }
-    if raw
-        .split(['?', '#'])
-        .next()?
-        .split('/')
-        .any(|seg| seg == "..")
-    {
+    let base = Url::parse("https://signet.invalid/").ok()?;
+    let target = base.join(raw).ok()?;
+    if target.origin() != base.origin() {
         return None;
     }
-    (raw.starts_with("/oauth/authorize") || raw.starts_with("/oauth/end_session"))
-        .then(|| raw.to_string())
+    let path = target.path();
+    if path != "/oauth/authorize" && path != "/oauth/end_session" {
+        return None;
+    }
+    Some(raw.to_string())
 }
 
 /// `/login` URL with an optional `return_to` query (percent-encoded; the SPA's
