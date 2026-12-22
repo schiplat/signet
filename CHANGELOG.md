@@ -1,3 +1,17 @@
+## [0.6.14] - 2026-12-23
+
+### Fixed
+
+- **Login `return_to` redirect whitelist bypass** (#50): the server-side
+  `safe_return_to` and dashboard `safeOAuthReturn` validators now resolve
+  `return_to` with WHATWG URL normalization and require the normalized path to
+  be `/oauth/authorize` or `/oauth/end_session` on the same origin. Previously,
+  a prefix check plus a literal `..` scan let percent-encoded dot segments such
+  as `%2e%2e` (equivalent to `..` under the WHATWG URL standard) escape the
+  OIDC endpoint prefix to arbitrary same-origin paths after sign-in. Regression
+  tests cover encoded dot segments, double encoding, encoded separators,
+  backslashes and stripped control characters.
+
 ## [0.6.13] - 2026-12-22
 
 Token revocation reaches the protocol surface, multi-replica deployments get a
