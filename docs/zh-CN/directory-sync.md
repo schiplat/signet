@@ -981,18 +981,19 @@ LDAP 的组在真实同步里是从**组侧**搜索得到（`fetch_group_members
 Signet 实现 SCIM 2.0 服务端，Okta / Entra 可凭 bearer token 通过 `/scim/v2/*`
 完成用户与组的创建、更新与删除（见 [integrations.md](./integrations.md)）。
 
-- **用户**：`POST` 创建；`PUT`/`PATCH` 更新 `active` 与 `displayName`；PATCH
+- **用户**：`POST` 创建；`PUT`/`PATCH` 更新 `active`、`displayName`、
+  `userName` 与 `emails`（唯一冲突返回 409，让推送客户端重新供给）；PATCH
   请求体同时接受 `Operations`（RFC 7644）与 `operations`；定位支持 UUID、
   `externalId` 或 email。
 - **组**：`POST` 创建；`PATCH` 增删成员（含 Okta 的
-  `members[value eq "<id>"]` 过滤形式）；`DELETE` 置墓碑（§14.1）。
+  `members[value eq "<id>"]` 过滤形式）；`DELETE` 置墓碑（§14.1）。上游归属的
+  组写入 `users.directory_groups`，本地组写入 `users.groups`，两者互不擦除。
+- **列表过滤**：`GET /Users` 与 `/Groups` 支持 SCIM `filter`（带 5 万行扫描上限，
+  避免把分页请求放大成无界工作）。
 - **删除只停用、不删数据**（D3）：见 §14.1。
 - **审计粒度为一请求一条**，不是每个受影响行一条——IdP 替换一个 500 人的组是
   一个动作；没有实际变化的幂等推送不记账，事件集见 §11.1。
-- **尚未实现**：`PATCH /Users` 写 `userName` / `emails`（需先定义唯一冲突对
-  推送客户端的语义）、SCIM `filter`、以及把 SCIM 组存入 `directory_groups`
-  （目前仍写本地 `users.groups` 列）。权威清单见
-  [文档目录](./README.md#尚未实现)。
+- 有意不做的取舍见[文档目录](./README.md#尚未实现)。
 
 ### 14.1 上游的删除只停用，不删数据（D3 的落地）
 

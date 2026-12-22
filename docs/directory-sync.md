@@ -1464,20 +1464,23 @@ Signet implements the SCIM 2.0 server side, so Okta / Entra can create, update
 and delete users and groups over `/scim/v2/*` behind a bearer token (see
 [integrations.md](./integrations.md)).
 
-- **Users**: `POST` creates; `PUT`/`PATCH` update `active` and `displayName`; the
-  PATCH body accepts both `Operations` (RFC 7644) and `operations`; lookups work
-  by UUID, `externalId` or email.
+- **Users**: `POST` creates; `PUT`/`PATCH` update `active`, `displayName`,
+  `userName` and `emails` (a uniqueness conflict answers 409 so the pushing
+  client re-provisions); the PATCH body accepts both `Operations` (RFC 7644) and
+  `operations`; lookups work by UUID, `externalId` or email.
 - **Groups**: `POST` creates; `PATCH` adds and removes members (including Okta's
   `members[value eq "<id>"]` filter form); `DELETE` tombstones the group (§14.1).
+  Upstream-owned groups write `users.directory_groups`, local groups write
+  `users.groups`; neither column erases the other.
+- **List filtering**: `GET /Users` and `/Groups` support the SCIM `filter`
+  parameter (bounded by a 50k-row scan cap so a paged request cannot turn into
+  unbounded work).
 - **Deletes disable, never remove data** (D3): see §14.1.
 - **Audit granularity is one event per request**, not per affected row — an IdP
   replacing a 500-person group is one action. Idempotent pushes that change
   nothing are not audited; the event set is in §11.1.
-- **Not implemented**: `PATCH /Users` writing `userName` / `emails` (a uniqueness
-  conflict needs a defined policy for pushing clients), SCIM `filter` support,
-  and storing SCIM groups in `directory_groups` (they still write the local
-  `users.groups` column). The
-  [documentation index](./README.md#not-implemented-yet) keeps the canonical list.
+- Deliberate out-of-scope choices are listed in the
+  [documentation index](./README.md#not-implemented-yet).
 
 ### 14.1 Upstream deletes only disable, never remove data (D3 in practice)
 
