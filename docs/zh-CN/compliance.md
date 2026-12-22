@@ -21,7 +21,7 @@ Signet 这个软件本身。本页就是那座桥：告诉测评人每项控制�
 
 | 要求（三级） | Signet 机制 | 配置位置 | 证据 |
 |---|---|---|---|
-| 网络架构 — 边界防护、访问控制 | 全局按 IP 限流（默认 300 次/分钟，超限 `429`） | `SIGNET_RATE_LIMIT_PER_MINUTE` | `/metrics` 的 HTTP 4xx 分类计数、延迟直方图 |
+| 网络架构 — 边界防护、访问控制 | 全局按 IP 限流（默认 300 次/分钟，超限 `429`）；多副本部署可经可选的 Postgres 共享窗口共享同一预算 | `SIGNET_RATE_LIMIT_PER_MINUTE`；`SIGNET_RATE_LIMIT_SHARED` | `/metrics` 的 HTTP 4xx 分类计数、延迟直方图 |
 | 通信传输 — 密码技术保证机密性/完整性 | Signet 不终结 TLS，https 由反向代理负责；**生效 issuer 为 https** 时自动启用 `Secure` Cookie 与 `Strict-Transport-Security`（180 天） | Dashboard → Settings → Server identity（**Require HTTPS** 开关拒绝保存 http issuer）；代理配置 | `server.require_https` / `settings.https_policy` 审计；HSTS 响应头 |
 | 入侵防范 — 攻击防护 | 注册/登录路径的 CAPTCHA；**配置错误 fail-closed**（读不到配置返回 `503`，绝不静默放行） | Settings → CAPTCHA | `settings.captcha_update` / `settings.captcha_reset` 审计 |
 | 入侵防范 — 地址可信 | 仅当直接对端在信任列表时才采信 `X-Forwarded-For`（从右往左第一个非信任跳），否则用对端地址——伪造头动摇不了白名单、限流或审计 | `SIGNET_TRUSTED_PROXIES` | security.md §2.4；每条审计行的 `ip` |

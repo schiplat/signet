@@ -213,7 +213,7 @@
   - 业务计数：登录/登录失败、token 签发、MFA 校验（成功/失败）。
   - HTTP：请求计数（按状态类 2xx/3xx/4xx/5xx）、在途请求、延迟直方图。
 - `/health` 就绪探测：探测 Postgres（`SELECT 1`），失败返回 503，供负载均衡/K8s 使用。
-- 全局速率限制：按客户端 IP 限流（`SIGNET_RATE_LIMIT_PER_MINUTE`，默认 300），超限返回 429。
+- 全局速率限制：按客户端 IP 限流（`SIGNET_RATE_LIMIT_PER_MINUTE`，默认 300），超限返回 429。多副本部署可用 `SIGNET_RATE_LIMIT_SHARED=1` 让所有副本共享同一预算（判定取自 Postgres 窗口；数据库不可用时失败放行）。
 - **链路追踪（`x-request-id`）**：请求头透传/生成 UUID，回显到响应头，并写入 tracing span，访问日志与业务日志按 `request_id` 关联。
 
 ### 6.5 Webhooks 事件推送
@@ -244,6 +244,7 @@
 | `SIGNET_PASSWORD_HISTORY_SIZE` | `3` | 密码历史复用检查数 |
 | `SIGNET_AUDIT_RETENTION_DAYS` | `180` | 审计保留天数 |
 | `SIGNET_RATE_LIMIT_PER_MINUTE` | `300` | 每 IP 每分钟请求上限 |
+| `SIGNET_RATE_LIMIT_SHARED` | 关 | 多副本部署的可选共享窗口：放行判定取自 Postgres 中每客户端 IP 一行的 `rate_limit_buckets`，而非各自进程内存，N 个副本共享同一预算。数据库不可用时失败放行；超过一天的行由维护任务清扫 |
 | `SIGNET_PUBLIC_BASE_URL` | — | 邮件/重置链接的公开基址 |
 | `SIGNET_SMTP_HOST` / `_PORT` | — | SMTP 服务器（未配置时密码重置返回 503）。可在后台 Settings → Email relay 配置（**DB > 环境变量**，密码加密落库，支持发送测试邮件），环境变量仅作后备 |
 | `SIGNET_SMTP_USERNAME` / `_PASSWORD` | — | SMTP AUTH（可信中继可省略） |
@@ -265,5 +266,5 @@
 
 ## 8. 尚未实现
 
-手机号短信验证绑定与 Alertmanager 告警对接尚未实现；权威清单见
+手机号短信验证绑定尚未实现；权威清单见
 [文档目录](./README.md#尚未实现)。`phone` 目前是未验证的联系信息（§2.3）。

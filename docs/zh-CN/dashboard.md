@@ -138,7 +138,9 @@ Users 与组织树合并为一页（`/directory`），左侧组织、右侧当�
 审计链的出站面：每条审计事件都会推送到每个启用的订阅，因此这一页与 **Audit logs** 并列。
 
 - 列出 / 新建 / 编辑 / 删除订阅，类型可选 **飞书（Feishu）**（自定义机器人，卡片渲染 + 签名校验）或 **Generic**（原始 JSON + `x-signet-signature` HMAC 头）
-- 编辑弹框可轮换 URL、类型与签名密钥，启停投递，并替换事件订阅
+- 编辑弹框可轮换 URL、类型与签名密钥，启停投递，替换事件订阅，并可开启
+  **Health alerts**（运维健康告警——同步过期 / 冲突 / outbox 积压，Alertmanager
+  webhook 形态；见 deploy.md §4.8）
 - 每个订阅有 **投递历史** 弹框：分页，一行一次 outbox 尝试，显示 action、尝试序号、状态与耗时；失败行可展开查看传输层错误与接收端返回的（已截断）响应体
 - 旧的 `/integrations` 地址会重定向到本页。SCIM 供给已移入 **Directory sync**，WebAuthn relying party 已移入 **Settings → Server identity**。
 

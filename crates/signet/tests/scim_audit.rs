@@ -10,7 +10,7 @@
 //! thing was the call site, and a test of an extracted helper would keep passing
 //! after the route stopped recording.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

@@ -20,7 +20,7 @@
 //! runs one test binary at a time, but the tests inside a binary run in
 //! parallel.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

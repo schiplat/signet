@@ -8,7 +8,7 @@
 //! member from a local group clears both columns (membership may have arrived
 //! either way).
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

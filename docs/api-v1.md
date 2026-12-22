@@ -581,14 +581,17 @@ counter is updated after a successful sign-in.
 
 | Method/path | Auth | Notes |
 |-----------|------|------|
-| `GET /api/v1/admin/webhooks` | admin | List webhooks (with `kind`, `secret_set`, `events`) |
-| `POST /api/v1/admin/webhooks` | admin | body `{ url, secret?, kind?, events? }`; `kind` is `generic` (default) or `feishu`; `events` is the subscribed audit-action list (empty/absent = all) |
-| `PATCH /api/v1/admin/webhooks/{id}` | admin | body `{ url?, kind?, secret?, clear_secret?, enabled?, events? }`: every field is optional and omitted fields keep their stored value; `clear_secret: true` removes the signing secret; empty/absent `events` = all |
+| `GET /api/v1/admin/webhooks` | admin | List webhooks (with `kind`, `secret_set`, `events`, `health_alerts`) |
+| `POST /api/v1/admin/webhooks` | admin | body `{ url, secret?, kind?, events?, health_alerts? }`; `kind` is `generic` (default) or `feishu`; `events` is the subscribed audit-action list (empty/absent = all); `health_alerts: true` also delivers operational alerts (Alertmanager-shaped payloads, deploy.md §4.8) |
+| `PATCH /api/v1/admin/webhooks/{id}` | admin | body `{ url?, kind?, secret?, clear_secret?, enabled?, events?, health_alerts? }`: every field is optional and omitted fields keep their stored value; `clear_secret: true` removes the signing secret; empty/absent `events` = all |
 | `DELETE /api/v1/admin/webhooks/{id}` | admin | Delete |
 | `GET /api/v1/admin/webhooks/{id}/deliveries` | admin | The latest 50 delivery results |
 
 After each audit event is stored, it is POSTed asynchronously to every enabled
-webhook. `kind` selects the delivery shape:
+webhook. Health-alert pushes (deploy.md §4.8) ride the same delivery path but
+carry no audit event — their delivery history rows have a null `event_id`, and
+the `x-signet-event` / signature `id` name the delivery attempt instead.
+`kind` selects the delivery shape:
 
 - **`generic`**: the raw audit JSON as-is, with `x-signet-event` (the event id)
   and `x-signet-signature` (`sha256=<HMAC>`, signed with `secret`).
@@ -773,7 +776,9 @@ URL shape**. The admin list shows each provider's full copyable address.
 | `GET /metrics` | Prometheus text format; login/token/MFA counters plus HTTP request counts, in-flight requests and latency histograms. **Separate listener** (default `127.0.0.1:9464`, `SIGNET_METRICS_BIND`; not on the public port), which also serves `/health` |
 
 Global rate limiting: `/api/v1` and `/oauth/*` are limited per client IP, default
-`SIGNET_RATE_LIMIT_PER_MINUTE=300`, returning 429 above it.
+`SIGNET_RATE_LIMIT_PER_MINUTE=300`, returning 429 above it. Multi-replica
+deployments can enforce one shared budget with `SIGNET_RATE_LIMIT_SHARED=1`
+(the window lives in Postgres; see deploy.md §4.7).
 
 Request correlation: every response echoes `x-request-id` (passed through or a
 generated UUID) and writes it into the tracing span; access logs correlate on

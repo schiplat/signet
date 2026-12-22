@@ -168,6 +168,8 @@ impl LdapMapping {
                 .map(str::to_string)
                 .unwrap_or_else(default_user_filter),
             username_attribute: self.username_attribute.clone().unwrap_or_default(),
+            // The preview plans a full pull; deltas are a sync-run concern.
+            incremental_attribute: None,
             email_attribute: non_empty(&self.email_attribute)
                 .map(str::to_string)
                 .unwrap_or_else(default_email_attribute),
@@ -226,6 +228,8 @@ impl HttpJsonMapping {
             method: default_http_method(),
             auth: Default::default(),
             users_path: self.users_path.clone().unwrap_or_default(),
+            // The preview plans a full pull; deltas are a sync-run concern.
+            updated_since_param: None,
             external_id_path: self.external_id_path.clone().unwrap_or_default(),
             email_path: self.email_path.clone().unwrap_or_default(),
             username_path: non_empty(&self.username_path).map(str::to_string),

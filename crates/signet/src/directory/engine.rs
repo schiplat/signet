@@ -97,10 +97,12 @@ pub struct RunReport {
     pub scanned: i64,
     pub counts: Counts,
     pub changes: Vec<Change>,
+    /// How the upstream was read: `incremental` (watermark delta) or `full`.
+    pub mode: &'static str,
 }
 
 impl RunReport {
-    fn dry(source: &str, counts: Counts, plan: &SyncPlan) -> Self {
+    fn dry(source: &str, counts: Counts, plan: &SyncPlan, mode: &FetchMode) -> Self {
         Self {
             source: source.to_string(),
             run_id: None,
@@ -110,9 +112,61 @@ impl RunReport {
             scanned: plan.scanned,
             counts,
             changes: plan.changes.clone(),
+            mode: mode.as_str(),
         }
     }
 }
+
+/// How a run read the upstream, decided while fetching and recorded in the run
+/// history (`detail.mode`) and the report.
+///
+/// A source configured for incremental pulls (`incremental_attribute` /
+/// `updated_since_param`) reads a delta — every entry changed since the last
+/// successful run started, minus a safety overlap — once it has a run to
+/// measure from. A delta is upsert-only: the absent-upstream pass is skipped,
+/// because "not in the delta" is not evidence that a user left. When the
+/// filtered fetch fails (an attribute the server does not index, a parameter
+/// it does not implement) the run falls back to a full pull rather than
+/// failing every sync until the config is edited.
+#[derive(Debug, Clone, Default)]
+pub struct FetchMode {
+    /// The fetch carried a watermark and asked for the delta.
+    pub incremental: bool,
+    /// The delta fetch failed and the run fell back to a full pull.
+    pub fallback: bool,
+    /// The watermark the delta was built from (RFC3339), for the run history.
+    pub watermark: Option<String>,
+}
+
+impl FetchMode {
+    pub fn as_str(&self) -> &'static str {
+        if self.incremental && !self.fallback {
+            "incremental"
+        } else {
+            "full"
+        }
+    }
+
+    /// True when this run must skip the absent-upstream pass: a delta that
+    /// lists only changes says nothing about who left.
+    pub fn delta_only(&self) -> bool {
+        self.incremental && !self.fallback
+    }
+
+    /// The run-history fields describing the fetch.
+    pub fn detail(&self) -> Value {
+        json!({
+            "mode": self.as_str(),
+            "incremental_fallback": self.fallback,
+            "watermark": self.watermark,
+        })
+    }
+}
+
+/// How far an incremental fetch rewinds before the watermark (§7.4): the
+/// upstream's clock and this one need not agree, and an entry changed seconds
+/// before the last fetch began must still land in the next delta.
+pub const INCREMENTAL_OVERLAP_SECS: i64 = 300;
 
 /// Loads a source and parses its config, refusing kinds the engine cannot drive.
 ///
@@ -303,7 +357,10 @@ async fn execute(
     // ── Fetch + plan. Nothing is written until the plan is complete. ────
     let _heartbeat = run_id.map(|id| Heartbeat::spawn(state.clone(), id));
     let started = std::time::Instant::now();
-    let planned = fetch_and_plan(state, row, cfg, opts).await;
+    // Filled in by the fetch itself, so even a failed run records whether it
+    // attempted a delta and fell back.
+    let mut mode = FetchMode::default();
+    let planned = fetch_and_plan(state, row, cfg, opts, &mut mode).await;
 
     let plan = match planned {
         Ok(plan) => plan,
@@ -319,7 +376,12 @@ async fn execute(
                     0,
                     Counts::default(),
                     Some(&e.to_string()),
-                    &json!({ "dry_run": false }),
+                    &json!({
+                        "dry_run": false,
+                        "mode": mode.as_str(),
+                        "incremental_fallback": mode.fallback,
+                        "watermark": mode.watermark,
+                    }),
                 )
                 .await;
             }
@@ -356,7 +418,7 @@ async fn execute(
             errors = counts.errors,
             "directory sync dry run finished"
         );
-        return Ok(RunReport::dry(&row.code, counts, &plan));
+        return Ok(RunReport::dry(&row.code, counts, &plan, &mode));
     }
 
     let run_id = run_id.expect("a non-dry run always has a run row");
@@ -504,7 +566,14 @@ async fn execute(
         plan.scanned,
         counts,
         error.as_deref(),
-        &json!({ "elapsed_ms": elapsed_ms, "dry_run": false, "ignored": plan.ignored() }),
+        &json!({
+            "elapsed_ms": elapsed_ms,
+            "dry_run": false,
+            "ignored": plan.ignored(),
+            "mode": mode.as_str(),
+            "incremental_fallback": mode.fallback,
+            "watermark": mode.watermark,
+        }),
     )
     .await
     {
@@ -566,6 +635,7 @@ async fn execute(
                 scanned: plan.scanned,
                 counts,
                 changes: plan.changes.clone(),
+                mode: mode.as_str(),
             })
         }
         Err(e) => {
@@ -575,18 +645,42 @@ async fn execute(
     }
 }
 
-/// Connects, reads the whole directory, and plans. Never writes.
+/// Connects, reads the upstream, and plans. Never writes.
 ///
-/// This is the only place a source kind is dispatched to a connector, so both
-/// kinds feed the same planner and the same reconciliation pass: the connectors
+/// This is the only place a source kind is dispatched to a connector, so every
+/// kind feeds the same planner and the same reconciliation pass: the connectors
 /// return [`UpstreamUser`]s and everything after that is shared.
+///
+/// `mode` is filled in as the fetch decides: a source configured for
+/// incremental pulls with a watermark to measure from reads a delta, and a
+/// delta fetch that fails falls back to a full pull. Even the error return
+/// leaves `mode` describing what was attempted, so the failed run row can
+/// record it.
 async fn fetch_and_plan(
     state: &AppState,
     row: &SourceRow,
     cfg: &SourceConfig,
     opts: &SyncOptions,
+    mode: &mut FetchMode,
 ) -> AppResult<SyncPlan> {
     let credential = source::decrypt_credential(state, row)?;
+
+    // The incremental basis: only a source configured for it, on an unbounded
+    // run, with a previous success to measure from — rewound by the overlap so
+    // an entry changed seconds before the last fetch began is still caught.
+    let since: Option<chrono::DateTime<chrono::Utc>> =
+        if cfg.incremental_ready() && opts.limit.is_none() {
+            model::last_success_started_at(&state.pool, row.id)
+                .await?
+                .map(|at| at - chrono::Duration::seconds(INCREMENTAL_OVERLAP_SECS))
+        } else {
+            None
+        };
+    if let Some(at) = since {
+        mode.incremental = true;
+        mode.watermark = Some(at.to_rfc3339());
+    }
+
     let upstream = match cfg {
         SourceConfig::Ldap(cfg) => {
             let mut connector =
@@ -594,18 +688,70 @@ async fn fetch_and_plan(
                     .await?;
             // Unbind even when the search fails, so a broken source does not
             // leak a connection for every retry.
-            let fetched = connector.fetch_users(opts.limit).await;
+            let fetched = match since {
+                Some(at) => {
+                    let attribute = cfg
+                        .incremental_attribute
+                        .as_deref()
+                        .unwrap_or("modifyTimestamp");
+                    let timestamp = super::ldap::ldap_timestamp(at);
+                    connector
+                        .fetch_users(opts.limit, Some((attribute, &timestamp)))
+                        .await
+                }
+                None => connector.fetch_users(opts.limit, None).await,
+            };
+            // A delta the server refuses (unknown attribute, unindexable
+            // filter) is not a broken sync: fall back to the full pull this
+            // run would have made anyway, and let the history say so.
+            let fetched = match fetched {
+                Ok(users) => Ok(users),
+                Err(e) if since.is_some() => {
+                    mode.fallback = true;
+                    tracing::warn!(
+                        source = %row.code,
+                        error = %e,
+                        "incremental ldap search failed; falling back to a full pull"
+                    );
+                    connector.fetch_users(opts.limit, None).await
+                }
+                Err(e) => Err(e),
+            };
             connector.unbind().await;
             fetched?
         }
         SourceConfig::HttpJson(cfg) => {
-            http_json::fetch_users(
+            let watermark = since.map(|at| at.to_rfc3339());
+            // Same fallback as the LDAP arm: an upstream that rejects the
+            // configured parameter costs one extra request, not the run.
+            let first = http_json::fetch_users(
                 cfg,
                 credential.as_deref(),
                 state.config.outbound_allow_private,
                 opts.limit,
+                watermark.as_deref(),
             )
-            .await?
+            .await;
+            match first {
+                Ok(users) => users,
+                Err(e) if watermark.is_some() => {
+                    mode.fallback = true;
+                    tracing::warn!(
+                        source = %row.code,
+                        error = %e,
+                        "incremental http_json pull failed; falling back to a full pull"
+                    );
+                    http_json::fetch_users(
+                        cfg,
+                        credential.as_deref(),
+                        state.config.outbound_allow_private,
+                        opts.limit,
+                        None,
+                    )
+                    .await?
+                }
+                Err(e) => return Err(e),
+            }
         }
         SourceConfig::Org(cfg) => {
             let mut connector =
@@ -625,8 +771,10 @@ async fn fetch_and_plan(
         PlanOptions {
             sync_groups: cfg.groups_configured(row.sync_groups),
             // A limited run only saw part of the directory, so "absent" is not
-            // evidence of deletion.
-            reconcile: opts.limit.is_none(),
+            // evidence of deletion — and neither is a delta: it lists changes,
+            // not the roster. A fallback run read everything, so it
+            // reconciles like the full pull it is.
+            reconcile: opts.limit.is_none() && !mode.delta_only(),
             // §7: the source's own scope, applied on every run including a
             // limited one. An out-of-scope entry is never created or updated; on
             // a full run a linked user who dropped out of scope is disabled with

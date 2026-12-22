@@ -6,7 +6,7 @@
 //! assertions need it armed. A single serialized test keeps those phases
 //! honest.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

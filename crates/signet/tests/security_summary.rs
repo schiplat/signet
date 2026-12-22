@@ -6,7 +6,7 @@
 //! `audit_logs` table is involved, and scoped to rows this test created
 //! everywhere else.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

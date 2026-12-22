@@ -9,7 +9,7 @@
 //! unless SCIM provisioned it, and a reset is refused for any account SCIM
 //! manages.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

@@ -6,7 +6,7 @@
 //! JWT cannot provide (a disabled user or client must flip `active` to false
 //! before the token expires).
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

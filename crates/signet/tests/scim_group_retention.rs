@@ -16,7 +16,7 @@
 //! comes out of the resolved union and the member list goes onto the
 //! tombstone.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

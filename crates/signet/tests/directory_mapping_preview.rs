@@ -9,7 +9,7 @@
 //! 3. It never turns an unverifiable check into a silent pass: "no sample" and
 //!    "best-effort groups" are reported as such rather than shown as success.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 use base64::Engine;
 use serde_json::json;

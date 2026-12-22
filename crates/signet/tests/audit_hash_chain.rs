@@ -9,7 +9,7 @@
 //! copy of the table — a break is by definition permanent, and these tests
 //! must not leave one behind in the shared trail.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

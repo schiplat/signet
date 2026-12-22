@@ -516,7 +516,21 @@ impl LdapConnector {
     /// The whole set is materialized before returning: the engine plans against a
     /// complete snapshot, so a failure partway through the search must not leave
     /// a partially applied sync behind.
-    pub async fn fetch_users(&mut self, limit: Option<usize>) -> AppResult<Vec<UpstreamUser>> {
+    /// Reads the user set, resolving group membership when configured.
+    ///
+    /// The set is materialized before returning: the engine plans against a
+    /// complete snapshot of *what it asked for*, so a failure partway through
+    /// the search must not leave a partially applied sync behind.
+    ///
+    /// `since` narrows the search to entries changed after an LDAP
+    /// GeneralizedTime watermark (see [`incremental_user_filter`]). The group
+    /// walk stays full regardless: membership DNs change independently of the
+    /// user entries a delta returns, and the walk is the cheap part.
+    pub async fn fetch_users(
+        &mut self,
+        limit: Option<usize>,
+        since: Option<(&str, &str)>,
+    ) -> AppResult<Vec<UpstreamUser>> {
         let cfg = self.cfg.clone();
         // Groups are read first: the search borrows the connection, and the
         // DN→groups map is needed while walking the user entries.
@@ -535,6 +549,11 @@ impl LdapConnector {
         }
         let attr_refs: Vec<&str> = attrs.iter().map(String::as_str).collect();
 
+        let user_filter = match since {
+            Some((attr, timestamp)) => incremental_user_filter(&cfg.user_filter, attr, timestamp),
+            None => cfg.user_filter.clone(),
+        };
+
         let mut out = Vec::new();
         let mut stream = self
             .ldap
@@ -542,7 +561,7 @@ impl LdapConnector {
                 PagedResults::new(cfg.page_size),
                 &cfg.base_dn,
                 Scope::Subtree,
-                &cfg.user_filter,
+                &user_filter,
                 attr_refs,
             )
             .await
@@ -744,4 +763,22 @@ pub struct Sample {
     /// attributes are still returned, because they are exactly what the admin
     /// needs in order to fix that.
     pub user: Option<UpstreamUser>,
+}
+
+/// Composes the incremental user filter: the configured filter ANDed with a
+/// changed-since clause on the configured attribute.
+///
+/// The base filter keeps its own wrapping — `(&base(change))` is valid whether
+/// the base is a single clause (`(objectClass=person)`) or already a list
+/// (`(&(objectClass=person)(mail=*))`). `pub` for the tests that pin the
+/// composition.
+pub fn incremental_user_filter(base: &str, attribute: &str, since: &str) -> String {
+    format!("(&{}({}>={}))", base.trim(), attribute.trim(), since.trim())
+}
+
+/// Renders a UTC timestamp as an LDAP GeneralizedTime (`YYYYMMDDHHMMSSZ`), the
+/// spelling `modifyTimestamp` and `whenChanged` filters compare against.
+/// `pub` for the tests that pin the format.
+pub fn ldap_timestamp(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.format("%Y%m%d%H%M%SZ").to_string()
 }

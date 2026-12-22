@@ -14,7 +14,7 @@
 //!    providers' discovery check: failures are `{"ok": false, "error": …}` with
 //!    a 200, never a 4xx the dialog would have to translate.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

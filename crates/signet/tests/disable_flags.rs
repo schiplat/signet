@@ -11,7 +11,7 @@
 //! (Rust, for inserts), and the CHECK in migration `026`. Every combination is
 //! walked through here so that agreement is verified rather than assumed.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

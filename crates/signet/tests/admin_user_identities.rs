@@ -8,7 +8,7 @@
 //! password or another identity - and the owner hears about it through the
 //! mandatory unlink alert.
 //!
-//! Test code never lives in `src/` - see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

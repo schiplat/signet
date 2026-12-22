@@ -14,7 +14,7 @@
 //! after it settles, so an assertion failure still cleans up; a bare
 //! [`delete_user`] at the end of a test body does not.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 #![allow(dead_code)] // Each test binary uses a different subset of these helpers.
 

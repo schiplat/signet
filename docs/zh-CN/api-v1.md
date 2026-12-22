@@ -423,13 +423,13 @@ SMTP 中继与 CAPTCHA，否则 PATCH 返回 409；请求路径每次都会复�
 
 | 方法/路径 | 认证 | 说明 |
 |-----------|------|------|
-| `GET /api/v1/admin/webhooks` | admin | 列出 webhook（含 `kind`、`secret_set`、`events`） |
-| `POST /api/v1/admin/webhooks` | admin | body `{ url, secret?, kind?, events? }`；`kind` 为 `generic`（默认）或 `feishu`；`events` 为订阅的审计动作列表（空/缺省 = 全部） |
-| `PATCH /api/v1/admin/webhooks/{id}` | admin | body `{ url?, kind?, secret?, clear_secret?, enabled?, events? }`：每个字段均可选，省略的字段保持原值；`clear_secret: true` 移除签名密钥；`events` 空/缺省 = 全部 |
+| `GET /api/v1/admin/webhooks` | admin | 列出 webhook（含 `kind`、`secret_set`、`events`、`health_alerts`） |
+| `POST /api/v1/admin/webhooks` | admin | body `{ url, secret?, kind?, events?, health_alerts? }`；`kind` 为 `generic`（默认）或 `feishu`；`events` 为订阅的审计动作列表（空/缺省 = 全部）；`health_alerts: true` 表示同时接收运维健康告警（Alertmanager 形态载荷，见 deploy.md §4.8） |
+| `PATCH /api/v1/admin/webhooks/{id}` | admin | body `{ url?, kind?, secret?, clear_secret?, enabled?, events?, health_alerts? }`：每个字段均可选，省略的字段保持原值；`clear_secret: true` 移除签名密钥；`events` 空/缺省 = 全部 |
 | `DELETE /api/v1/admin/webhooks/{id}` | admin | 删除 |
 | `GET /api/v1/admin/webhooks/{id}/deliveries` | admin | 最近 50 条投递结果 |
 
-每条审计事件写入后异步 POST 到所有启用的 webhook。`kind` 决定投递方式：
+每条审计事件写入后异步 POST 到所有启用的 webhook。健康告警推送（deploy.md §4.8）复用同一投递通道但不带审计事件——其投递历史行的 `event_id` 为 null，`x-signet-event` 与签名中的 `id` 为本次投递标识。`kind` 决定投递方式：
 
 - **`generic`**：原始审计 JSON 原样 POST，请求头含 `x-signet-event`（事件 id）与 `x-signet-signature`（`sha256=<HMAC>`，用 `secret` 签名）。
 - **`feishu`**：渲染为飞书交互卡片（`msg_type: interactive`），`secret` 用于飞书「签名校验」——按 `key = timestamp+"\n"+secret`、空消息做 HMAC-SHA256 后标准 Base64，字段 `sign` 与 `timestamp` 写入 body（非请求头）。
@@ -544,7 +544,7 @@ GitHub / Google / 飞书 / 微信 / OIDC 均使用此路径；平台差异只体
 | `GET /health` | 就绪探测：探测 Postgres（`SELECT 1`），失败返回 503 |
 | `GET /metrics` | Prometheus 文本格式；登录/token/MFA 计数与 HTTP 请求计数、在途请求、延迟直方图。**独立监听**（默认 `127.0.0.1:9464`，`SIGNET_METRICS_BIND` 配置；公开端口不提供），该监听同时提供 `/health` |
 
-全局速率限制：对 `/api/v1`、`/oauth/*` 等按客户端 IP 限流，默认 `SIGNET_RATE_LIMIT_PER_MINUTE=300`，超限返回 429。
+全局速率限制：对 `/api/v1`、`/oauth/*` 等按客户端 IP 限流，默认 `SIGNET_RATE_LIMIT_PER_MINUTE=300`，超限返回 429。多副本部署可用 `SIGNET_RATE_LIMIT_SHARED=1` 让所有副本共享同一预算（窗口存于 Postgres；见 deploy.md §4.7）。
 
 链路追踪：所有响应回显 `x-request-id`（透传请求头或生成 UUID），并写入 tracing span，访问日志按 `request_id` 关联。
 

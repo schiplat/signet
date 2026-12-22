@@ -508,15 +508,27 @@ ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ri
 
 不要用 DN 作为 `external_id`：DN 会因 OU 调整而变，会导致重复建号。DN 只存在 `external_dn`，供 bind 使用。
 
-### 7.4 增量同步（仅作优化）
+### 7.4 增量同步
 
 | 目录 | 增量字段 | 坑 |
 |---|---|---|
-| AD | `uSNChanged` | 每 DC 单调递增、非全局；换 DC 会错乱 |
-| AD | `whenChanged` | 秒级精度，同秒内多次修改会漏 |
-| OpenLDAP | `modifyTimestamp` | 秒级精度，需向前回溯若干分钟（kludge） |
+| AD | `uSNChanged` | 每 DC 单调递增、非全局；换 DC 会错乱——不可用 |
+| AD | `whenChanged` | 秒级精度，同秒内多次修改会漏——由回溯窗口兜住 |
+| OpenLDAP | `modifyTimestamp` | 秒级精度，由回溯窗口兜住 |
 
-**结论**：增量只作为降低开销的优化，**必须**保留周期性全量对账兜底（尤其是删除检测）。建议默认按「每小时增量 + 每日全量」；当前只做全量，后续可加增量。
+**已实现为可选项**：LDAP 源配置 `incremental_attribute`（OpenLDAP 用
+`modifyTimestamp`，AD 用 `whenChanged`）；HTTP JSON 源配置 `updated_since_param`
+（上游约定的 query 参数名，如 `updatedSince`）。组织平台经厂商固定 API 翻页，
+保持全量。
+
+配置过的源在上一次成功运行之后，下一次同步会携带水位——上次运行开始时间向前回溯
+**5 分钟**（上游字段为秒级精度，回溯窗口兜住同秒修改）——只读取此后变化的条目。
+增量是**仅增改**：跳过「上游缺失者禁用」环节，因为「不在增量里」不等于「已离职」。
+删除检测仍需周期性全量对账——推荐节奏仍是「高频增量 + 每日全量」。
+
+过滤拉取失败（服务器不认识的属性、未实现的参数）时，本次运行回退为全量拉取而不是
+失败：写错的增量配置每次同步多花一次请求，绝不会坏掉同步。运行历史在 stats 中记录
+本次抓取——`mode`（`incremental` / `full`）、`incremental_fallback` 与水位。
 
 ---
 
@@ -679,7 +691,7 @@ CLI **不是**轻量客户端：它复用 `build_state`，因此启动时会做�
 RUST_LOG=off signet sync sources --json | jq -r '.[].code'
 ```
 
-日志本身遵循 [日志规范](../../.cursor/rules/logging.mdc)：静态消息 + 结构化字段。`APP_ENV=production` 时为单行 JSON。
+日志本身遵循结构化日志规范：静态消息 + 结构化字段。`APP_ENV=production` 时为单行 JSON。
 
 ---
 
@@ -770,7 +782,7 @@ SCIM push 侧（§14）另有一组，粒度是**每个请求一条**，而不�
 
 ### 11.3 日志
 
-遵循 [日志规范](../../.cursor/rules/logging.mdc)：静态消息 + 结构化字段（`source_code`、`run_id`、`scanned`、`created`、`updated`、`disabled`、`conflicts`、`elapsed_ms`）；错误放 `error` 字段。**禁止**记录密码、服务账号凭据、bind 密码。
+遵循结构化日志规范：静态消息 + 结构化字段（`source_code`、`run_id`、`scanned`、`created`、`updated`、`disabled`、`conflicts`、`elapsed_ms`）；错误放 `error` 字段。**禁止**记录密码、服务账号凭据、bind 密码。
 
 ---
 
@@ -820,7 +832,7 @@ SCIM push 侧（§14）另有一组，粒度是**每个请求一条**，而不�
 - **复用同一套映射与对账层**：connector 只负责"取数据"，产出 `Vec<UpstreamUser>` 后进入同一个 planner / apply / 运行历史 / 审计链路；`engine::fetch_and_plan` 是唯一按 kind 分派的位置；
 - **明确不支持**：`method` 只支持 `GET`（POST body 没有配置面，故报错而非静默降级），不做通配符/过滤式的通用 JSONPath，不解析"组对象数组"（`{id,name}` 这类无法猜字段，宁可报"无组"也不臆造组名）；
 - **作用域**：`email_domains` / `department_path` + `department_values` 与 LDAP 侧语义完全一致（§7.2.1），包括"掉出作用域即 disable"和 `out_of_scope` 原因。区别只在取值来源：部门是一个 JSON 路径而不是目录属性。URL 里自带 query 的上游筛选（`?dept=eng`）属于上游自己的过滤，Signet 看不见也无法校验，因此**不替代**这里的谓词；
-- **增量**：仍未实现，退化为全量对账（与 LDAP 一致，见 §7.4）。
+- **增量**：配置 `updated_since_param` 即可选启用（§7.4）；未配置时仍为全量对账。
 
 Dashboard：新建数据源时可选 kind（创建后不可改，与 API 一致），HTTP JSON 表单覆盖 URL / 鉴权 / 分页；**映射部分现在由两种 pull kind 共用**，见 §13.1。
 

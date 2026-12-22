@@ -26,7 +26,7 @@ to rediscover the product.
 
 | Requirement (L3) | Signet mechanism | Where to configure | Evidence |
 |---|---|---|---|
-| Network architecture — boundary protection, access control | Global per-IP rate limit (default 300 req/min, `429` beyond) | `SIGNET_RATE_LIMIT_PER_MINUTE` | HTTP 429 class in `/metrics`; request-latency histograms |
+| Network architecture — boundary protection, access control | Global per-IP rate limit (default 300 req/min, `429` beyond); multi-replica deployments share one budget via the opt-in Postgres-backed window | `SIGNET_RATE_LIMIT_PER_MINUTE`; `SIGNET_RATE_LIMIT_SHARED` | HTTP 429 class in `/metrics`; request-latency histograms |
 | Communication transport — cryptography for confidentiality/integrity | Signet does not terminate TLS; the reverse proxy owns https. An **https effective issuer** turns on `Secure` cookies and `Strict-Transport-Security` (180 days) on every response | Dashboard → Settings → Server identity (**Require HTTPS** switch refuses saving an http issuer); proxy config | `server.require_https` / `settings.https_policy` audit; HSTS header |
 | Intrusion prevention — attack protection | CAPTCHA on sign-up/sign-in paths; **fails closed** (a misconfigured gate answers `503`, never silently passes) | Settings → CAPTCHA | `settings.captcha_update` / `settings.captcha_reset` audit |
 | Intrusion prevention — address trustworthiness | Client IP is taken from `X-Forwarded-For` **only** when the direct peer is in the trusted-proxies list (first untrusted hop from the right); otherwise the peer address is used, so a forged header cannot move an allowlist or an audit row | `SIGNET_TRUSTED_PROXIES` | §2.4 of security.md; every audit row's `ip` |

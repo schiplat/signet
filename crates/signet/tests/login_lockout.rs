@@ -8,7 +8,7 @@
 //! handful the policy promises. The attempt is now claimed before the check,
 //! with one conditional UPDATE.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

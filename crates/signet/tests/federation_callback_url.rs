@@ -16,7 +16,7 @@
 //! Deliberately not covered: that the route is actually *mounted* at this path.
 //! That needs a router-level test, and the suite has none.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 #[test]
 fn the_callback_url_is_the_documented_shape() {

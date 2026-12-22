@@ -7,7 +7,7 @@
 //! plausible count, it just also signs the user out of the device they are
 //! holding, or leaves a session behind on a device they lost.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

@@ -12,7 +12,7 @@
 //! account for the same person, and the old one's sessions and audit attribution
 //! (`audit_logs.actor_user_id` is `ON DELETE SET NULL`) do not follow them.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

@@ -324,7 +324,9 @@ enabled subscription, so this page lives next to **Audit logs**.
   rendering and signature verification) or **Generic** (raw JSON plus an
   `x-signet-signature` HMAC header)
 - The edit dialog rotates the URL, the kind and the signing secret, toggles
-  delivery on/off, and replaces the event subscription
+  delivery on/off, replaces the event subscription, and toggles **Health
+  alerts** (operational alerts — sync stale / conflicts / outbox backlog — in
+  Alertmanager webhook shape; deploy.md §4.8)
 - A **Delivery history** dialog per subscription: paged, one row per outbox
   attempt with the action, the attempt number, status and duration; a failed row
   expands to the transport error and the receiver's own (truncated) response body

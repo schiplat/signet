@@ -52,9 +52,10 @@ yet and are listed here so no page promises them:
 | SMS-verified phone binding | `phone` is unverified contact information; binding needs an SMS gateway plus sending rate limits and replay protection |
 | RFC 5424 syslog delivery | Webhook delivery already carries every event; a native syslog outlet (filters, severity, transport) is future work |
 
-Deliberately out of scope: SAML, horizontal scaling with multiple active
-instances, hierarchical department-prefix matching, and WebAuthn attestation
-pinning (any WebAuthn authenticator is accepted).
+Deliberately out of scope: SAML, horizontal scaling beyond a single active
+instance (rate limiting has an opt-in shared store; passkey ceremonies still
+assume one instance), hierarchical department-prefix matching, and WebAuthn
+attestation pinning (any WebAuthn authenticator is accepted).
 
 ## Conventions in these documents
 

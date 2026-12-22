@@ -14,7 +14,7 @@
 //! the groups with no members. So these tests use several members and more than
 //! one group, and assert on the resulting membership rather than on the calls.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

@@ -602,7 +602,7 @@ async fn test_connection(
                 Ok(c) => c,
                 Err(e) => return Ok(Json(fail(e.to_string()))),
             };
-            let fetched = connector.fetch_users(Some(1)).await;
+            let fetched = connector.fetch_users(Some(1), None).await;
             connector.unbind().await;
             match fetched {
                 Ok(entries) => !entries.is_empty(),

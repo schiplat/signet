@@ -316,6 +316,28 @@ pub async fn fail_stale_runs(
     Ok(res.rows_affected())
 }
 
+/// When this source's last successful run started, or `None` if it has never
+/// finished successfully.
+///
+/// This is the incremental-sync watermark: entries the upstream changed before
+/// that moment were already reconciled by that run, so a delta fetch only
+/// needs what changed after it. Only a fully clean run advances it — a failed
+/// or partial run may not have seen everything, and a delta built on it would
+/// silently miss those entries.
+pub async fn last_success_started_at(
+    pool: &PgPool,
+    source_id: Uuid,
+) -> AppResult<Option<DateTime<Utc>>> {
+    let at: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT MAX(started_at) FROM directory_sync_runs \
+         WHERE source_id = $1 AND status = 'succeeded'",
+    )
+    .bind(source_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(at)
+}
+
 /// Records that a running sync is still alive.
 ///
 /// Called at the start of the fetch and after each applied chunk, so the

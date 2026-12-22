@@ -726,18 +726,34 @@ and:
 Never use the DN as `external_id`: an OU change changes the DN and creates a
 duplicate account. The DN lives only in `external_dn`, for bind.
 
-### 7.4 Incremental sync (optimisation only)
+### 7.4 Incremental sync
 
 | Directory | Incremental field | Pitfall |
 |---|---|---|
-| AD | `uSNChanged` | Monotonic per DC, not global; changing DC corrupts it |
-| AD | `whenChanged` | Second precision; several changes in one second are missed |
-| OpenLDAP | `modifyTimestamp` | Second precision; needs a look-back of several minutes (kludge) |
+| AD | `uSNChanged` | Monotonic per DC, not global; changing DC corrupts it — not usable here |
+| AD | `whenChanged` | Second precision; several changes in one second are missed — covered by the overlap |
+| OpenLDAP | `modifyTimestamp` | Second precision; covered by the overlap |
 
-**Conclusion**: incremental sync is only an optimisation to reduce cost, and a
-periodic full reconciliation (especially for deletion detection) **must** remain.
-Defaults: hourly incremental + daily full. The current implementation is full
-reconciliation only; incremental can be added later.
+**Implemented as an opt-in**: an LDAP source sets `incremental_attribute`
+(`modifyTimestamp` on OpenLDAP, `whenChanged` on AD) and an HTTP JSON source
+sets `updated_since_param` (the query parameter its upstream expects, e.g.
+`updatedSince`). Org platforms page their whole tree through fixed vendor APIs
+and stay full-pull.
+
+When a configured source has a previous successful run, the next run sends a
+watermark — that run's start rewound by **5 minutes** (the upstream fields are
+second-precision; the overlap is what makes same-second changes safe) — and
+reads only what changed since. A delta is **upsert-only**: the
+absent-upstream pass is skipped, because "not in the delta" is not evidence
+that a user left. Deletion detection therefore still needs periodic full
+reconciliation — the recommended rhythm stays "frequent incremental, daily
+full".
+
+When the filtered fetch fails (an attribute the server does not index, a
+parameter it does not implement), the run falls back to a full pull instead of
+failing every sync: a wrong incremental config costs a duplicate request per
+sync, never a broken sync. The run history records the fetch in its stats —
+`mode` (`incremental` / `full`), `incremental_fallback`, and the watermark.
 
 ---
 
@@ -987,8 +1003,8 @@ polluted by INFO lines. Disable logs when consuming a pipe:
 RUST_LOG=off signet sync sources --json | jq -r '.[].code'
 ```
 
-Logs follow the [logging rules](../.cursor/rules/logging.mdc): static messages +
-structured fields. `APP_ENV=production` switches to single-line JSON.
+Logs follow the structured-logging rules: static messages + structured
+fields. `APP_ENV=production` switches to single-line JSON.
 
 ---
 
@@ -1121,7 +1137,7 @@ events would bury it:
 
 ### 11.3 Logs
 
-Follow the [logging rules](../.cursor/rules/logging.mdc): static messages +
+Follow the structured-logging rules: static messages +
 structured fields (`source_code`, `run_id`, `scanned`, `created`, `updated`,
 `disabled`, `conflicts`, `elapsed_ms`); errors in an `error` field. **Never** log
 passwords, service-account credentials or bind passwords.
@@ -1203,8 +1219,8 @@ Configuration (`kind = 'http_json'`; `config` uses explicit dotted paths and
   department is a JSON path, not a directory attribute. Upstream filtering
   embedded in the URL (`?dept=eng`) belongs to the upstream and is invisible to
   Signet, so it **does not replace** the predicates here;
-- **Incremental**: still unimplemented; full reconciliation only (as with LDAP,
-  §7.4).
+- **Incremental**: opt in with `updated_since_param` (§7.4); without it, full
+  reconciliation as before.
 
 Dashboard: creating a source lets you choose the kind (immutable afterwards,
 matching the API); the HTTP JSON form covers URL / auth / pagination; **the

@@ -93,7 +93,7 @@ OIDC 授权码模式的关键跳转发生在**用户浏览器**：
 Issuer: https://sso.example.com
 ```
 
-Discovery（计划支持）：
+Discovery（已支持）：
 
 ```text
 GET https://sso.example.com/.well-known/openid-configuration
@@ -108,7 +108,7 @@ GET https://sso.example.com/.well-known/openid-configuration
 | `/oauth/revoke` | POST | 可选：撤销 refresh / access |
 | `/oauth/userinfo` | GET | 用户信息（需 access_token） |
 | `/oauth/jwks` | GET | 公钥集，供客户端验 `id_token` |
-| `/oauth/logout` 或 OIDC `end_session_endpoint` | GET/POST | 统一登出（二期可完善） |
+| `/oauth/end_session`（OIDC `end_session_endpoint`） | GET/POST | 统一登出：GET 需带 `id_token_hint`，POST 可凭会话 Cookie；含 Back-Channel Logout |
 | `/health` | GET | 探活，公开 |
 
 登录页与管理台同域托管（`/login`、`/activity`、`/overview`、`/users`、`/clients`、`/audit-logs`、`/settings`、`/integrations`）。Dashboard JSON API 统一 **`/api/v1/*`**（见 [api-v1.md](./api-v1.md)）。

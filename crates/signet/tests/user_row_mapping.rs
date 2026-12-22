@@ -12,7 +12,7 @@
 //! about row mapping, not about behaviour: a mock would not have caught this,
 //! because the failure is in the shape of the result set.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

@@ -6,7 +6,7 @@
 //! ownership (SCIM/directory nodes refuse rename and deletion; membership
 //! edits land in `directory_groups`, the column the source itself writes).
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

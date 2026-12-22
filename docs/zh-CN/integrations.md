@@ -323,7 +323,7 @@ curl -s -X PATCH "$ISSUER/scim/v2/Groups/grp-001" -H "$AUTH" -H "$JSON" \
 - 创建的用户角色固定为 `user`（非 admin/manager）；无公开注册。
 - **staff 账号不在 SCIM 的权限范围内。** 对 admin / manager 的 `PUT`、`PATCH`、`DELETE` 一律返回 **403**，除非该账号是 SCIM 自己创建的（或在被提升之前就已由 SCIM 托管）—— 这枚 bearer token 用来推送用户，不等于授予 Signet 的管理权。通过写入来接管普通的本地账号仍然可行。
 - **会禁用最后一个活跃管理员的写入会被拒绝**（**400**），理由与管理端 API 的拒绝相同：没有活跃管理员时 `/setup` 会重新开放。
-- **组 PATCH 目前仅支持「增加成员」**（把用户 UUID 加入组），未实现按 `op` 的 remove/replace 语义；删除组会把成员从 `users.groups[]` 移除。
+- **组 PATCH 支持 `add` / `remove` / `replace` 三种 `op`**（`members` 属性；`remove` 可带 `members[value eq "<id>"]` 过滤或省略值表示清空，`replace` 表示成员集合整体替换）；对 `displayName` 等其他属性的操作会被忽略而非误当成员变更；删除组会把成员从 `users.groups[]` / `directory_groups[]` 两列都移除。
 - `bulk`、`filter`、`sort`、`etag`、`changePassword` 等能力在 `ServiceProviderConfig` 中声明为 `supported: false`。请求若仍带 `filter`，返回 **400** 而不是静默返回整个目录。
 - 未配置 token 时整体禁用；token 明文不落库（只存哈希），生成后仅展示一次。
 

@@ -389,9 +389,12 @@ curl -s -X PATCH "$ISSUER/scim/v2/Groups/grp-001" -H "$AUTH" -H "$JSON" \
 - **A write that would disable the last active administrator is refused**
   (**400**), for the same reason the admin API refuses: `/setup` re-opens when
   no active administrator is left.
-- **Group PATCH currently supports adding members only** (appending a user UUID);
-  the `op`-based remove/replace semantics are not implemented. Deleting a group
-  removes its members from `users.groups[]`.
+- **Group PATCH supports `add`, `remove` and `replace` on `members`** (a
+  `remove` may carry a `members[value eq "<id>"]` filter or omit the value to
+  clear the group; `replace` swaps the whole membership). Operations on other
+  attributes such as `displayName` are ignored rather than mistaken for a
+  membership change. Deleting a group removes its members from both
+  `users.groups[]` and `users.directory_groups[]`.
 - `bulk`, `filter`, `sort`, `etag` and `changePassword` are declared
   `supported: false` in `ServiceProviderConfig`. A request that still sends
   `filter` gets **400** rather than silently receiving the whole directory.

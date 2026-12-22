@@ -13,7 +13,7 @@
 //!   administrator action; group membership edits obey the role boundary; the
 //!   `groups` arrays refuse upstream-owned group names.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

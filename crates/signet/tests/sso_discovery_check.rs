@@ -8,7 +8,7 @@
 //! `{"ok": false, "error": …}` with a 200 status: the dialog shows the reason
 //! inline instead of unwrapping an HTTP error.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

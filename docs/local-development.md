@@ -76,9 +76,8 @@ folder must exist before `cargo build`).
 - Access logs come from `crates/signet/src/http/access_log.rs`: single line,
   structured fields (`request_id` / `method` / `path` / `query` / `ip` / `status` /
   `latency_ms`), with `2xx/3xx` at `INFO`, `4xx` at `WARN`, `5xx` at `ERROR`
-- Logging goes through `tracing`; see
-  [.cursor/rules/logging.mdc](../.cursor/rules/logging.mdc): static messages plus
-  structured fields, errors in an `error` field, single-line JSON in production
+- Logging goes through `tracing`: static messages plus structured fields,
+  errors in an `error` field, single-line JSON in production
   (`APP_ENV=production`)
 - `GET /metrics` exposes Prometheus metrics on a **separate listener** (loopback
   by default; `SIGNET_METRICS_BIND`) — never on the public API port

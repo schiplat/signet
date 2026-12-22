@@ -10,7 +10,7 @@
 //! arm each, so the variant *is* the status for these two; asserting the
 //! status would only re-test that match.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 
