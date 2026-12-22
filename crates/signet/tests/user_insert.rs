@@ -11,7 +11,7 @@
 //! missing from the other surfaces as a silently wrong or missing field, not as
 //! an error. The round trip fails when the two lists disagree.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

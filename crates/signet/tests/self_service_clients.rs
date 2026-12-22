@@ -7,7 +7,7 @@
 //! defaults (grants, PKCE, allowlist off) are asserted once so the form cannot
 //! silently drift from the RFC 7591 registration defaults.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

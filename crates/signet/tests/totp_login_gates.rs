@@ -17,7 +17,7 @@
 //! the `signet_mfa` challenge cookie the login issued, because the cookie hand
 //! off is part of what is under test.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

@@ -27,7 +27,7 @@
 //! fixed endpoints at `http://127.0.0.1:{port}`. A CI run never touches the
 //! internet.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

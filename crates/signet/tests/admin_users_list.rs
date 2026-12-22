@@ -11,7 +11,7 @@
 //! tests pin the parts that differ, plus the two properties paging needs: stable
 //! order across pages, and decorations that belong to the page's own rows.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

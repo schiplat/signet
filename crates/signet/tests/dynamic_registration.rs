@@ -7,7 +7,7 @@
 //! allowlist). `client_name` must survive into the dashboard's Name column —
 //! dropping it made registered clients anonymous.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

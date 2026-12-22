@@ -11,7 +11,7 @@
 //! `Config::from_env` rejects a trailing slash on `SIGNET_ISSUER` but does not
 //! validate `SIGNET_PUBLIC_BASE_URL`, so trimming cannot be left to the loader.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

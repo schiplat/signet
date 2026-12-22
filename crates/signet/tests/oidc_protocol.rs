@@ -11,7 +11,7 @@
 //!   `unsupported_grant_type`, `invalid_grant`) instead of prose, and a 401
 //!   carries `WWW-Authenticate`.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

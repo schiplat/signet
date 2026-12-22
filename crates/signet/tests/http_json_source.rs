@@ -12,7 +12,7 @@
 //! because the state is built with `outbound_allow_private = true`, which is
 //! itself the property under test in the refusal case.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

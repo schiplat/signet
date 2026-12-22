@@ -8,7 +8,7 @@
 //! not drift apart. The pure half runs everywhere; the DB half walks the
 //! `app_settings` row and its fallback.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

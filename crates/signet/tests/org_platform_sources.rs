@@ -21,7 +21,7 @@
 //! directly with the test-only `base_url_override` and drive the connector
 //! against a loopback stub.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

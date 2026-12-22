@@ -6,7 +6,7 @@
 //! swapped them under each other would be testing the race rather than the
 //! feature.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

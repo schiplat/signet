@@ -14,7 +14,7 @@
 //! disable, and an operator reading the run history has to be able to tell which
 //! one happened.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 use serde_json::json;
 use signet::directory::plan::{

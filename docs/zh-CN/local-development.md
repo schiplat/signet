@@ -62,5 +62,5 @@ cd .. && cargo build -p signet
 
 - 所有请求响应带 **`x-request-id`**（透传 / 自动生成 UUIDv4），用于链路关联
 - 访问日志由 `crates/signet/src/http/access_log.rs` 统一输出：单行、结构化字段（`request_id` / `method` / `path` / `query` / `ip` / `status` / `latency_ms`），`2xx/3xx` 为 `INFO`，`4xx` 为 `WARN`，`5xx` 为 `ERROR`
-- 日志走 `tracing`，规范见 [.cursor/rules/logging.mdc](../../.cursor/rules/logging.mdc)：静态消息 + 结构化字段，错误用 `error` 字段，生产（`APP_ENV=production`）输出单行 JSON
+- 日志走 `tracing`，遵循结构化日志规范：静态消息 + 结构化字段，错误用 `error` 字段，生产（`APP_ENV=production`）输出单行 JSON
 - `GET /metrics` 在**独立监听**上暴露 Prometheus 指标（默认仅回环，`SIGNET_METRICS_BIND` 可改/关），不在公开 API 端口

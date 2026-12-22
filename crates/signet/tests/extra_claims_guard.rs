@@ -9,7 +9,7 @@
 //! identity that was not theirs — then sign in to that RP as anyone. The tests
 //! pin the three lines of the fix.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

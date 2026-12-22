@@ -5,7 +5,7 @@
 //! Export must be formula-neutralized (user-chosen fields land in spreadsheet
 //! cells) and staff-only.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

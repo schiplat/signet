@@ -12,7 +12,7 @@
 //! Driven through the real routers because the earlier gap was the wiring: the
 //! guards read the directory link and found nothing for a SCIM user.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

@@ -19,7 +19,7 @@
 //! the private-target refusal is asserted here too: making the probe reachable
 //! must not have opened a path around [`signet::outbound`].
 //!
-//! Test code never lives in `src/` - see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

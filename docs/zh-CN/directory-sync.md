@@ -691,7 +691,7 @@ CLI **不是**轻量客户端：它复用 `build_state`，因此启动时会做�
 RUST_LOG=off signet sync sources --json | jq -r '.[].code'
 ```
 
-日志本身遵循 [日志规范](../../.cursor/rules/logging.mdc)：静态消息 + 结构化字段。`APP_ENV=production` 时为单行 JSON。
+日志本身遵循结构化日志规范：静态消息 + 结构化字段。`APP_ENV=production` 时为单行 JSON。
 
 ---
 
@@ -782,7 +782,7 @@ SCIM push 侧（§14）另有一组，粒度是**每个请求一条**，而不�
 
 ### 11.3 日志
 
-遵循 [日志规范](../../.cursor/rules/logging.mdc)：静态消息 + 结构化字段（`source_code`、`run_id`、`scanned`、`created`、`updated`、`disabled`、`conflicts`、`elapsed_ms`）；错误放 `error` 字段。**禁止**记录密码、服务账号凭据、bind 密码。
+遵循结构化日志规范：静态消息 + 结构化字段（`source_code`、`run_id`、`scanned`、`created`、`updated`、`disabled`、`conflicts`、`elapsed_ms`）；错误放 `error` 字段。**禁止**记录密码、服务账号凭据、bind 密码。
 
 ---
 

@@ -3,7 +3,7 @@
 //! one is removed. Previously the notification was fire-and-forget and a
 //! single receiver blip or process restart lost it for good.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

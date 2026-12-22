@@ -1003,8 +1003,8 @@ polluted by INFO lines. Disable logs when consuming a pipe:
 RUST_LOG=off signet sync sources --json | jq -r '.[].code'
 ```
 
-Logs follow the [logging rules](../.cursor/rules/logging.mdc): static messages +
-structured fields. `APP_ENV=production` switches to single-line JSON.
+Logs follow the structured-logging rules: static messages + structured
+fields. `APP_ENV=production` switches to single-line JSON.
 
 ---
 
@@ -1137,7 +1137,7 @@ events would bury it:
 
 ### 11.3 Logs
 
-Follow the [logging rules](../.cursor/rules/logging.mdc): static messages +
+Follow the structured-logging rules: static messages +
 structured fields (`source_code`, `run_id`, `scanned`, `created`, `updated`,
 `disabled`, `conflicts`, `elapsed_ms`); errors in an `error` field. **Never** log
 passwords, service-account credentials or bind passwords.

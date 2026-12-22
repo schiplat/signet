@@ -33,7 +33,7 @@ Fix MFA disable flow when policy is enforced
 ```
 
 Keep the subject under ~72 characters; add a body for the "why" when needed.
-This is enforced as a project rule (see `.cursor/rules/git-commit-english.mdc`).
+Commit messages are English only — subject, body, and PR titles/descriptions.
 
 ## Code style
 
@@ -46,9 +46,9 @@ cargo test
 ```
 
 - Follow `rustfmt` and `clippy` (CI fails on warnings).
-- Logging must follow [.cursor/rules/logging.mdc](./.cursor/rules/logging.mdc):
-  static messages, structured key-value fields, errors in an `error` field.
-  Never interpolate dynamic values into the log message.
+- Logging is structured: static messages, key-value fields, errors in an
+  `error` field. Never interpolate dynamic values into the log message, and
+  never log secrets or personal data.
 
 ### Dashboard (Vue 3)
 

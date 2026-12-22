@@ -9,7 +9,7 @@
 //! administrator never sets another's password, email or username — the
 //! credential path is the triggered reset link.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

@@ -8,7 +8,7 @@
 //! background job. `("active", true)` failed the other way. Neither combination
 //! is expressible now, and these tests hold both halves of the pairing down.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

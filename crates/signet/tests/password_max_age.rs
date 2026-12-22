@@ -8,7 +8,7 @@
 //! the credential, and no local change could clear the flag), and a row that
 //! never recorded `password_changed_at` cannot be aged.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 

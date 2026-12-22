@@ -11,7 +11,7 @@
 //! target (a manager must not be able to include an admin in the selection), and
 //! the count still reflects only the accounts that actually changed.
 //!
-//! Test code never lives in `src/` — see `.cursor/rules/test-directory.mdc`.
+//! Integration tests live in `crates/signet/tests/`, never inline in `src/` sources.
 
 mod common;
 
