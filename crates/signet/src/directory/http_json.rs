@@ -29,11 +29,17 @@ use serde_json::Value;
 ///
 /// `limit` caps how many entries are returned, matching the LDAP connector: it
 /// exists for trial runs, and the caller turns off reconciliation accordingly.
+///
+/// `updated_since` carries the incremental watermark (an RFC3339 timestamp)
+/// when the run reads a delta: it is sent as the configured query parameter on
+/// every page request, and the caller answers only for entries changed since
+/// it. `None` — or a source with no `updated_since_param` — is the full pull.
 pub async fn fetch_users(
     cfg: &HttpJsonConfig,
     credential: Option<&str>,
     allow_private: bool,
     limit: Option<usize>,
+    updated_since: Option<&str>,
 ) -> AppResult<Vec<UpstreamUser>> {
     let mut out: Vec<UpstreamUser> = Vec::new();
     let mut pages = 0u32;
@@ -44,7 +50,7 @@ pub async fn fetch_users(
     };
 
     loop {
-        let url = page_url(cfg, &cursor, page_number)?;
+        let url = page_url(cfg, &cursor, page_number, updated_since)?;
         let body = get_json(&url, cfg, credential, allow_private).await?;
         pages += 1;
 
@@ -100,7 +106,7 @@ pub async fn fetch_users(
                 if entries.len() < *size as usize {
                     break;
                 }
-                let probe_url = page_url(cfg, &None, page_number.saturating_add(1))?;
+                let probe_url = page_url(cfg, &None, page_number.saturating_add(1), updated_since)?;
                 match get_json(&probe_url, cfg, credential, allow_private).await {
                     Ok(probe_body) => {
                         let probe = entries_at(&probe_body, &cfg.users_path)?;
@@ -150,6 +156,9 @@ pub async fn fetch_sample(
             Pagination::Page { start, .. } => *start,
             _ => 1,
         },
+        // The probe shows the raw mapping, not a delta; it always reads page
+        // one of the full listing.
+        None,
     )?;
     let body = get_json(&url, cfg, credential, allow_private).await?;
     let entries = entries_at(&body, &cfg.users_path)?;
@@ -186,11 +195,15 @@ fn truncated_at_max_pages(max_pages: u32) -> AppError {
 /// The page number and cursor are appended as query parameters on top of
 /// whatever the configured URL already carries: many endpoints are a fixed path
 /// with an embedded filter, and dropping it would silently return a different
-/// set on page 2.
-fn page_url(
+/// set on page 2. `updated_since` appends the incremental watermark the same
+/// way, so it rides along on every page of the walk.
+///
+/// `pub` for the tests that pin the URL assembly.
+pub fn page_url(
     cfg: &HttpJsonConfig,
     cursor: &Option<String>,
     page_number: u32,
+    updated_since: Option<&str>,
 ) -> AppResult<reqwest::Url> {
     let mut url = reqwest::Url::parse(cfg.url.trim())
         .map_err(|_| AppError::bad_request("http_json url is not a valid URL"))?;
@@ -210,6 +223,11 @@ fn page_url(
             if let Some(cursor) = cursor {
                 url.query_pairs_mut().append_pair(param, cursor);
             }
+        }
+    }
+    if let Some(param) = &cfg.updated_since_param {
+        if let Some(since) = updated_since.map(str::trim).filter(|s| !s.is_empty()) {
+            url.query_pairs_mut().append_pair(param, since);
         }
     }
     Ok(url)

@@ -467,7 +467,9 @@ refresh tokens are SHA-256 hashed.
 - `/health` is a readiness probe: it runs `SELECT 1` against Postgres and returns
   503 on failure, for load balancers and Kubernetes.
 - Global rate limiting per client IP (`SIGNET_RATE_LIMIT_PER_MINUTE`, default
-  300); exceeding it returns 429.
+  300); exceeding it returns 429. Multi-replica deployments can share one
+  budget across replicas with `SIGNET_RATE_LIMIT_SHARED=1` (decision from a
+  Postgres window; fails open during a database outage).
 - **Request correlation (`x-request-id`)**: a supplied header is passed through,
   otherwise a UUID is generated; it is echoed, written into the tracing span, and
   links access logs to business logs.
@@ -508,6 +510,7 @@ refresh tokens are SHA-256 hashed.
 | `SIGNET_PASSWORD_HISTORY_SIZE` | `3` | Password history depth |
 | `SIGNET_AUDIT_RETENTION_DAYS` | `180` | Audit retention |
 | `SIGNET_RATE_LIMIT_PER_MINUTE` | `300` | Requests per IP per minute |
+| `SIGNET_RATE_LIMIT_SHARED` | off | Opt-in shared window for multi-replica deployments: admission decided from one Postgres row per client IP (`rate_limit_buckets`) instead of per-process memory, so N replicas enforce one budget. Fails open when the database is unreachable; rows older than a day are swept |
 | `SIGNET_PUBLIC_BASE_URL` | — | Public base for mail and reset links |
 | `SIGNET_SMTP_HOST` / `_PORT` | — | SMTP server (without one, password reset returns 503). Configurable under Settings → Email relay (**DB > environment**, password encrypted, test send supported); the environment is a fallback |
 | `SIGNET_SMTP_USERNAME` / `_PASSWORD` | — | SMTP AUTH (optional for a trusted relay) |
@@ -530,6 +533,6 @@ encryption keys); the `build/` vs `deploy/` split is in
 
 ## 8. Not implemented
 
-SMS-verified phone binding and the Alertmanager integration are not implemented;
-the [documentation index](./README.md#not-implemented-yet) keeps the canonical
+SMS-verified phone binding is not implemented; the
+[documentation index](./README.md#not-implemented-yet) keeps the canonical
 list. `phone` is currently unverified contact information (§2.3).

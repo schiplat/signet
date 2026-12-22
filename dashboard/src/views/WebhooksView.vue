@@ -37,6 +37,7 @@ const creating = ref(false);
 const formUrl = ref("");
 const formKind = ref<WebhookKind>("feishu");
 const formSecret = ref("");
+const formHealthAlerts = ref(false);
 const formErr = ref("");
 
 const deliveries = ref<WebhookDelivery[]>([]);
@@ -65,6 +66,7 @@ const editKind = ref<WebhookKind>("generic");
 const editSecret = ref("");
 const editClearSecret = ref(false);
 const editEnabled = ref(true);
+const editHealthAlerts = ref(false);
 const editEvents = ref("");
 const editErr = ref("");
 
@@ -99,6 +101,7 @@ function openCreate() {
   formUrl.value = "";
   formKind.value = "feishu";
   formSecret.value = "";
+  formHealthAlerts.value = false;
   formErr.value = "";
   showCreate.value = true;
 }
@@ -115,6 +118,7 @@ async function onCreate() {
       url: formUrl.value.trim(),
       kind: formKind.value,
       secret: formSecret.value.trim() || undefined,
+      health_alerts: formHealthAlerts.value,
     });
     showCreate.value = false;
     await refresh();
@@ -132,6 +136,7 @@ function openEdit(w: Webhook) {
   editSecret.value = "";
   editClearSecret.value = false;
   editEnabled.value = w.enabled;
+  editHealthAlerts.value = w.health_alerts;
   editEvents.value = w.events.join("\n");
   editErr.value = "";
 }
@@ -154,6 +159,7 @@ async function onEditSave() {
       kind: editKind.value,
       enabled: editEnabled.value,
       events,
+      health_alerts: editHealthAlerts.value,
     };
     if (editClearSecret.value) {
       patch.clear_secret = true;
@@ -432,10 +438,17 @@ function eventsLabel(w: Webhook) {
                           {{ new Date(d.created_at).toLocaleString() }}
                         </td>
                         <td class="px-2">
-                          <span class="font-mono text-foreground">{{ d.action ?? "—" }}</span>
-                          <span v-if="d.actor_email" class="ml-1.5 text-muted-foreground">
-                            · {{ d.actor_email }}
-                          </span>
+                          <!-- Health alerts have no audit event; the row names
+                               the alert instead of an action/actor pair. -->
+                          <template v-if="d.event_id === null">
+                            <span class="font-mono text-foreground">health alert</span>
+                          </template>
+                          <template v-else>
+                            <span class="font-mono text-foreground">{{ d.action ?? "—" }}</span>
+                            <span v-if="d.actor_email" class="ml-1.5 text-muted-foreground">
+                              · {{ d.actor_email }}
+                            </span>
+                          </template>
                         </td>
                         <td class="px-2 tabular-nums text-muted-foreground">{{ d.attempt }}</td>
                         <td class="px-2">
@@ -460,7 +473,10 @@ function eventsLabel(w: Webhook) {
                                (truncated) non-2xx body, kept apart so neither is
                                mistaken for the other. -->
                           <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-muted/40 px-3 py-2 font-mono text-[11px] leading-4 text-muted-foreground">{{ failureDetail(d) }}</pre>
-                          <p class="mt-1 font-mono text-[11px] text-muted-foreground/70">
+                          <p
+                            v-if="d.event_id !== null"
+                            class="mt-1 font-mono text-[11px] text-muted-foreground/70"
+                          >
                             event {{ d.event_id }}
                           </p>
                         </td>
@@ -524,6 +540,12 @@ function eventsLabel(w: Webhook) {
               <p class="type-meta mt-1 text-[11px]">
                 For Feishu, only needed if the bot has signature verification enabled.
               </p>
+            </div>
+            <div>
+              <label class="flex items-center gap-2 text-xs text-muted-foreground" :for="`${iv}-health`">
+                <input :id="`${iv}-health`" v-model="formHealthAlerts" type="checkbox" />
+                Health alerts — sync stale / conflicts / outbox backlog (Alertmanager format)
+              </label>
             </div>
             <p v-if="formErr" class="field-error">{{ formErr }}</p>
             <div class="flex justify-end gap-2 pt-1">
@@ -590,6 +612,13 @@ function eventsLabel(w: Webhook) {
               <label class="flex items-center gap-2 text-xs text-muted-foreground" :for="`${iv}-e-enabled`">
                 <input :id="`${iv}-e-enabled`" v-model="editEnabled" type="checkbox" />
                 Enabled — push audit events to this endpoint
+              </label>
+              <label
+                class="mt-2 flex items-center gap-2 text-xs text-muted-foreground"
+                :for="`${iv}-e-health`"
+              >
+                <input :id="`${iv}-e-health`" v-model="editHealthAlerts" type="checkbox" />
+                Health alerts — sync stale / conflicts / outbox backlog (Alertmanager format)
               </label>
             </div>
             <div>

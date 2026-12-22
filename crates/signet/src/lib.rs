@@ -15,6 +15,7 @@ pub mod error;
 pub mod federation;
 pub mod forward_auth;
 pub mod groups;
+pub mod health;
 pub mod http;
 pub mod maintenance;
 pub mod metrics;
@@ -81,6 +82,10 @@ pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
     // Started here rather than in `build_state`: the CLI and the tests want the
     // engine without a background loop firing syncs at them.
     directory::scheduler::spawn(state.clone());
+
+    // Push-based ops alerts (deploy.md §4.8): sync stale / conflicts /
+    // outbox backlog delivered to opted-in webhooks via the outbox.
+    health::spawn(state.clone());
 
     // Read from the conflict table rather than counted by this process, so the
     // open-conflict gauge is already right before the first run after a restart.
@@ -285,6 +290,7 @@ pub async fn build_state(cfg: Config) -> anyhow::Result<AppState> {
                 .context("build the fallback webauthn configuration")?
         }
     };
+    let rate_limit_store = cfg.rate_limit_store;
     Ok(AppState {
         pool,
         config: Arc::new(cfg),
@@ -297,7 +303,10 @@ pub async fn build_state(cfg: Config) -> anyhow::Result<AppState> {
         encryptor: Arc::new(encryptor),
         client_secret_key,
         forward_auth_key,
-        rate_limiter: Arc::new(http::ratelimit::RateLimiter::new(rate_limit_per_minute)),
+        rate_limiter: Arc::new(http::ratelimit::RateLimiter::with_store(
+            rate_limit_per_minute,
+            rate_limit_store,
+        )),
         webauthn: Arc::new(arc_swap::ArcSwap::from_pointee(webauthn)),
         passkey_challenges: auth::passkey::new_store(),
     })

@@ -223,14 +223,16 @@ initialised instance — see [security.md §2.10](./security.md) for the model.
 ## 4.7 Supported topology: a single active instance
 
 Signet is designed and verified for a **single active instance**. Three pieces of
-in-process state — the rate-limit buckets, the passkey challenge store, and the
-runtime-settings snapshot (except challenges already persisted) — are not shared
-across replicas. Behind a load balancer this shows up as: the rate-limit budget
-multiplied by the replica count, passkey sign-in failing without sticky sessions,
-and setting changes taking up to 30 seconds to reach other replicas. Everything
-else — sessions, SCIM, audit, sync mutual exclusion, and the outbox (its
-worker claims rows with `FOR UPDATE SKIP LOCKED`, so replicas split the queue
-rather than double-deliver) — lives in the database and is replica-safe.
+in-process state — the rate-limit buckets (shareable, see below), the passkey
+challenge store, and the runtime-settings snapshot (except challenges already
+persisted) — are not shared across replicas by default. Behind a load balancer
+this shows up as: the rate-limit budget multiplied by the replica count (until
+`SIGNET_RATE_LIMIT_SHARED=1` opts into the shared window), passkey sign-in
+failing without sticky sessions, and setting changes taking up to 30 seconds to
+reach other replicas. Everything else — sessions, SCIM, audit, sync mutual
+exclusion, and the outbox (its worker claims rows with `FOR UPDATE SKIP LOCKED`,
+so replicas split the queue rather than double-deliver) — lives in the database
+and is replica-safe.
 
 The federated-OIDC discovery cache is also process-local (see below); unlike
 the three above, a miss there is only an extra upstream fetch and never changes
@@ -238,21 +240,27 @@ a protocol decision.
 
 Runtime settings and the signing-key ring both re-read every 30 seconds, so that
 interval bounds cross-replica propagation (`signet keys rotate` also hot-loads
-per replica, no restart). Before scaling horizontally, design a shared store for
-challenges and rate limits — do not just attach a load balancer.
+per replica, no restart). Before scaling horizontally, switch the rate limiter
+to its shared store (below) and design a shared store for passkey challenges —
+do not just attach a load balancer.
 
-The three in-process caches are deliberate trade-offs, not oversights:
+The in-process caches are deliberate trade-offs, not oversights:
 
 - **Passkey ceremony state** stays in memory. Upstream `webauthn-rs` puts
   serialisation of that state behind the `danger-allow-state-serialisation`
   feature and explicitly warns against using it; persisting `CeremonyState`
   would require that "danger" switch and violate fail-closed. Multi-replica
   passkey sign-in needs sticky sessions or an upstream-supported state export.
-- **Rate-limit buckets** stay in memory. Shared storage (DB counters, Redis) is
-  possible but adds a dependency or per-request write amplification, with no
-  benefit for a single instance. Each replica counts independently: N replicas
-  grant an attacker N times the budget, so scale the budget per replica or
-  rate-limit at the ingress.
+- **Rate-limit buckets** are in memory **by default** (single instance, zero
+  extra cost). Multi-replica deployments opt into a shared window with
+  `SIGNET_RATE_LIMIT_SHARED=1`: every replica then takes the admission decision
+  from one `rate_limit_buckets` row per client IP in Postgres, so N replicas
+  enforce one budget instead of N. The trade is one conditional upsert per
+  admitted request, and the window **fails open** during a database outage
+  (rate limiting blunts abuse; it must not turn a degraded dependency into a
+  full outage — every skip is logged). Rows older than a day are swept by
+  maintenance. The per-replica memory limiter stays the default: enable the
+  shared switch only when replicas actually share one database.
 - **The federated OIDC discovery cache** (5-minute TTL) stays in memory. It is
   a latency optimisation, not correctness state: a cache miss only costs that
   replica one extra upstream request and never affects any protocol check.
@@ -281,13 +289,29 @@ fails startup.
 
 ## 4.8 Alerting (Alertmanager)
 
-`deploy/prometheus-alerts.yml` ships a rule set for the metrics the instance
-exposes on the metrics socket: sync staleness, open conflicts, outbox backlog
-and drops, and sync failures. Copy it into your Prometheus rules and reference
-it from `rule_files`; the expressions assume a `signet` job label. The dropped
-and backlog alerts are the ones that matter for security alerts specifically —
-they fire when notifications stop arriving, which no in-app signal can tell
-you.
+Two complementary halves:
+
+**Pull** — `deploy/prometheus-alerts.yml` ships a rule set for the metrics the
+instance exposes on the metrics socket: sync staleness, open conflicts, outbox
+backlog and drops, and sync failures. Copy it into your Prometheus rules and
+reference it from `rule_files`; the expressions assume a `signet` job label.
+The dropped and backlog alerts are the ones that matter for security alerts
+specifically — they fire when notifications stop arriving, which no in-app
+signal can tell you.
+
+**Push** — for deployments without a scraper, Signet evaluates the same
+conditions itself every five minutes (scheduled directory sources without a
+successful run in over 24h; open sync conflicts; an outbox backlog beyond 50
+rows) and delivers **Alertmanager-webhook-shaped payloads** (version-4 JSON)
+through the durable outbox, so a receiver blip or restart loses nothing.
+Opt-in per receiver — the Webhooks dialog's **Health alerts** switch
+(`health_alerts` on the API); audit-event consumers are untouched unless they
+ask. Firing follows the rule set's `for:` semantics: a condition notifies on
+the evaluation after its hold elapsed (immediately for sync staleness, 1h for
+conflicts, 15m for the backlog), a still-firing condition re-notifies every 12
+hours, and a cleared condition sends one `resolved` push. The generic HMAC
+signature covers these deliveries like any other; their delivery-history rows
+carry no audit event.
 
 ---
 

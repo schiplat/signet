@@ -313,6 +313,7 @@ async fn a_single_page_listing_is_mapped_into_upstream_users() {
         None,
         state.config.outbound_allow_private,
         None,
+        None,
     )
     .await
     .expect("the listing must be read");
@@ -367,6 +368,7 @@ async fn cursor_pagination_follows_the_next_link_and_stops_at_the_end() {
         None,
         state.config.outbound_allow_private,
         None,
+        None,
     )
     .await
     .expect("both pages must be read");
@@ -419,6 +421,7 @@ async fn page_pagination_that_reaches_max_pages_with_more_data_is_an_error() {
         None,
         state.config.outbound_allow_private,
         None,
+        None,
     )
     .await
     .unwrap_err()
@@ -464,6 +467,7 @@ async fn page_pagination_on_a_short_page_stops_without_a_probe() {
         None,
         state.config.outbound_allow_private,
         None,
+        None,
     )
     .await
     .expect("a short page at the bound ends the listing");
@@ -496,6 +500,7 @@ async fn page_pagination_on_a_full_last_page_is_verified_with_one_extra_request(
         &cfg,
         None,
         state.config.outbound_allow_private,
+        None,
         None,
     )
     .await
@@ -538,6 +543,7 @@ async fn cursor_pagination_that_reaches_max_pages_with_more_pages_is_an_error() 
         &cfg,
         None,
         state.config.outbound_allow_private,
+        None,
         None,
     )
     .await
@@ -624,6 +630,7 @@ async fn the_limit_caps_the_entries_and_the_requests() {
         None,
         state.config.outbound_allow_private,
         Some(2),
+        None,
     )
     .await
     .unwrap();
@@ -654,6 +661,7 @@ async fn a_bearer_credential_is_sent_and_never_when_unset() {
         Some("s3cret"),
         state.config.outbound_allow_private,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -676,6 +684,7 @@ async fn a_bearer_credential_is_sent_and_never_when_unset() {
         &cfg,
         None,
         state.config.outbound_allow_private,
+        None,
         None,
     )
     .await
@@ -703,6 +712,7 @@ async fn an_error_status_is_reported_without_echoing_the_body() {
         &cfg,
         None,
         state.config.outbound_allow_private,
+        None,
         None,
     )
     .await
@@ -735,7 +745,7 @@ async fn the_strict_policy_refuses_an_internal_address_at_fetch_time() {
     }))
     .unwrap();
 
-    let err = signet::directory::http_json::fetch_users(&cfg, None, false, None)
+    let err = signet::directory::http_json::fetch_users(&cfg, None, false, None, None)
         .await
         .unwrap_err()
         .to_string();

@@ -67,6 +67,37 @@ pub async fn enqueue_webhook(state: &AppState, event_id: Uuid, payload: &Value) 
     Ok(())
 }
 
+/// One operational health alert, enqueued durably for every receiver that
+/// opted in (`webhooks.health_alerts`).
+///
+/// The payload is Alertmanager-webhook-shaped (see `crate::health`), so an
+/// Alertmanager receiver or any JSON consumer can parse it unchanged. These
+/// deliveries carry no audit event — `event_id` stays NULL and the delivery
+/// history shows the alert itself.
+pub async fn enqueue_health_alert(state: &AppState, payload: &Value) -> Result<()> {
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM webhooks WHERE enabled AND kind IS NOT NULL AND health_alerts",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    for (webhook_id,) in &rows {
+        sqlx::query(
+            r#"
+            INSERT INTO outbox (id, kind, webhook_id, payload)
+            VALUES ($1, 'webhook', $2, $3)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(webhook_id)
+        .bind(payload)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| anyhow!("enqueue health alert delivery: {e}"))?;
+    }
+    Ok(())
+}
+
 /// One email, enqueued durably.
 ///
 /// `log_body` rides along for the dev fallback (see [`crate::email`]). The body
@@ -263,9 +294,12 @@ async fn claim_row(state: &AppState, id: Uuid) -> Result<Option<OutboxRow>> {
 /// with backoff on failure, dropped after the final attempt.
 async fn deliver_row(state: &AppState, row: OutboxRow) -> Result<()> {
     let result = match row.kind.as_str() {
-        "webhook" => match (row.webhook_id, row.event_id, row.payload) {
-            (Some(webhook_id), Some(event_id), Some(payload)) => {
-                deliver_webhook(state, webhook_id, event_id, row.attempts, &payload).await
+        // `event_id` is `None` for health-alert deliveries — they have no
+        // audit event behind them, and the delivery history renders the alert
+        // itself instead of an event link.
+        "webhook" => match (row.webhook_id, row.payload) {
+            (Some(webhook_id), Some(payload)) => {
+                deliver_webhook(state, webhook_id, row.event_id, row.attempts, &payload).await
             }
             _ => Err(anyhow!("outbox row {} is missing webhook fields", row.id)),
         },
@@ -335,7 +369,7 @@ async fn deliver_row(state: &AppState, row: OutboxRow) -> Result<()> {
 async fn deliver_webhook(
     state: &AppState,
     webhook_id: Uuid,
-    event_id: Uuid,
+    event_id: Option<Uuid>,
     attempt: i32,
     payload: &Value,
 ) -> Result<()> {

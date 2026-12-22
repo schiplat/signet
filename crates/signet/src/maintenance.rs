@@ -125,6 +125,10 @@ const RETENTION_TABLES: &[(&str, &str, i32)] = &[
     // (one day). Keeping them longer would turn a spam defence into a log of
     // attempted addresses.
     ("signup_attempts", "created_at", 1),
+    // Shared rate-limit buckets only describe traffic inside a 60-second
+    // window; a day of slack is plenty for a replica that was briefly down
+    // before its rows are indistinguishable from any other stale cache entry.
+    ("rate_limit_buckets", "updated_at", 1),
 ];
 
 /// `(table, expiry column)` pairs swept every tick.

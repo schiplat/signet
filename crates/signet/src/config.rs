@@ -60,6 +60,10 @@ pub struct Config {
     pub password_max_age_days: i64,
     pub audit_retention_days: i64,
     pub rate_limit_per_minute: usize,
+    /// Where rate-limit admission is decided: the default in-process sliding
+    /// window (single instance, zero extra cost) or a database-backed window
+    /// shared by every replica (`SIGNET_RATE_LIMIT_SHARED=1`, opt-in).
+    pub rate_limit_store: crate::http::ratelimit::RateLimitStore,
     pub email_from: String,
     pub smtp_host: Option<String>,
     pub smtp_port: u16,
@@ -220,6 +224,9 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(300),
+            rate_limit_store: env::var("SIGNET_RATE_LIMIT_SHARED")
+                .map(|raw| crate::http::ratelimit::RateLimitStore::from_env_value(&raw))
+                .unwrap_or(crate::http::ratelimit::RateLimitStore::Memory),
             email_from: env::var("SIGNET_EMAIL_FROM").unwrap_or_else(|_| "signet@localhost".into()),
             smtp_host: env::var("SIGNET_SMTP_HOST").ok(),
             smtp_port: env::var("SIGNET_SMTP_PORT")

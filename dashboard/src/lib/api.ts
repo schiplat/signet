@@ -1821,11 +1821,15 @@ export type Webhook = {
   secret_set: boolean;
   /** Subscribed audit actions; empty = every event. */
   events: string[];
+  /** Also receives operational health alerts (Alertmanager-shaped). */
+  health_alerts: boolean;
 };
 
 export type WebhookDelivery = {
   id: string;
-  event_id: string;
+  /** The audit event delivered; null for health-alert pushes, which have no
+   *  audit row behind them. */
+  event_id: string | null;
   /** The audit action behind `event_id`; null when the audit row is gone. */
   action: string | null;
   actor_email: string | null;
@@ -1861,6 +1865,7 @@ export async function createWebhook(body: {
   secret?: string;
   kind?: WebhookKind;
   events?: string[];
+  health_alerts?: boolean;
 }) {
   const res = await fetch("/api/v1/admin/webhooks", {
     method: "POST",
@@ -1880,6 +1885,7 @@ export async function patchWebhook(
     clear_secret?: boolean;
     enabled?: boolean;
     events?: string[];
+    health_alerts?: boolean;
   },
 ) {
   const res = await fetch(`/api/v1/admin/webhooks/${id}`, {

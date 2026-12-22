@@ -188,6 +188,15 @@ pub struct LdapConfig {
     pub group_name_attribute: String,
     #[serde(default = "default_page_size")]
     pub page_size: i32,
+    /// Attribute holding the entry's last-modified timestamp — OpenLDAP
+    /// `modifyTimestamp`, AD `whenChanged`. When set, a sync whose source has a
+    /// previous successful run reads only entries changed since that run
+    /// started (minus a safety overlap) instead of walking the whole
+    /// directory. The server must support filtering on the attribute; if a
+    /// filtered search fails the run falls back to a full pull, so a typo here
+    /// costs a duplicate request per sync, not a broken sync.
+    #[serde(default)]
+    pub incremental_attribute: Option<String>,
 }
 
 /// The documented defaults, `pub(crate)` so the mapping preview can assemble a
@@ -259,6 +268,13 @@ impl LdapConfig {
             if attr.trim().is_empty() {
                 return Err(
                     "display_name_attribute must be empty or a valid attribute name".into(),
+                );
+            }
+        }
+        if let Some(attr) = &self.incremental_attribute {
+            if attr.trim().is_empty() {
+                return Err(
+                    "incremental_attribute must be omitted or a valid attribute name".into(),
                 );
             }
         }
@@ -468,6 +484,15 @@ pub struct HttpJsonConfig {
     /// Departments this source may own (§7). Empty means no department scoping.
     #[serde(default)]
     pub department_values: Vec<String>,
+    /// Query parameter for incremental pulls, e.g. `updatedSince`. When set,
+    /// a sync whose source has a previous successful run sends
+    /// `?<param>=<RFC3339 watermark>` on every page request, and the upstream
+    /// answers with only the entries changed since then. An upstream that
+    /// does not implement the parameter must fail the request loudly — the
+    /// run then falls back to a full pull — rather than answering with the
+    /// whole directory (which a wrong-but-accepted parameter would look like).
+    #[serde(default)]
+    pub updated_since_param: Option<String>,
     #[serde(default)]
     pub pagination: Pagination,
 }
@@ -512,6 +537,7 @@ impl HttpJsonConfig {
             ("username_path", &self.username_path),
             ("display_name_path", &self.display_name_path),
             ("groups_path", &self.groups_path),
+            ("updated_since_param", &self.updated_since_param),
         ] {
             if value.as_deref().is_some_and(|p| p.trim().is_empty()) {
                 return Err(format!("{name} must be omitted or a valid path"));
@@ -668,6 +694,27 @@ impl SourceConfig {
             // The department tree IS the group structure of an org platform;
             // there is no separate "groups configured" switch to consult.
             Self::Org(_) => true,
+        }
+    }
+
+    /// Whether this source is configured for incremental pulls.
+    ///
+    /// A `true` answer means the connector *can* filter by a watermark when
+    /// the engine hands it one; whether a watermark exists yet (the source
+    /// needs a previous successful run) is the engine's question. Org
+    /// platforms page their whole tree through fixed vendor APIs and have no
+    /// updated-since parameter to send, so they stay full-pull.
+    pub fn incremental_ready(&self) -> bool {
+        match self {
+            Self::Ldap(cfg) => cfg
+                .incremental_attribute
+                .as_deref()
+                .is_some_and(|a| !a.trim().is_empty()),
+            Self::HttpJson(cfg) => cfg
+                .updated_since_param
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty()),
+            Self::Org(_) => false,
         }
     }
 

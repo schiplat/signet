@@ -121,7 +121,7 @@ GET https://sso.example.com/.well-known/openid-configuration
 | `/oauth/revoke` | POST | Optional: revoke refresh / access tokens |
 | `/oauth/userinfo` | GET | User info (needs an access token) |
 | `/oauth/jwks` | GET | Public key set for clients verifying `id_token` |
-| `/oauth/logout` or OIDC `end_session_endpoint` | GET/POST | Unified logout (extended in phase 2) |
+| `/oauth/end_session` (OIDC `end_session_endpoint`) | GET/POST | Unified logout: GET requires `id_token_hint`, POST may use the session cookie; incl. Back-Channel Logout |
 | `/health` | GET | Liveness, public |
 
 The sign-in page and dashboard are hosted on the same origin (`/login`,

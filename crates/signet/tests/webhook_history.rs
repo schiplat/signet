@@ -155,7 +155,7 @@ async fn attempts_are_numbered_and_a_failure_keeps_the_receivers_explanation() {
     let payload = json!({ "id": event_id, "action": "auth.login" });
 
     // Attempt 1: the receiver refuses.
-    signet::webhooks::attempt_delivery(&state, &wh, event_id, 1, &payload)
+    signet::webhooks::attempt_delivery(&state, &wh, Some(event_id), 1, &payload)
         .await
         .expect_err("a 400 must fail the delivery");
 
@@ -178,7 +178,7 @@ async fn attempts_are_numbered_and_a_failure_keeps_the_receivers_explanation() {
         url: healthy.url(),
         ..wh
     };
-    signet::webhooks::attempt_delivery(&state, &healthy_wh, event_id, 2, &payload)
+    signet::webhooks::attempt_delivery(&state, &healthy_wh, Some(event_id), 2, &payload)
         .await
         .expect("a 200 must succeed");
 
@@ -211,7 +211,7 @@ async fn a_long_response_body_is_truncated_at_a_char_boundary() {
     let (id, wh) = webhook(&state, &receiver.url(), "generic").await;
     let payload = json!({ "id": Uuid::new_v4(), "action": "user.update" });
 
-    signet::webhooks::attempt_delivery(&state, &wh, Uuid::new_v4(), 1, &payload)
+    signet::webhooks::attempt_delivery(&state, &wh, Some(Uuid::new_v4()), 1, &payload)
         .await
         .expect_err("a 403 must fail the delivery");
 

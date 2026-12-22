@@ -34,9 +34,14 @@ struct Webhook {
     /// Subscribed audit actions; empty = every event (the pre-subscription
     /// behaviour, and what existing rows read as after migration 052).
     events: Vec<String>,
+    /// Receives operational health alerts (sync stale / conflicts / outbox)
+    /// in addition to the subscribed audit events. Off by default: audit
+    /// consumers should not start seeing a different payload unasked.
+    health_alerts: bool,
 }
 
-const WEBHOOK_COLS: &str = "id, url, kind, enabled, (secret_enc IS NOT NULL) AS secret_set, events";
+const WEBHOOK_COLS: &str =
+    "id, url, kind, enabled, (secret_enc IS NOT NULL) AS secret_set, events, health_alerts";
 
 async fn list_webhooks(
     State(state): State<AppState>,
@@ -62,6 +67,9 @@ struct CreateWebhookBody {
     /// silently subscribe to nothing.
     #[serde(default)]
     events: Option<Vec<String>>,
+    /// Also receive operational health alerts (Alertmanager-shaped payloads).
+    #[serde(default)]
+    health_alerts: Option<bool>,
 }
 
 /// Validates a subscription list against the product's audit actions.
@@ -136,7 +144,8 @@ async fn create_webhook(
     let events = validate_events(body.events.as_deref())?;
     let row = sqlx::query_as::<_, Webhook>(&format!(
         r#"
-        INSERT INTO webhooks (id, url, secret_enc, kind, events) VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO webhooks (id, url, secret_enc, kind, events, health_alerts)
+        VALUES ($1, $2, $3, $4, $5, $6)
         RETURNING {WEBHOOK_COLS}
         "#,
     ))
@@ -153,6 +162,7 @@ async fn create_webhook(
     )
     .bind(&kind)
     .bind(&events)
+    .bind(body.health_alerts.unwrap_or(false))
     .fetch_one(&state.pool)
     .await?;
 
@@ -219,7 +229,9 @@ async fn delete_webhook(
 #[derive(Debug, sqlx::FromRow, Serialize)]
 struct Delivery {
     id: Uuid,
-    event_id: Uuid,
+    /// `None` for health-alert deliveries, which have no audit event behind
+    /// them; the UI renders the alert summary instead of an event link.
+    event_id: Option<Uuid>,
     action: Option<String>,
     actor_email: Option<String>,
     attempt: i16,
@@ -351,7 +363,7 @@ pub struct WebhookRef {
 pub async fn attempt_delivery(
     state: &AppState,
     wh: &WebhookRef,
-    event_id: Uuid,
+    event_id: Option<Uuid>,
     attempt: i32,
     payload: &Value,
 ) -> Result<()> {
@@ -403,25 +415,29 @@ pub async fn attempt_delivery(
         match crate::outbound::pinned_client(&wh.url, state.config.outbound_allow_private).await {
             Err(e) => (false, None, Some(e.to_string()), None),
             Ok((client, url)) => {
+                // The id the signature names: the audit event when there is
+                // one (receivers may dedupe on it), otherwise a per-attempt
+                // id for health alerts, which have no event behind them.
+                let signature_id = event_id.unwrap_or_else(Uuid::new_v4);
                 let mut req = client
                     .post(url)
                     .header("content-type", content_type)
-                    .header("x-signet-event", event_id.to_string());
+                    .header("x-signet-event", signature_id.to_string());
                 // Generic webhooks sign via header; Feishu embeds the signature
                 // in the body instead. The generic signature covers a timestamp
-                // (replay window, receiver-decided) and the event id alongside
-                // the body: `t=<ts>.id=<event_id>.<body>`.
+                // (replay window, receiver-decided) and the id alongside the
+                // body: `t=<ts>.id=<id>.<body>`.
                 if wh.kind != "feishu" {
                     if let Some(s) = secret.as_deref() {
                         let ts = chrono::Utc::now().timestamp();
-                        let signed = format!("t={ts}.id={event_id}.{body}");
+                        let signed = format!("t={ts}.id={signature_id}.{body}");
                         let sig = hmac_sha256_hex(s.as_bytes(), signed.as_bytes());
                         req = req
                             .header("x-signet-timestamp", ts.to_string())
-                            .header("x-signet-event", event_id.to_string())
+                            .header("x-signet-event", signature_id.to_string())
                             .header(
                                 "x-signet-signature",
-                                format!("sha256=t={ts},id={event_id},v1={sig}"),
+                                format!("sha256=t={ts},id={signature_id},v1={sig}"),
                             );
                     }
                 }
@@ -611,6 +627,9 @@ struct PatchWebhookBody {
     /// The full new list; empty or absent = every event.
     #[serde(default)]
     events: Option<Vec<String>>,
+    /// Whether this receiver also gets operational health alerts.
+    #[serde(default)]
+    health_alerts: Option<bool>,
 }
 
 async fn patch_webhook(
@@ -630,9 +649,11 @@ async fn patch_webhook(
         && !body.clear_secret.unwrap_or(false)
         && body.enabled.is_none()
         && body.events.is_none()
+        && body.health_alerts.is_none()
     {
         return Err(AppError::bad_request(
-            "empty patch: send at least one of url, kind, secret, clear_secret, enabled, events",
+            "empty patch: send at least one of url, kind, secret, clear_secret, enabled, \
+             events, health_alerts",
         ));
     }
 
@@ -682,6 +703,7 @@ async fn patch_webhook(
                 secret_enc = $4,
                 enabled = COALESCE($5, enabled),
                 events = COALESCE($6, events),
+                health_alerts = COALESCE($7, health_alerts),
                 updated_at = NOW()
             WHERE id = $1
             RETURNING {WEBHOOK_COLS}
@@ -693,6 +715,7 @@ async fn patch_webhook(
     .bind(&new_secret)
     .bind(body.enabled)
     .bind(&events)
+    .bind(body.health_alerts)
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -714,6 +737,9 @@ async fn patch_webhook(
     }
     if body.events.is_some() {
         changed.push("events");
+    }
+    if body.health_alerts.is_some() {
+        changed.push("health_alerts");
     }
 
     crate::audit::record(
