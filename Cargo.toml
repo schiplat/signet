@@ -43,7 +43,7 @@ tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 opentelemetry = "0.28"
-opentelemetry_sdk = { version = "0.28", features = ["rt-tokio"] }
+opentelemetry_sdk = { version = "0.32", features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.28", features = ["http-proto", "reqwest-client"] }
 tracing-opentelemetry = "0.29"
 uuid = { version = "1", features = ["v4", "serde"] }
