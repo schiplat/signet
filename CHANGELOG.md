@@ -1,4 +1,92 @@
-## [0.6.14] - 2026-12-23
+## [Unreleased]
+
+Resilience hardening for the request path and the background workers, one
+admin-surface alignment, the two god files (backend and frontend) split into
+domain modules, and the start of compile-time SQL checking plus per-route
+dashboard bundles.
+
+### Added
+
+- **Compile-time SQL checking begins** (`setup.rs`, `recovery.rs` → sqlx
+  `query!` macros; new code should follow): the macros verify SQL against the
+  schema at build time, and the descriptions live in the checked-in `.sqlx/`
+  directory so every build compiles without a database — CI and the Docker
+  image build included (`cargo sqlx prepare --workspace` regenerates; a
+  stale `.sqlx/` is a build failure, not silent drift; see CONTRIBUTING).
+  The conversion immediately caught a real one: the passwordless-account
+  probe compared a nullable `password_hash`, and the old runtime decode
+  would have errored outright on that NULL instead of reading it as "no
+  password yet".
+- **A coverage job in CI** (`workflow_dispatch` only): the full DB-backed
+  suite runs under `cargo llvm-cov`, publishing an lcov artifact and a
+  TOTAL line in the job summary. On demand rather than per-push until a
+  coverage consumer is wired up — per-push would double the suite's CI
+  minutes for an artifact nobody reads.
+- **Per-request time budget** (`SIGNET_REQUEST_TIMEOUT_SECS`, default 120): a
+  handler that outlives the budget is cancelled and answers
+  `503 {"error":"request timed out"}` instead of holding its connection
+  forever. The layer sits below the access log (cut-offs are logged with
+  their latency) and above the security headers (the response still carries
+  them and the `x-request-id`). Generous by default — the slowest legitimate
+  request is the bulk import hashing one password per row.
+- **Server-side database caps** (`SIGNET_DB_STATEMENT_TIMEOUT_MS` default
+  30000, `SIGNET_DB_IDLE_TX_TIMEOUT_MS` default 60000; `0` disables): sent as
+  session options on every pooled connection, so a runaway statement is
+  killed by PostgreSQL itself and an abandoned transaction cannot hold locks
+  and a snapshot for the life of the session. Migrations are exempt (they run
+  on their own connection): an upgrade migration building an index over a
+  large table must be allowed to finish. A bad value is a startup error, not
+  a silent fallback.
+- **Background tasks restart after a panic** (`supervise`): the outbox
+  worker, directory scheduler, maintenance sweeper, health-alert evaluator,
+  settings refresher and key watcher were one panic away from dying silently
+  for the life of the process — the `JoinHandle` nobody awaited. Each loop is
+  now supervised: the panic payload is logged and the loop restarts after
+  five seconds. Anticipated failures (a database down) keep being retried
+  inside the loop as before; supervision is for the unwinds, not the errors.
+- **E2E shell suite runs in CI**: the `e2e/` OIDC-chain / cross-instance
+  federation / key-rotation scripts used to run only when someone remembered
+  them on the lab host — exactly the coverage the 0.6.14 `return_to`
+  regression slipped past. The new `e2e` job provisions its own Postgres 16
+  service, builds the debug binary and runs `e2e/run_all.sh`.
+- **Unit tests for the audit hash chain's canonical encoding** (field
+  framing resists boundary smearing; `NULL` cannot impersonate `"-1"`;
+  genesis vs chained hashing; one-byte tamper sensitivity), the User-Agent
+  parser, and the outbox five-attempt retry contract.
+
+### Changed
+
+- **Directory and federation admin endpoints accept admin API tokens**: each
+  carried a local copy of the admin guard that read only the session cookie,
+  so a `sgn_pat_…` bearer that worked on every other `/api/v1` admin route
+  silently failed there — contradicting the documented token surface. All
+  three copies are gone; the routes now go through the shared
+  `admin::require_admin_user` (cookie or bearer, same role/status gates), and
+  a test pins the token path end to end.
+- **`admin/mod.rs` split** (3737 → 312 lines) into `users`, `stats`,
+  `import`, `tokens` and `integrations` submodules, following the layout
+  `clients.rs` already had. Pure moves: route sets, SQL and audit action
+  strings are byte-identical, and the `crate::admin::require_admin_user` /
+  `require_staff_user` / `guard_last_admin` paths other modules import are
+  unchanged.
+
+### Removed
+
+- **`tower-http`** was declared (cors + trace features) but never imported —
+  the middleware stack is hand-rolled by design. Dead weight gone; reqwest's
+  own internal tower-http dependency is unaffected.
+
+### Dashboard
+
+- **`lib/api.ts` (2751 lines, 252 exports) split into 18 domain modules**
+  under `lib/api/` (users, clients, directory, federation, settings, …) with
+  `api.ts` as a pure re-export barrel — all 38 import sites unchanged, the
+  export set verified identical, typecheck / tests / build green.
+- **Views load per route**: the 20 views were statically imported into one
+  bundle that tripped Vite's 500 kB chunk warning; they now lazy-load behind
+  the router (AppShell stays eager), so first paint ships a 265 kB shell plus
+  one page chunk (the heaviest, Directory sync, is 85 kB) instead of the
+  everything-at-once bundle.
 
 ### Fixed
 
