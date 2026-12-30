@@ -60,6 +60,10 @@ export const navEntries: NavEntry[] = [
   },
   { kind: "section", label: "Identity", staffOnly: true },
   {
+    // Naming convention (deliberate, matches 0.6.11): user-visible strings
+    // say "Applications", everything protocol-shaped — the route, the API
+    // (`/api/v1/admin/clients`), `client_id`, `api/clients.ts` — stays
+    // "client". Same split as Auth0/GitHub: don't "fix" either side.
     kind: "link",
     name: "clients",
     label: "Applications",
