@@ -27,6 +27,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 pub fn router() -> Router<AppState> {
@@ -536,16 +537,29 @@ async fn add_members(
     // the same role boundary as every other mutation of a person: a manager
     // cannot add an administrator to a group (their own groups included —
     // otherwise the boundary is a detour away from being self-service).
-    for user_id in &body.user_ids {
-        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-            .bind(user_id)
-            .fetch_optional(&state.pool)
-            .await?
-            .ok_or_else(|| AppError::not_found("user not found"))?;
-        if !actor.can_mutate_role(&role) {
-            return Err(AppError::forbidden(format!(
-                "cannot modify this user's group membership (role: {role})"
-            )));
+    //
+    // One set-based read instead of a query per id: up to 500 members in one
+    // request would otherwise cost 500 round trips to answer what a single
+    // `= ANY` does — and the write below is already set-based.
+    if !body.user_ids.is_empty() {
+        let rows: Vec<(Uuid, String)> =
+            sqlx::query_as("SELECT id, role FROM users WHERE id = ANY($1::uuid[])")
+                .bind(&body.user_ids)
+                .fetch_all(&state.pool)
+                .await?;
+        let roles: HashMap<Uuid, String> = rows.into_iter().collect();
+        // Same order, same first-offender errors as the per-user loop this
+        // replaced: the first missing id and the first out-of-bounds role are
+        // reported exactly as before.
+        for user_id in &body.user_ids {
+            let role = roles
+                .get(user_id)
+                .ok_or_else(|| AppError::not_found("user not found"))?;
+            if !actor.can_mutate_role(role) {
+                return Err(AppError::forbidden(format!(
+                    "cannot modify this user's group membership (role: {role})"
+                )));
+            }
         }
     }
     // The column follows the group's owner: local membership rides `users.groups`
