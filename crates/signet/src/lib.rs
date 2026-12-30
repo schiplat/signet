@@ -35,6 +35,7 @@ pub mod settings;
 pub mod setup;
 pub mod signup;
 pub mod state;
+pub mod supervise;
 pub mod webhooks;
 
 use crate::config::Config;
@@ -57,8 +58,12 @@ pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
     // Boot publishes the env value; the refresher corrects to the DB row (if
     // any) on its first tick, matching runtime-policy semantics.
     let cookie_domain_at_boot = cfg.session_cookie_domain.clone().unwrap_or_default();
+    // Read before `cfg` moves into `build_state`: the request-timeout
+    // middleware reads a process global (`http::timeout`), not the state.
+    let request_timeout = cfg.request_timeout;
     let state = build_state(cfg).await?;
     state.publish_cookie_domain(cookie_domain_at_boot);
+    http::timeout::init(request_timeout);
 
     // Server startup only (the CLI and tests want build_state without policy):
     // refuse to serve when this instance's encryption key is not the one the
@@ -178,6 +183,11 @@ pub async fn build_app(cfg: Config) -> anyhow::Result<Router> {
             http::ratelimit::track,
         ))
         .layer(axum::middleware::from_fn(metrics::track))
+        // The request budget sits below the access log (a cut-off must still
+        // be logged, with its latency) and above the feature middlewares (a
+        // cut-off response still gets the security headers and its
+        // `x-request-id`).
+        .layer(axum::middleware::from_fn(http::timeout::track))
         .layer(axum::middleware::from_fn(http::access_log::track))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -210,8 +220,8 @@ pub async fn build_state(cfg: Config) -> anyhow::Result<AppState> {
              proxy's address or CIDR"
         );
     }
-    let pool = db::connect(&cfg.database_url, cfg.db_max_connections).await?;
-    db::migrate(&pool).await?;
+    let pool = db::connect(&cfg.database_url, cfg.db_max_connections, cfg.db_timeouts()).await?;
+    db::migrate(&cfg.database_url).await?;
 
     // Operational policy: DB overrides layered over the environment. Loaded
     // once here so boot-time decisions (the rate limiter's initial budget, the

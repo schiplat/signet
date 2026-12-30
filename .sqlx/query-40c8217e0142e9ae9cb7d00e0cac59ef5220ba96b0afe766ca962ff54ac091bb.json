@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE instance_setup SET initialised = TRUE, founder_user_id = $1, initialised_at = NOW() WHERE id = TRUE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "40c8217e0142e9ae9cb7d00e0cac59ef5220ba96b0afe766ca962ff54ac091bb"
+}

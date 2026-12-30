@@ -39,7 +39,11 @@ const TICK: Duration = Duration::from_secs(60);
 /// Not started by [`crate::build_state`], so the CLI and the test harness never
 /// get a background loop they did not ask for.
 pub fn spawn(state: AppState) {
-    tokio::spawn(async move {
+    // Supervised (`crate::supervise`): the scheduler is what keeps directory
+    // accounts converging with the upstream without human hands, so a panic
+    // in one tick restarts the loop instead of silently ending every future
+    // sync for the life of the process.
+    crate::supervise::spawn("directory-scheduler", state, |state| async move {
         let mut ticker = tokio::time::interval(TICK);
         // The first tick of a `tokio` interval is immediate. Consuming it would
         // mean every process start fires a round of syncs, so skip it: a restart

@@ -51,8 +51,13 @@ const OUTBOX_BACKLOG_ROWS: i64 = 50;
 const STATE_KEY: &str = "health.alert_state";
 
 /// Starts the evaluator. Called once from `build_app`.
+///
+/// Supervised (`crate::supervise`): pushed alerts are the only channel that
+/// volunteers an outage to the operator, so a panic in one evaluation
+/// restarts the evaluator rather than silencing alerts for the life of the
+/// process.
 pub fn spawn(state: AppState) {
-    tokio::spawn(async move {
+    crate::supervise::spawn("health-alerts", state, |state| async move {
         let mut ticker = tokio::time::interval(EVALUATE_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {

@@ -27,8 +27,12 @@ const BATCH: i64 = 5_000;
 
 /// Spawns the background sweeper. Startup only — tests and the CLI drive
 /// [`sweep_once`] directly when they want it.
+///
+/// Supervised (`crate::supervise`): retention is the kind of work whose
+/// failure is invisible until someone looks for old rows, so a panic
+/// restarts the sweeper instead of ending it for the life of the process.
 pub fn spawn(state: AppState) {
-    tokio::spawn(async move {
+    crate::supervise::spawn("maintenance", state, |state| async move {
         loop {
             tokio::time::sleep(TICK).await;
             let days = state.rt().audit_retention_days;

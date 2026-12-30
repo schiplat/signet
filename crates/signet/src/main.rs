@@ -154,7 +154,7 @@ async fn main() -> anyhow::Result<()> {
                     // Every operation is audited, command-line ones included:
                     // a key pruning changes which historical tokens still
                     // verify, and that belongs on the trail.
-                    let pool = signet::db::connect(&cfg.database_url, 1).await?;
+                    let pool = signet::db::connect(&cfg.database_url, 1, cfg.db_timeouts()).await?;
                     signet::recovery::audit_cli(
                         &pool,
                         "keys.prune",
@@ -176,7 +176,7 @@ async fn main() -> anyhow::Result<()> {
                         cfg.jwt_retired_key_dir.display()
                     );
                     println!("restart signet to sign with the new key");
-                    let pool = signet::db::connect(&cfg.database_url, 1).await?;
+                    let pool = signet::db::connect(&cfg.database_url, 1, cfg.db_timeouts()).await?;
                     signet::recovery::audit_cli(
                         &pool,
                         "keys.rotate",
@@ -192,7 +192,7 @@ async fn main() -> anyhow::Result<()> {
             signet::directory::cli::AuditCommand::Verify => {
                 // Read-only over the database the instance uses; a
                 // verification changes nothing and so is not itself audited.
-                let pool = signet::db::connect(&cfg.database_url, 1).await?;
+                let pool = signet::db::connect(&cfg.database_url, 1, cfg.db_timeouts()).await?;
                 let report = signet::audit::verify_chain(&pool).await?;
                 match (report.ok, &report.break_reason) {
                     (true, _) => {
@@ -246,8 +246,12 @@ async fn main() -> anyhow::Result<()> {
         Some(SignetCommand::Admin { command }) => {
             match command {
                 signet::directory::cli::AdminCommand::Create { email } => {
-                    let pool =
-                        signet::db::connect(&cfg.database_url, cfg.db_max_connections).await?;
+                    let pool = signet::db::connect(
+                        &cfg.database_url,
+                        cfg.db_max_connections,
+                        cfg.db_timeouts(),
+                    )
+                    .await?;
                     let link = signet::recovery::admin_create(&cfg, &pool, &email).await?;
                     println!("administrator account for {email} created.");
                     println!();

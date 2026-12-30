@@ -143,6 +143,122 @@ jobs:
           SIGNET_DATABASE_URL: postgres://signet:signet@127.0.0.1:5432/signet_test
         run: cargo test -p signet
 
+  # The shell suite is the deepest integration the repo has — real cross-
+  # instance federation, the full OIDC chain with an inline TOTP generator,
+  # key rotation checked against JWKS after restart. It used to run only when
+  # someone remembered it on the lab host, which is exactly the coverage the
+  # 0.6.14 `return_to` regression slipped past: the unit tests were green
+  # while the live flow was broken. Same service shape as the `test` job, but
+  # the e2e scripts default to `postgres` as the superuser (they create and
+  # drop scratch databases), so this service provisions that user instead.
+  e2e:
+    name: E2E (OIDC / federation / ops)
+    needs: dashboard
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download dashboard dist
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dashboard-dist
+          path: dashboard/dist
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@083fe80ad9eef062785971a2d47135b1f499d5e1 # 1.96
+        with:
+          toolchain: "1.96"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+
+      # The suite drives `target/debug/signet` (start_instances.sh), so the
+      # binary is built here rather than reused from the `test` job — a debug
+      # build with a warm cache is the cheapest part of this job.
+      - name: Build debug binary
+        run: cargo build -p signet
+
+      - name: Run the e2e suite
+        env:
+          E2E_PG_USER: postgres
+          E2E_PG_PASS: postgres
+        run: bash e2e/run_all.sh
+
+  # Coverage, on demand rather than on every push: there is no coverage
+  # consumer wired up yet (no codecov/coveralls token), so a per-push run
+  # would double the suite's CI minutes for an artifact nobody reads. Run it
+  # from the Actions tab before refactoring a module or when a review asks
+  # "is this path tested?" — it runs the full DB-backed suite under
+  # instrumentation, so expect it to take a few times longer than the `test`
+  # job.
+  coverage:
+    name: Coverage (on demand)
+    needs: dashboard
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: signet
+          POSTGRES_PASSWORD: signet
+          POSTGRES_DB: signet_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U signet"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download dashboard dist
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dashboard-dist
+          path: dashboard/dist
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@083fe80ad9eef062785971a2d47135b1f499d5e1 # 1.96
+        with:
+          toolchain: "1.96"
+          components: llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+
+      - name: cargo llvm-cov
+        env:
+          SIGNET_DATABASE_URL: postgres://signet:signet@127.0.0.1:5432/signet_test
+        run: |
+          cargo llvm-cov --workspace --lcov --output-path lcov.info
+          cargo llvm-cov report | grep -E "^TOTAL" | head -1 >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lcov
+          path: lcov.info
+
   audit:
     name: Dependency audit (Rust)
     runs-on: ubuntu-latest

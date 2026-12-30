@@ -2689,7 +2689,6 @@ dependencies = [
  "tokio",
  "totp-rs",
  "tower",
- "tower-http",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
@@ -3259,7 +3258,6 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
- "tracing",
  "url",
 ]
 

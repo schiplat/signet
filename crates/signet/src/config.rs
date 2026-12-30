@@ -4,6 +4,7 @@ use std::env;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -13,6 +14,19 @@ pub struct Config {
     /// value too small for the process's own query fan-out is a deployment
     /// error rather than something to tune live.
     pub db_max_connections: u32,
+    /// Per-statement cap for pooled connections (`SIGNET_DB_STATEMENT_TIMEOUT_MS`,
+    /// 0 disables). Server-side (`db::DbTimeouts`): a runaway query is killed
+    /// by PostgreSQL itself instead of pinning a pool connection.
+    pub db_statement_timeout_ms: i64,
+    /// Cap on a transaction sitting idle between statements
+    /// (`SIGNET_DB_IDLE_TX_TIMEOUT_MS`, 0 disables) — the leak-shaped failure
+    /// a dropped `begin()` used to leave holding locks until the session died.
+    pub db_idle_tx_timeout_ms: i64,
+    /// Wall-clock budget for one HTTP request (`SIGNET_REQUEST_TIMEOUT_SECS`,
+    /// 0 disables). Generous by default because the slowest *legitimate*
+    /// request is the bulk import hashing one password per row; the
+    /// fine-grained guard is the statement timeout above.
+    pub request_timeout: Duration,
     pub http_bind: SocketAddr,
     /// `SIGNET_ISSUER` or the built-in default. The **effective** issuer may be
     /// overridden at runtime by `app_settings.server.issuer`; read it through
@@ -115,6 +129,16 @@ impl Config {
             .trim_end_matches('/')
     }
 
+    /// The pooled-connection guardrails ([`crate::db::DbTimeouts`]) the
+    /// environment asks for. Fields are already validated as non-negative in
+    /// [`Self::from_env`], so the cast loses no sign.
+    pub fn db_timeouts(&self) -> crate::db::DbTimeouts {
+        crate::db::DbTimeouts {
+            statement: Duration::from_millis(self.db_statement_timeout_ms as u64),
+            idle_in_transaction: Duration::from_millis(self.db_idle_tx_timeout_ms as u64),
+        }
+    }
+
     pub fn from_env() -> Result<Self> {
         let _ = dotenvy::dotenv();
 
@@ -168,6 +192,12 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(20),
+            // Unlike the knobs above, a bad value here is a startup error, not
+            // a silent fallback to the default: a typo that quietly dropped
+            // the cap would leave the exact behaviour the cap exists to end.
+            db_statement_timeout_ms: timeout_ms("SIGNET_DB_STATEMENT_TIMEOUT_MS", 30_000)?,
+            db_idle_tx_timeout_ms: timeout_ms("SIGNET_DB_IDLE_TX_TIMEOUT_MS", 60_000)?,
+            request_timeout: timeout_secs("SIGNET_REQUEST_TIMEOUT_SECS", 120)?,
             http_bind,
             issuer,
             issuer_from_env,
@@ -277,6 +307,41 @@ impl Config {
                 .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"))
                 .unwrap_or(false),
         })
+    }
+}
+
+/// Milliseconds from an optional `SIGNET_*` env var. Explicit errors rather
+/// than silent defaults: these values are safety caps, and a typo that
+/// quietly restored the default would leave the exact behaviour the cap
+/// exists to end. `0` is meaningful (disables the cap); anything negative or
+/// unparseable is refused.
+fn timeout_ms(var: &str, default_ms: i64) -> Result<i64> {
+    match env::var(var) {
+        Err(_) => Ok(default_ms),
+        Ok(raw) => {
+            let ms: i64 = raw
+                .trim()
+                .parse()
+                .with_context(|| format!("invalid {var} (expected milliseconds)"))?;
+            if ms < 0 {
+                bail!("{var} must be >= 0 (0 disables the cap), got {ms}");
+            }
+            Ok(ms)
+        }
+    }
+}
+
+/// Seconds from an optional `SIGNET_*` env var, same rules as [`timeout_ms`].
+fn timeout_secs(var: &str, default_secs: u64) -> Result<Duration> {
+    match env::var(var) {
+        Err(_) => Ok(Duration::from_secs(default_secs)),
+        Ok(raw) => {
+            let secs: u64 = raw
+                .trim()
+                .parse()
+                .with_context(|| format!("invalid {var} (expected seconds)"))?;
+            Ok(Duration::from_secs(secs))
+        }
     }
 }
 

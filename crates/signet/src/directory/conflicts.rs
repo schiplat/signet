@@ -18,11 +18,11 @@
 //! Everything here is `admin`-only, like the rest of [`super::api`]: a link
 //! hands an account to a directory.
 
+use crate::admin::require_admin_user;
 use crate::audit::AuditEvent;
 use crate::error::{AppError, AppResult};
 use crate::http::extract::AuditIp;
 use crate::models::User;
-use crate::roles::require_admin_role;
 use crate::state::AppState;
 use axum::extract::{Extension, Path, State};
 use axum::http::HeaderMap;
@@ -212,7 +212,7 @@ async fn list_conflicts(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> AppResult<Json<ConflictList>> {
-    require_admin(&state, &headers).await?;
+    require_admin_user(&state, &headers).await?;
     let rows = all_conflicts(&state.pool).await?;
     let owner_ids: Vec<Uuid> = rows.iter().filter_map(|r| r.owner_user_id).collect();
     let owners = load_owners(&state.pool, &owner_ids).await?;
@@ -291,7 +291,7 @@ async fn list_ignored(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> AppResult<Json<Vec<IgnoredView>>> {
-    require_admin(&state, &headers).await?;
+    require_admin_user(&state, &headers).await?;
     let rows: Vec<IgnoredView> = sqlx::query_as(
         "SELECT i.id, s.code AS source, i.external_id, i.external_dn, i.entry_email, \
          i.entry_username, i.entry_display_name, u.email AS ignored_by_email, i.ignored_at \
@@ -435,7 +435,7 @@ async fn link(
     audit_ip: Option<Extension<AuditIp>>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let row = decidable(&state, id, |o| o.link.clone()).await?;
     let owner = row.owner_user_id.expect("refused when the owner is gone");
 
@@ -487,7 +487,7 @@ async fn separate(
     audit_ip: Option<Extension<AuditIp>>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let row = decidable(&state, id, |o| o.separate.clone()).await?;
     mark_pending(&state.pool, row.id, "separate", actor.id).await?;
     record(
@@ -516,7 +516,7 @@ async fn keep_username(
     audit_ip: Option<Extension<AuditIp>>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let row = decidable(&state, id, |o| o.keep_username.clone()).await?;
     let updated = sqlx::query(
         "UPDATE directory_entries SET skip_username = TRUE \
@@ -557,7 +557,7 @@ async fn undo(
     audit_ip: Option<Extension<AuditIp>>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let row = conflict_by_id(&state, id).await?;
     if row.status != "pending" {
         return Err(AppError::conflict(
@@ -620,7 +620,7 @@ async fn ignore(
     audit_ip: Option<Extension<AuditIp>>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let row = decidable(&state, id, |o| o.ignore.clone()).await?;
 
     let mut tx = state.pool.begin().await?;
@@ -667,7 +667,7 @@ async fn unignore(
     audit_ip: Option<Extension<AuditIp>>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let removed = sqlx::query_as::<_, (String, String, String)>(
         "DELETE FROM directory_ignored_entries i USING directory_sources s \
          WHERE s.id = i.source_id AND i.id = $1 \
@@ -701,7 +701,7 @@ async fn unlink(
     audit_ip: Option<Extension<AuditIp>>,
     Path((user_id, code)): Path<(Uuid, String)>,
 ) -> AppResult<Json<Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let source = super::source::get_by_code(&state.pool, &code).await?;
     let removed = sqlx::query_as::<_, (String, bool)>(
         "DELETE FROM directory_entries WHERE user_id = $1 AND source_id = $2 \
@@ -741,7 +741,7 @@ async fn resume_username(
     audit_ip: Option<Extension<AuditIp>>,
     Path((user_id, code)): Path<(Uuid, String)>,
 ) -> AppResult<Json<Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let source = super::source::get_by_code(&state.pool, &code).await?;
     let external_id = sqlx::query_scalar::<_, String>(
         "UPDATE directory_entries SET skip_username = FALSE \
@@ -765,12 +765,6 @@ async fn resume_username(
 }
 
 // ── Shared plumbing ───────────────────────────────────────────────────────
-
-async fn require_admin(state: &AppState, headers: &HeaderMap) -> AppResult<User> {
-    let actor = crate::auth::current_user(state, headers).await?;
-    require_admin_role(&actor)?;
-    Ok(actor)
-}
 
 async fn record(
     state: &AppState,

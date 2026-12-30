@@ -244,7 +244,11 @@ pub(crate) fn valid_cookie_domain(value: &str) -> bool {
 }
 
 pub fn spawn_refresher(state: AppState) {
-    tokio::spawn(async move {
+    // Supervised (`crate::supervise`): this loop is how replicas converge and
+    // how a hot-reloaded setting reaches every other process — a dead
+    // refresher means edits only ever took effect on the replica that served
+    // them, with nothing in the logs to say so.
+    crate::supervise::spawn("settings-refresher", state, |state| async move {
         let mut ticker = tokio::time::interval(REFRESH_INTERVAL);
         ticker.tick().await; // the boot load already ran; skip tick zero
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

@@ -174,7 +174,7 @@ Signet exposes four surfaces; the full references live in `docs/`:
 
 | Workflow | Trigger | What it does |
 |----------|---------|--------------|
-| **CI** | Push / PR on source paths | Dashboard typecheck + build + runtime-dependency audit; Rust `fmt` / `clippy` (tests run locally before pushing) |
+| **CI** | Push / PR on source paths | Dashboard typecheck + build + tests + runtime-dependency audit; Rust `fmt` / `clippy`; Rust tests against a real Postgres; the `e2e/` shell suite (OIDC chain, cross-instance federation, key rotation) against live instances; coverage on demand (manual dispatch) |
 | **Release Signet Binary** | `v*` tag (or manual) | Multi-arch release binaries → GitHub Release |
 | **Build Signet Image** | After binary release succeeds | Multi-arch runtime image (`linux/amd64`, `linux/arm64`) from prebuilt binaries → **ACR** + **Docker Hub** (`${DOCKERHUB_USERNAME}/signet`) |
 

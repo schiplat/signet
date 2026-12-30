@@ -250,7 +250,9 @@ const guideSteps = computed<GuideStep[]>(() => {
       detail: mail.detail,
       status: mail.status,
       required: false,
-      to: "/settings",
+      // Deep-link the SMTP panel: the CTA says "Configure SMTP", and the
+      // bare /settings lands on Server identity, one section away from it.
+      to: "/settings?section=smtp",
       cta: "Configure SMTP",
     },
     {
@@ -702,7 +704,8 @@ const statCards = computed<StatCard[]>(() => [
       : `${stats.value?.users_active ?? 0} active · ${stats.value?.users_disabled ?? 0} disabled`,
     icon: Users,
     hue: "219 85% 62%",
-    to: "/users",
+    // The canonical path: /users survives only as a redirect to /directory.
+    to: "/directory",
   },
   {
     key: "admins",

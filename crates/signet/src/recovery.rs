@@ -68,35 +68,38 @@ pub fn cli_actor() -> crate::models::User {
 /// `AppState` to hand to the ordinary recorder: key rotation and pruning. The
 /// connection is the CLI's own; there is no webhook fan-out to drive.
 ///
-/// Column list copied from `audit::write`; keep the two in step.
+/// Column list copied from `audit::write`; keep the two in step — except the
+/// `detail` cast, spelled `$8::text::jsonb` here so the `query!` macro sees a
+/// TEXT parameter (the value is the JSON text; the server casts it) instead of
+/// requiring the sqlx `json` feature's `Value` encoding.
 pub async fn audit_cli(
     pool: &PgPool,
     action: &'static str,
     detail: serde_json::Value,
 ) -> Result<()> {
-    sqlx::query(
+    sqlx::query!(
         r#"
         INSERT INTO audit_logs (
             id, actor_user_id, actor_email, actor_role,
             action, resource_type, resource_id, detail, ip,
             user_agent, browser, os, client_id
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9, $10, $11, $12, $13)
         "#,
+        Uuid::new_v4(),
+        None::<Uuid>,
+        "cli",
+        "cli",
+        action,
+        "instance",
+        None::<String>,
+        detail.to_string(),
+        None::<String>,
+        None::<String>,
+        None::<String>,
+        None::<String>,
+        None::<String>,
     )
-    .bind(Uuid::new_v4())
-    .bind(None::<Uuid>)
-    .bind("cli")
-    .bind("cli")
-    .bind(action)
-    .bind("instance")
-    .bind(None::<String>)
-    .bind(detail.to_string())
-    .bind(None::<String>)
-    .bind(None::<String>)
-    .bind(None::<String>)
-    .bind(None::<String>)
-    .bind(None::<String>)
     .execute(pool)
     .await?;
     Ok(())
@@ -141,24 +144,31 @@ pub async fn admin_create(
         );
     }
 
-    let taken: Option<(Uuid,)> =
-        sqlx::query_as("SELECT id FROM users WHERE email = $1 OR username = $1")
-            .bind(&email)
-            .fetch_optional(pool)
-            .await?;
-    let existing = if let Some((id,)) = taken {
-        let has_password: (bool,) =
-            sqlx::query_as("SELECT (password_hash <> '') FROM users WHERE id = $1")
-                .bind(id)
-                .fetch_one(pool)
-                .await?;
-        if has_password.0 {
+    let taken = sqlx::query!(
+        "SELECT id FROM users WHERE email = $1 OR username = $1",
+        email
+    )
+    .fetch_optional(pool)
+    .await?;
+    let existing = if let Some(rec) = taken {
+        // COALESCE makes a NULL password_hash (a passwordless account) mean
+        // "no password yet"; the `!` override is what keeps the macro from
+        // wrapping it in Option — the runtime comparison this replaced would
+        // have errored outright on that NULL instead.
+        let has_password = sqlx::query!(
+            "SELECT COALESCE(password_hash <> '', FALSE) AS \"has_password!\" \
+             FROM users WHERE id = $1",
+            rec.id
+        )
+        .fetch_one(pool)
+        .await?;
+        if has_password.has_password {
             bail!("{email} already has an account");
         }
         // An account an earlier invocation created whose link was never used:
         // re-issue rather than fail — the decided rule is that an expired
         // unused link gets a fresh one. The old link dies with the mint below.
-        Some(id)
+        Some(rec.id)
     } else {
         None
     };
@@ -220,18 +230,17 @@ pub async fn admin_create(
     // this is route (1) of the first-password rule — the owner sets their own
     // password, so no forced change is stacked on top.
     let token = random_token(32);
-    sqlx::query("DELETE FROM password_reset_tokens WHERE user_id = $1")
-        .bind(id)
+    sqlx::query!("DELETE FROM password_reset_tokens WHERE user_id = $1", id)
         .execute(pool)
         .await?;
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at) \
          VALUES ($1, $2, $3, $4)",
+        Uuid::new_v4(),
+        id,
+        sha256_hex(&token),
+        Utc::now() + Duration::minutes(30)
     )
-    .bind(Uuid::new_v4())
-    .bind(id)
-    .bind(sha256_hex(&token))
-    .bind(Utc::now() + Duration::minutes(30))
     .execute(pool)
     .await?;
 
