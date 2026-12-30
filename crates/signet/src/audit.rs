@@ -1228,3 +1228,90 @@ async fn audit_log_facets(
         clients,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{chain_canonical, chain_hash, CanonicalRow};
+    use chrono::TimeZone;
+    use sha2::{Digest, Sha256};
+
+    /// Builds the canonical bytes for a row with the given identity/action and
+    /// everything else fixed, so the assertions below compare exactly one
+    /// field's contribution.
+    fn canonical<'a>(id: &'a str, action: &'a str, resource_id: Option<&'a str>) -> Vec<u8> {
+        let created = chrono::Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();
+        chain_canonical(&CanonicalRow {
+            id,
+            created_at: &created,
+            actor_email: Some("admin@example"),
+            actor_role: Some("admin"),
+            action,
+            resource_type: "user",
+            resource_id,
+            detail_text: "{}",
+            ip: Some("10.0.0.1"),
+            user_agent: None,
+            browser: Some("chrome"),
+            os: None,
+            client_id: None,
+        })
+    }
+
+    #[test]
+    fn field_boundaries_cannot_smear() {
+        // A plain concatenation cannot tell "ab"+"c" from "a"+"bc"; the
+        // per-field length prefix is what keeps two colliding rows from
+        // verifying as each other. The property is the point of the framing.
+        assert_ne!(canonical("ab", "c", None), canonical("a", "bc", None));
+    }
+
+    #[test]
+    fn a_null_field_is_not_a_literal_dash_one() {
+        // `None` frames as the marker "-1"; a row whose actual value is the
+        // string "-1" must still encode differently (its length prefix says
+        // "2" and the bytes follow), or a falsified NULL could impersonate a
+        // value.
+        assert_ne!(
+            canonical("id", "action", None),
+            canonical("id", "action", Some("-1"))
+        );
+    }
+
+    #[test]
+    fn the_genesis_hash_is_the_canonical_alone() {
+        let c = canonical("id", "action", None);
+        let expected: [u8; 32] = Sha256::digest(&c).into();
+        assert_eq!(chain_hash(None, &c), expected);
+    }
+
+    #[test]
+    fn each_row_binds_to_its_predecessor() {
+        // Chained order is prev-hash FIRST, then the canonical bytes — the
+        // inverse order would still be deterministic but would not agree with
+        // any independent verifier of the chain.
+        let c = canonical("id", "action", None);
+        let prev = [7u8; 32];
+        let mut h = Sha256::new();
+        h.update(prev);
+        h.update(&c);
+        let expected: [u8; 32] = h.finalize().into();
+        assert_eq!(chain_hash(Some(prev), &c), expected);
+    }
+
+    #[test]
+    fn a_one_byte_change_moves_the_hash() {
+        let prev = [7u8; 32];
+        let c = canonical("id", "action", None);
+        let tampered = canonical("id", "action!", None);
+        let different_prev = [8u8; 32];
+
+        assert_ne!(
+            chain_hash(Some(prev), &c),
+            chain_hash(Some(prev), &tampered)
+        );
+        assert_ne!(
+            chain_hash(Some(prev), &c),
+            chain_hash(Some(different_prev), &c)
+        );
+    }
+}
