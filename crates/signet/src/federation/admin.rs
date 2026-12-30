@@ -14,11 +14,11 @@
 //! `/auth/sso/callback-url` sits under the `/auth/` prefix but is read with
 //! admin rights: it is the value an admin pastes into the provider's console.
 
+use crate::admin::require_admin_user;
 use crate::audit::{record, AuditEvent};
 use crate::auth::current_user;
 use crate::error::{AppError, AppResult};
 use crate::http::extract::AuditIp;
-use crate::models::User;
 use crate::roles::require_admin_role;
 use crate::state::AppState;
 use axum::extract::{Extension, Path, State};
@@ -176,17 +176,11 @@ struct AdminProvider {
     updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-async fn require_admin(state: &AppState, headers: &HeaderMap) -> AppResult<User> {
-    let user = current_user(state, headers).await?;
-    require_admin_role(&user)?;
-    Ok(user)
-}
-
 async fn admin_list(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> AppResult<Json<serde_json::Value>> {
-    require_admin(&state, &headers).await?;
+    require_admin_user(&state, &headers).await?;
     let mut providers: Vec<AdminProvider> = sqlx::query_as(
         r#"
         SELECT p.code, p.provider_type, p.display_name, p.client_id, p.issuer_url,
@@ -371,7 +365,7 @@ async fn discovery_check(
     headers: HeaderMap,
     Json(body): Json<DiscoveryCheckBody>,
 ) -> AppResult<Json<Value>> {
-    require_admin(&state, &headers).await?;
+    require_admin_user(&state, &headers).await?;
     let allow_private = state.config.outbound_allow_private;
     let issuer = body.issuer.trim().trim_end_matches('/');
     if issuer.is_empty() {
@@ -474,7 +468,7 @@ async fn admin_test_provider(
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> AppResult<Json<Value>> {
-    require_admin(&state, &headers).await?;
+    require_admin_user(&state, &headers).await?;
     let row: Option<TestProviderRow> = sqlx::query_as(
         "SELECT code, provider_type, display_name, client_id, client_secret_enc, \
                 issuer_url, scopes, jit_mode, email_trust, agent_id \
@@ -596,7 +590,7 @@ async fn admin_create(
     audit_ip: Option<Extension<AuditIp>>,
     Json(body): Json<ProviderBody>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     validate_body(&body, state.config.outbound_allow_private)?;
     let allowed_email_domains = provider_domains(&body)?;
@@ -682,7 +676,7 @@ async fn admin_update(
     Path(code): Path<String>,
     Json(body): Json<ProviderBody>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     validate_body(&body, state.config.outbound_allow_private)?;
     let allowed_email_domains = provider_domains(&body)?;
@@ -802,7 +796,7 @@ async fn admin_delete(
     audit_ip: Option<Extension<AuditIp>>,
     Path(code): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     let result = sqlx::query("DELETE FROM upstream_providers WHERE code = $1")
         .bind(&code)
@@ -836,7 +830,7 @@ async fn admin_set_enabled(
     Path(code): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     let enabled = body
         .get("enabled")
@@ -886,7 +880,7 @@ async fn callback_url(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> AppResult<Json<serde_json::Value>> {
-    require_admin(&state, &headers).await?;
+    require_admin_user(&state, &headers).await?;
     Ok(Json(json!({
         // Same shape for every provider; {provider} is the configured code.
         "callback_url": super::callback_url(&state, "{provider}"),

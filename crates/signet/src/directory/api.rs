@@ -5,6 +5,7 @@
 //! The stored credential and CA body are never returned — only whether they are
 //! set — so a misdirected response cannot leak them.
 
+use crate::admin::require_admin_user;
 use crate::audit::AuditEvent;
 use crate::directory::engine::{self, Trigger};
 use crate::directory::ldap::LdapConnector;
@@ -14,7 +15,6 @@ use crate::directory::org::OrgConnector;
 use crate::directory::source::{self, SourceConfig, SourceView, SOURCE_VIEW_COLS};
 use crate::error::{AppError, AppResult};
 use crate::http::extract::AuditIp;
-use crate::roles::require_admin_role;
 use crate::state::AppState;
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::HeaderMap;
@@ -114,7 +114,7 @@ async fn list_sources(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> AppResult<Json<Vec<SourceView>>> {
-    require_admin(&state, &headers).await?;
+    require_admin_user(&state, &headers).await?;
     Ok(Json(source::list(&state.pool).await?))
 }
 
@@ -124,7 +124,7 @@ async fn create_source(
     audit_ip: Option<Extension<AuditIp>>,
     Json(body): Json<CreateSourceBody>,
 ) -> AppResult<Json<SourceView>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     let code = body.code.trim().to_string();
     source::validate_payload(
@@ -196,7 +196,7 @@ async fn update_source(
     Path(code): Path<String>,
     Json(body): Json<UpdateSourceBody>,
 ) -> AppResult<Json<SourceView>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     let existing = source::get_by_code(&state.pool, &code).await?;
     if existing.kind != body.kind {
@@ -300,7 +300,7 @@ async fn delete_source(
     audit_ip: Option<Extension<AuditIp>>,
     Path(code): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     let row = source::get_by_code(&state.pool, &code).await?;
 
@@ -360,7 +360,7 @@ async fn set_enabled(
     Path(code): Path<String>,
     Json(body): Json<EnabledBody>,
 ) -> AppResult<Json<SourceView>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let ip = crate::http::extract::audit_ip(audit_ip);
     let view = sqlx::query_as::<_, SourceView>(&format!(
         "UPDATE directory_sources SET enabled = $2, updated_at = NOW() \
@@ -409,7 +409,7 @@ async fn trigger_sync(
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     // Runs in the background; the run id lets the caller poll `/runs/{id}`.
     let run_id = engine::spawn_source(&state, &code, Trigger::Manual, Some(actor.id)).await?;
     Ok(Json(json!({ "run_id": run_id, "source": code })))
@@ -442,7 +442,7 @@ async fn probe_source(
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let actor = require_admin(&state, &headers).await?;
+    let actor = require_admin_user(&state, &headers).await?;
     let row = source::get_by_code(&state.pool, &code).await?;
     let cfg = SourceConfig::parse(&row.kind, &row.config)?;
     let credential = source::decrypt_credential(&state, &row)?;
@@ -567,7 +567,7 @@ async fn test_connection(
     headers: HeaderMap,
     Json(body): Json<TestConnectionBody>,
 ) -> AppResult<Json<Value>> {
-    require_admin(&state, &headers).await?;
+    require_admin_user(&state, &headers).await?;
 
     let fail = |error: String| json!({ "ok": false, "error": error });
     let config = match SourceConfig::parse(&body.kind, &body.config) {
@@ -652,7 +652,7 @@ async fn preview_mapping(
     headers: HeaderMap,
     Json(body): Json<mapping::PreviewRequest>,
 ) -> AppResult<Json<mapping::MappingPreview>> {
-    require_admin(&state, &headers).await?;
+    require_admin_user(&state, &headers).await?;
     Ok(Json(mapping::preview(&body)?))
 }
 
@@ -662,7 +662,7 @@ async fn list_runs(
     Path(code): Path<String>,
     Query(q): Query<RunsQuery>,
 ) -> AppResult<Json<Vec<model::RunRow>>> {
-    require_admin(&state, &headers).await?;
+    require_admin_user(&state, &headers).await?;
     Ok(Json(
         engine::recent_runs(&state, &code, q.limit.unwrap_or(20)).await?,
     ))
@@ -673,18 +673,12 @@ async fn get_run(
     headers: HeaderMap,
     Path((code, id)): Path<(String, Uuid)>,
 ) -> AppResult<Json<model::RunRow>> {
-    require_admin(&state, &headers).await?;
+    require_admin_user(&state, &headers).await?;
     let row = source::get_by_code(&state.pool, &code).await?;
     model::get_run(&state.pool, row.id, id)
         .await?
         .map(Json)
         .ok_or_else(|| AppError::not_found("run not found"))
-}
-
-async fn require_admin(state: &AppState, headers: &HeaderMap) -> AppResult<crate::models::User> {
-    let actor = crate::auth::current_user(state, headers).await?;
-    require_admin_role(&actor)?;
-    Ok(actor)
 }
 
 async fn audit(
