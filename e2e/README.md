@@ -40,6 +40,12 @@ Needs: a host with the repo built (`cargo build -p signet -p axum-oidc-client`
 plus `dashboard/dist`), a reachable Postgres for scratch databases, and `psql`.
 Both scratch databases are **dropped and recreated** on every run.
 
+The whole suite runs in CI (the `e2e` job in `.github/workflows/ci.yml`, which
+provisions its own Postgres 16 service) — so a protocol regression cannot
+reach master even when no one ran the suite locally. The lab host remains the
+place for the quickstart-client leg, which needs
+`cargo build -p axum-oidc-client`.
+
 ```bash
 # on the lab host, from the repo checkout
 bash e2e/run_all.sh            # prints PASS/FAIL per assertion + SUMMARY
