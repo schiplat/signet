@@ -165,8 +165,13 @@ pub async fn enqueue_backchannel_logout(
 }
 
 /// Starts the delivery worker. Called once from `build_app`.
+///
+/// Supervised (`crate::supervise`): this loop is the only thing standing
+/// between a webhook subscriber and silence, so a panic in one delivery pass
+/// restarts the worker rather than quietly ending delivery for the life of
+/// the process.
 pub fn spawn(state: AppState) {
-    tokio::spawn(async move {
+    crate::supervise::spawn("outbox", state, |state| async move {
         let mut ticker = tokio::time::interval(POLL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -456,5 +461,38 @@ async fn deliver_backchannel_logout(state: &AppState, payload: &Value) -> Result
             "back-channel logout to {target} rejected with status {}",
             resp.status()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BACKOFF;
+    use std::time::Duration;
+
+    /// The retry contract the docs, the alert rules and the dropped-row
+    /// metric all assume: five attempts on a 1m → 5m → 30m ladder, then the
+    /// row is gone. `deliver_row` drops exactly when the schedule has no
+    /// entry for the failed attempt, so both halves are pinned here.
+    #[test]
+    fn the_retry_schedule_is_five_attempts_then_drop() {
+        assert_eq!(BACKOFF.len(), 5);
+        assert_eq!(BACKOFF[0], Duration::from_secs(60));
+        assert_eq!(BACKOFF[1], Duration::from_secs(5 * 60));
+        assert_eq!(BACKOFF.last(), Some(&Duration::from_secs(30 * 60)));
+
+        // `attempts` is counted at claim time, so the first failure is
+        // attempt 1 and lands on BACKOFF[0].
+        for attempt in 1..=5i32 {
+            assert!(
+                BACKOFF.get((attempt - 1) as usize).is_some(),
+                "attempt {attempt} must be retried"
+            );
+        }
+        for attempt in 6..=9i32 {
+            assert!(
+                BACKOFF.get((attempt - 1) as usize).is_none(),
+                "attempt {attempt} must be dropped"
+            );
+        }
     }
 }

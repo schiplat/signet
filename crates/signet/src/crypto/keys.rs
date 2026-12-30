@@ -377,7 +377,10 @@ pub fn reload_ring(
 /// even the pathological case self-heals — the generated key is written back
 /// and becomes the active key on disk on the next poll.
 pub fn spawn_key_watcher(state: crate::state::AppState) {
-    tokio::spawn(async move {
+    // Supervised (`crate::supervise`): this loop is what makes out-of-band
+    // rotation (`signet keys rotate`) land without a restart, so a panic in
+    // one poll restarts the watcher instead of freezing the ring mid-deploy.
+    crate::supervise::spawn("key-watcher", state, |state| async move {
         let path = state.config.jwt_private_key_path.clone();
         let retired_dir = state.config.jwt_retired_key_dir.clone();
         let mut prev: Option<String> = None;
