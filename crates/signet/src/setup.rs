@@ -30,12 +30,16 @@ pub(crate) const SETUP_LOCK_KEY: i64 = 0x5369_676E_6574;
 
 /// Takes the setup advisory lock on `executor` (expected to be a transaction,
 /// so the lock is held until that transaction commits or rolls back).
+///
+/// Checked against the schema at compile time (`query!`): this lock is the
+/// serialization point for setup and every last-admin write, and the macro
+/// turns a drift between this code and migration `046`'s marker table into a
+/// build failure instead of a first-boot surprise.
 pub(crate) async fn lock_setup<'c, E>(executor: E) -> Result<(), sqlx::Error>
 where
     E: sqlx::PgExecutor<'c>,
 {
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(SETUP_LOCK_KEY)
+    sqlx::query!("SELECT pg_advisory_xact_lock($1)", SETUP_LOCK_KEY)
         .execute(executor)
         .await
         .map(|_| ())
@@ -52,22 +56,25 @@ pub async fn last_admin_holdback(
     ids: &[Uuid],
 ) -> Result<Vec<Uuid>, sqlx::Error> {
     lock_setup(&mut **tx).await?;
-    let targeted: Vec<Uuid> = sqlx::query_scalar(
+    let targeted: Vec<Uuid> = sqlx::query_scalar!(
         "SELECT id FROM users \
          WHERE id = ANY($1) AND role = 'admin' AND status = 'active' \
          ORDER BY created_at, id",
+        ids
     )
-    .bind(ids)
     .fetch_all(&mut **tx)
     .await?;
     if targeted.is_empty() {
         return Ok(Vec::new());
     }
-    let others: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM users \
+    // The `!` override: Postgres reports expression nullability generically
+    // (DESCRIBE cannot know COALESCE never returns NULL), so without it the
+    // macro surfaces `Option<i64>` for a count that never is.
+    let others: i64 = sqlx::query_scalar!(
+        "SELECT COALESCE(COUNT(*), 0) AS \"count!\" FROM users \
          WHERE role = 'admin' AND status = 'active' AND id <> ALL($1)",
+        &targeted
     )
-    .bind(&targeted)
     .fetch_one(&mut **tx)
     .await?;
     Ok(if others == 0 {
@@ -106,11 +113,10 @@ pub(crate) async fn initialised<'c, E>(executor: E) -> AppResult<bool>
 where
     E: sqlx::PgExecutor<'c>,
 {
-    let row: Option<(bool,)> =
-        sqlx::query_as("SELECT initialised FROM instance_setup WHERE id = TRUE")
-            .fetch_optional(executor)
-            .await?;
-    Ok(row.map(|(flag,)| flag).unwrap_or(false))
+    let row = sqlx::query!("SELECT initialised FROM instance_setup WHERE id = TRUE")
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| r.initialised).unwrap_or(false))
 }
 
 /// Creates the first admin and signs them in. Opens exactly once per instance.
@@ -181,16 +187,15 @@ async fn setup_admin(
     // founder's identification of record (the migration's backfill keys off
     // it), so it is written transactionally here, not best-effort after the
     // commit like the ordinary audit path.
-    sqlx::query("UPDATE users SET is_founder = TRUE WHERE id = $1")
-        .bind(id)
+    sqlx::query!("UPDATE users SET is_founder = TRUE WHERE id = $1", id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
+    sqlx::query!(
         "UPDATE instance_setup \
          SET initialised = TRUE, founder_user_id = $1, initialised_at = NOW() \
          WHERE id = TRUE",
+        id
     )
-    .bind(id)
     .execute(&mut *tx)
     .await?;
     record_in_tx(

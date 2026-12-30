@@ -50,6 +50,26 @@ cargo test
   `error` field. Never interpolate dynamic values into the log message, and
   never log secrets or personal data.
 
+### SQL in `query!` macros and `.sqlx/`
+
+Newer code checks its SQL at compile time through sqlx's `query!` /
+`query_as!` / `query_scalar!` macros (so far: `setup.rs`, `recovery.rs`; use
+them for new code and when touching a converted file). Their schema
+descriptions live in the checked-in `.sqlx/` directory, which is what lets
+every build compile without a database — CI, Docker image builds included.
+
+If you change SQL inside a macro, the build fails until the metadata is
+regenerated against a live database:
+
+```bash
+DATABASE_URL=postgres://signet:signet@127.0.0.1:5433/signet_test \
+  cargo sqlx prepare --workspace
+git add .sqlx
+```
+
+CI verifies the metadata is in step with the code; a stale `.sqlx/` is a
+build failure, not a silent drift.
+
 ### Dashboard (Vue 3)
 
 ```bash
