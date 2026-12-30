@@ -1,4 +1,4 @@
-## [Unreleased]
+## [0.6.15] - 2026-12-30
 
 Resilience hardening for the request path and the background workers, one
 admin-surface alignment, the two god files (backend and frontend) split into
