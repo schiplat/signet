@@ -1,26 +1,32 @@
 import { createRouter, createWebHistory } from "vue-router";
 import AppShell from "@/layouts/AppShell.vue";
-import ActivityView from "@/views/ActivityView.vue";
-import AuditLogsView from "@/views/AuditLogsView.vue";
-import ClientsView from "@/views/ClientsView.vue";
-import ConsentsView from "@/views/ConsentsView.vue";
-import ConsentView from "@/views/ConsentView.vue";
-import DeviceView from "@/views/DeviceView.vue";
-import DevicesView from "@/views/DevicesView.vue";
-import DirectorySyncView from "@/views/DirectorySyncView.vue";
-import DirectoryView from "@/views/DirectoryView.vue";
-import WebhooksView from "@/views/WebhooksView.vue";
-import LoginView from "@/views/LoginView.vue";
-import MyAppsView from "@/views/MyAppsView.vue";
-import OverviewView from "@/views/OverviewView.vue";
-import ProvidersView from "@/views/ProvidersView.vue";
-import ResetPasswordView from "@/views/ResetPasswordView.vue";
-import SettingsView from "@/views/SettingsView.vue";
-import SetupView from "@/views/SetupView.vue";
-import SignupConfirmView from "@/views/SignupConfirmView.vue";
-import SignupView from "@/views/SignupView.vue";
 import { useAuthStore } from "@/stores/auth";
 import { useBrandingStore } from "@/stores/branding";
+
+// Views are lazy-loaded per route: the dashboard ships inside the IdP binary,
+// and the first paint should not wait on the Settings page's 2,000 lines any
+// more than on the directory sync page. AppShell stays eager — it is the
+// chrome every signed-in page renders through, so deferring it would only add
+// a second round trip before first paint.
+const LoginView = () => import("@/views/LoginView.vue");
+const SetupView = () => import("@/views/SetupView.vue");
+const ResetPasswordView = () => import("@/views/ResetPasswordView.vue");
+const SignupView = () => import("@/views/SignupView.vue");
+const SignupConfirmView = () => import("@/views/SignupConfirmView.vue");
+const ConsentView = () => import("@/views/ConsentView.vue");
+const DeviceView = () => import("@/views/DeviceView.vue");
+const ActivityView = () => import("@/views/ActivityView.vue");
+const MyAppsView = () => import("@/views/MyAppsView.vue");
+const OverviewView = () => import("@/views/OverviewView.vue");
+const DirectoryView = () => import("@/views/DirectoryView.vue");
+const ClientsView = () => import("@/views/ClientsView.vue");
+const ProvidersView = () => import("@/views/ProvidersView.vue");
+const DevicesView = () => import("@/views/DevicesView.vue");
+const ConsentsView = () => import("@/views/ConsentsView.vue");
+const AuditLogsView = () => import("@/views/AuditLogsView.vue");
+const SettingsView = () => import("@/views/SettingsView.vue");
+const WebhooksView = () => import("@/views/WebhooksView.vue");
+const DirectorySyncView = () => import("@/views/DirectorySyncView.vue");
 
 export const router = createRouter({
   history: createWebHistory(),
